@@ -1,7 +1,7 @@
 import { customerOrderDetail, customerOrderHistory, staffOrderDetail, staffShipment, staffHistory, staffTelemetry } from './src/lib/orderViews';
 import { OrderUpdates } from './src/lib/orderUpdates';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { checkoutVerifier, checkoutProofRequired, mountCheckoutAttempt, sameCheckoutAttempt } from './src/lib/checkoutAttempt';
+import { authorizeGuestOrder, guestSessionId, checkoutVerifier, checkoutProofRequired, mountCheckoutAttempt, sameCheckoutAttempt } from './src/lib/checkoutAttempt';
 import {REVIEW_MESSAGE} from './src/lib/checkoutReadiness';
 import {pendingDeliveryOrder} from './src/lib/pendingDeliveryOrder';
 import { acceptsDemoOrigin } from './src/lib/demoOrigin';
@@ -63,7 +63,8 @@ import { providerRouteLimit } from './src/lib/providerQuota';
 import { mountWompiLookup } from './src/lib/wompiLookup';
 import { ordersRepository } from './src/lib/ordersRepository';
 import { AdminAuthService } from './src/lib/adminAuthService';
-import { authorizeRecentMfa, mountStaffMfa, sendStaffMfaError } from './src/lib/staffMfaRoutes';
+import { authorizeRecentMfa, mountStaffMfa, sendStaffMfaError, staffToken } from './src/lib/staffMfaRoutes';
+import { clearSessionCookie, firstPartySessionsEnabled, selectedStaffOrder, staffSessionResponse } from './src/lib/firstPartySession';
 import { catalogRepository } from './src/lib/catalogRepository';
 import {
   resolveTerritorialAssignment,
@@ -210,6 +211,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   if(photoRecognizer && (!isDispatchSimulation || process.env.NODE_ENV==='production'))throw Error('Photo recognition fixture is restricted to isolated local simulations');
   acquireCatalogWriterLock();
   acquireCatalogWriterLock(process.env.BOLT_DATA_DIR || path.join(process.cwd(),'src/data'));
+  dispatchService.guestAccess.activate(process.env.BOLT_FIRST_PARTY_SESSIONS === '1');
+  dispatchService.invalidateLegacyDriverSessions();
   // The hosted review has its own staff registry and never bootstraps a missing account.
   const reviewStaffFile = isDispatchSimulation && process.env.BOLT_DEMO_R4_STAFF === '1'
     ? path.join(process.cwd(), '.bolt-private', 'r4-staff', 'persisted-admin-auth.json') : undefined;
@@ -247,11 +250,28 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     staff: token => adminAuthService.verifyStaffSession(token)?.userId,
     driver: token => dispatchService.authenticate(token),
     customer: req => customerAccounts.ratePrincipal(req),
+    guest: req => guestSessionId(req, dispatchService.guestAccess),
   });
-  const customerAccounts = await mountCustomerAccounts(app,{list:()=>{
+  const accountOrders = () => {
     const orders = ordersRepository.getAllOrders();
     return isDispatchSimulation ? orders.filter(order => !isCashReviewOrder(order)) : orders;
-  },authorizeGuest:(id,token)=>dispatchService.authorizeGuest(id,token),present:order=>customerOrderHistory(order,stores.find(store=>store.id===order.storeId))},customerOverride, () => monitoring.workerFailure('customer_mail'));
+  };
+  const customerAccounts = await mountCustomerAccounts(app,{
+    list:accountOrders,
+    authorizeGuest:(id,token,req)=>dispatchService.guestAccess.enabled && req
+      ? dispatchService.guestAccess.allows(id,guestSessionId(req,dispatchService.guestAccess,true))
+      : dispatchService.authorizeGuest(id,token),
+    ...(dispatchService.guestAccess.needsHistoricalLinks && {
+      importHistoricalLinks: links => {
+        const ids = new Set(accountOrders().map(order => order.id));
+        dispatchService.guestAccess.importHistoricalLinks(links.filter(link => ids.has(link.order_id)));
+      },
+    }),
+    ...(dispatchService.guestAccess.enabled && {
+      completeGuestLink:(req:Request,id:string,owner:string)=>dispatchService.guestAccess.link(id,owner,guestSessionId(req,dispatchService.guestAccess)),
+    }),
+    present:order=>customerOrderHistory(order,stores.find(store=>store.id===order.storeId)),
+  },customerOverride, () => monitoring.workerFailure('customer_mail'));
   mountProductPhotoSearch(app, {catalog:()=>withoutRedundantCatalogCards(catalogOperations.getProducts().filter(p=>!p.status||p.status==='ACTIVE')), recognizer:photoRecognizer});
   const parseJson = express.json({ limit: '15mb' });
   app.use((req, res, next) => req.method === 'PUT' && req.path.toLowerCase().replace(/\/$/, '') === boltAdminPhotoPath
@@ -329,16 +349,15 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
 
   // Middleware estricto de autenticación administrativa (no permite bypass por x-actor-role sin token válido)
   function requireAdminAuth(req: Request, res: Response, next: () => void) {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const token = staffToken(req);
+    if (!token) {
       return res.status(401).json({
         error: 'Acceso denegado: Se requiere un token de sesión de administrador válido.',
         code: 'UNAUTHORIZED',
       });
     }
 
-    const token = authHeader.substring(7).trim();
-    const session = adminAuthService.verifySession(token);
+    const session = adminAuthService.verifySession(token, !['GET', 'HEAD', 'OPTIONS'].includes(req.method));
 
     if (!session || session.role !== 'ADMINISTRADOR') {
       return res.status(403).json({
@@ -558,11 +577,11 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       if (!requestId || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
         return res.status(400).json({ code: 'IDEMPOTENCY_REQUIRED', error: 'Envía un identificador de confirmación válido.' });
       }
-      const verifier = checkoutVerifier(req, res, requestId);
+      const verifier = checkoutVerifier(req, res, requestId, dispatchService.guestAccess);
       if (!verifier) return checkoutProofRequired(res);
       handleScenario(res, () => {
         const order = createBoltAdminDemoOrder({
-          requestId, checkoutAttemptVerifier: verifier,
+          requestId, checkoutAttemptVerifier: verifier, guestSession:guestSessionId(req, dispatchService.guestAccess),
           origin: 'customer',
           catalog: currentSalesProducts(),
           store: scenarioStore(),
@@ -570,7 +589,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         });
         return {
           order: presentOrder(order),
-          guestAccessToken: dispatchService.guestToken(order),
+          ...(!dispatchService.guestAccess.enabled && {guestAccessToken: dispatchService.guestToken(order)}),
           trackingPath: '/pedido/' + encodeURIComponent(order.id),
         };
       });
@@ -661,7 +680,23 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     return limitGeocode(req, res, lookup);
   });
 
-  mountCheckoutAttempt(app);
+  const guestAccess = dispatchService.guestAccess;
+  mountCheckoutAttempt(app, guestAccess);
+  if (guestAccess.enabled) {
+    app.get('/api/v1/guest/session', (req,res) => guestSessionId(req, guestAccess, true)
+      ? res.json({ready:true}) : checkoutProofRequired(res));
+    app.get('/api/v1/guest/orders', (req,res) => {
+      const orders = guestAccess.list(guestSessionId(req, guestAccess, true));
+      res.json(orders.map(order => customerOrderHistory(order, stores.find(store => store.id === order.storeId))));
+    });
+    app.post('/api/v1/guest/orders/:id/exchange', (req,res,next) => {
+      try { res.json(guestAccess.exchange(req.params.id, req.get('X-Order-Token'), guestSessionId(req, guestAccess, true))); }
+      catch(error) {
+        if (error instanceof DispatchError) return res.status(error.status).json({code:error.code, error:error.message});
+        next(error);
+      }
+    });
+  }
 
   // Create Order with transactional stock reservation & delivery policy validation
   type ReviewActor = {id:string; role:'ADMINISTRADOR'|'BODEGA'; name?:string};
@@ -678,10 +713,11 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       if(!creationRequestId) return res.status(400).json({code:'IDEMPOTENCY_REQUIRED',error:'Falta el identificador estable de confirmación. Actualiza e intenta nuevamente.'});
       const creationRequestFingerprint=crypto.createHash('sha256').update(JSON.stringify(req.body)).digest('hex');
       const accountId: string | undefined = cashBasket === 'review' ? undefined : (req as any).customerAccountId;
-      const verifier = !reviewingOrder && !accountId ? checkoutVerifier(req, res, creationRequestId) : undefined;
+      const verifier = !reviewingOrder && !accountId ? checkoutVerifier(req, res, creationRequestId, guestAccess) : undefined;
+      const guestSession = !reviewingOrder && !accountId ? guestSessionId(req, guestAccess) : undefined;
       const checkoutReceipt = (order: Order) => ({
         ...presentOrder(order),
-        ...(!accountId && !order.customerAccountId && {guestAccessToken: dispatchService.guestToken(order)}),
+        ...(!guestAccess.enabled && !accountId && !order.customerAccountId && {guestAccessToken: dispatchService.guestToken(order)}),
       });
       if(!reviewingOrder) {
         if(creationRequestId.length>150) return res.status(400).json({error:'Identificador de solicitud inválido'});
@@ -689,7 +725,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         if (previous) {
           const owns = accountId
             ? await customerAccounts.authorizeOrder(req, previous.id)
-            : !previous.customerAccountId && (sameCheckoutAttempt(previous, verifier) || dispatchService.authorizeGuest(previous.id, req.get('X-Order-Token')));
+            : !previous.customerAccountId && (guestAccess.enabled ? guestAccess.allows(previous.id, guestSession) :
+              sameCheckoutAttempt(previous, verifier) || dispatchService.authorizeGuest(previous.id, req.get('X-Order-Token')));
           if (!owns || previous.creationRequestFingerprint !== creationRequestFingerprint) {
             return res.status(409).json({ code:'CHECKOUT_REVIEW_REQUIRED', error: 'No se pudo recuperar esta confirmación. Consulta tu historial o recupera el seguimiento privado.' });
           }
@@ -769,7 +806,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
           if(items.some(i=>{const p=purchaseCatalog.find(p=>p.id===i.productId)!;return p.bodegaIds && !p.bodegaIds.includes(warehouse.id) && !p.bodegaIds.includes(warehouse.shopifyLocationGid||'')}))return res.status(400).json({error:'Variante no asociada a la sede.'});
           if (!accountId && !verifier) return checkoutProofRequired(res);
           const pending=pendingDeliveryOrder({items,customer,address:deliveryAddress,store:warehouse,requestedMode:requestedDeliveryMode,creationRequestId,creationRequestFingerprint,checkoutAttemptVerifier:verifier,customerAccountId:accountId});
-          const result=dispatchService.createOrder(pending,purchaseCatalog,warehouse);
+          const result=dispatchService.createOrder(pending,purchaseCatalog,warehouse,guestSession);
           if(!result.success)return res.status(400).json({error:result.error});
           return res.status(201).json(checkoutReceipt(result.order!));
         }
@@ -1015,13 +1052,14 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       if(reviewingOrder && newOrder.storeId!==reviewingOrder.storeId)return res.status(409).json({error:'La revisión debe conservar la sede asignada.'});
       const createResult = review
         ? dispatchService.confirmPendingOrder(review.order.id,newOrder,review.actor.id,req.body.customerAgreementReference,review.actor)
-        : dispatchService.createOrder(newOrder, purchaseCatalog, assignedStore);
+        : dispatchService.createOrder(newOrder, purchaseCatalog, assignedStore, guestSession);
       if (!createResult.success) {
         return res.status(400).json({ error: createResult.error });
       }
       const order=createResult.order!;
       return res.status(201).json(review ? (review.mapOrder ? review.mapOrder(order) : presentStaffOrder(order)) : checkoutReceipt(order));
     } catch (e: any) {
+      if (e instanceof DispatchError) return res.status(e.status).json({code:e.code,error:e.message});
       return res.status(500).json({ code: 'ORDER_OPERATION_FAILED', error: 'No se pudo completar el pedido.', requestId: res.locals.requestId });
     }
   };
@@ -1236,8 +1274,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if (!order) return res.status(404).json({ error: 'Pedido no encontrado' });
     orderUpdates.stream(res, change => change.order.id === order.id, () => {
       if (!ordersRepository.getOrderById(order.id)) return false;
-      return dispatchService.authorizeGuest(order.id, req.get('X-Order-Token')) ||
-        !!adminAuthService.verifySession(req.get('Authorization')?.replace(/^Bearer /, '')) ||
+      if (selectedStaffOrder(req)) return !!adminAuthService.verifySession(staffToken(req));
+      return authorizeGuestOrder(req, order.id, dispatchService) ||
+        !!adminAuthService.verifySession(staffToken(req)) ||
         customerAccounts.authorizeOrder(req, order.id, { freshSession: true });
     });
   });
@@ -1444,8 +1483,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   app.post('/api/v1/shopify/simulate-webhook', requireAdminAuth, (_req,res)=>res.status(409).json({error:'Sincronización automática desactivada. Usa un lote explícito de lectura de precios.'}));
 
   app.get('/api/v1/auth/status', (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.substring(7).trim() : undefined;
+    const token = staffToken(req);
     const session = adminAuthService.verifySession(token);
     const setupState = adminAuthService.setupState();
     res.json({
@@ -1476,7 +1514,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if (result.mfa) return res.status(202).json({ mfa: result.mfa });
     res.status(201).json({
       message: 'Administrador principal configurado exitosamente.',
-      token: result.token,
+      ...staffSessionResponse(req, res, result.token!, old => adminAuthService.logout(old)),
       user: { id: result.user!.id, email: result.user!.email, name: result.user!.name, role: result.user!.role },
     });
   });
@@ -1496,7 +1534,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if (result.mfa) return res.status(202).json({ mfa: result.mfa });
     res.json({
       message: 'Inicio de sesión administrativo exitoso.',
-      token: result.token,
+      ...staffSessionResponse(req, res, result.token!, old => adminAuthService.logout(old)),
       user: result.user,
     });
   });
@@ -1526,12 +1564,18 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     res.json({ user: { userId, name, email, role, createdAt, expiresAt } });
   });
 
-  app.post('/api/v1/auth/logout', (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.substring(7).trim() : undefined;
-    if (token) {
-      adminAuthService.logout(token);
+  if (firstPartySessionsEnabled()) app.post('/api/v1/auth/activity', (req, res) => {
+    const token = staffToken(req);
+    if (!adminAuthService.verifyStaffSession(token, true)) {
+      return res.status(401).json({ error: 'Inicia sesión de nuevo en BOLT Admin.' });
     }
+    res.status(204).end();
+  });
+
+  app.post('/api/v1/auth/logout', (req: Request, res: Response) => {
+    const token = staffToken(req);
+    if (token) adminAuthService.logout(token);
+    if (firstPartySessionsEnabled()) clearSessionCookie(res, 'staff');
     res.json({ message: 'Sesión cerrada correctamente.' });
   });
 

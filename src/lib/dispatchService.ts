@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { demoDriverPassword, isReviewDriver } from "./demoDriverSession";
+import { driverLifetimeMs, firstPartySessionsEnabled, sessionCookieName } from "./firstPartySession";
 import type {
   Order,
   ChildShipment,
@@ -18,6 +20,7 @@ import type { TransportConfig, TransportVehicle } from "../types/transport";
 import { planTransport } from "./transportPlanner";
 import { visibleDestination, visibleCoordinates } from "./orderViews";
 import { turboDeadline } from "./customerTracking";
+import { GuestOrderAccess } from "./guestOrderAccess";
 import { OrdersRepository } from "./ordersRepository";
 import type {
   DispatchProvider,
@@ -26,15 +29,8 @@ import type {
   ProviderShipmentContext,
 } from "./dispatchProviders";
 import { DISABLED_LIVE_PROVIDERS } from "./dispatchProviders";
-export class DispatchError extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+import { DispatchError } from "./dispatchError";
+export { DispatchError } from "./dispatchError";
 const fail = (code: string, message: string, status = 409): never => {
   throw new DispatchError(status, code, message);
 };
@@ -73,6 +69,7 @@ export interface DispatchDependencies {
   products: () => Product[];
   transport: () => TransportConfig;
   now?: () => number;
+  sessionEnv?: NodeJS.ProcessEnv;
   providers?: DispatchProvider[];
   externalBudgetCOP?: number;
   ownFleetOnly?: boolean;
@@ -106,7 +103,28 @@ export class DispatchService {
       clearTimeout(timer!);
     }
   }
-  constructor(private deps: DispatchDependencies) {}
+  readonly guestAccess: GuestOrderAccess;
+  private readonly cookieSessionScope?: string;
+
+  constructor(private deps: DispatchDependencies) {
+    const env = deps.sessionEnv ?? process.env;
+    this.guestAccess = new GuestOrderAccess(deps.repo, () => this.now(), env);
+    if (firstPartySessionsEnabled(env)) this.cookieSessionScope = sessionCookieName('driver', env);
+  }
+
+  /** Called under the fulfillment writer lock, before accepting requests. Custody lives on the account/run. */
+  invalidateLegacyDriverSessions() {
+    if (!this.cookieSessionScope || !Object.values(this.state.sessions).some(session => session.scope !== this.cookieSessionScope)) return;
+    this.repo.transaction(() => {
+      for (const [digest, session] of Object.entries(this.state.sessions)) {
+        if (session.scope !== this.cookieSessionScope) delete this.state.sessions[digest];
+      }
+    });
+  }
+
+  private sessionKey(token: string) {
+    return hash(this.cookieSessionScope ? this.cookieSessionScope + ':' + token : token);
+  }
   private get repo() {
     return this.deps.repo;
   }
@@ -198,8 +216,10 @@ export class DispatchService {
     if (terminal(order.fulfillmentStatus)) return;
     order.purchaseCode ||= `BP-${String(++this.state.counter).padStart(6, "0")}`;
     if (!legacy) order.orderNumber = order.purchaseCode;
-    if (!this.state.guestSecret) this.state.guestSecret = secret();
-    this.state.guestHashes[order.id] = hash(this.guestToken(order));
+    if (!this.guestAccess.enabled && !order.customerAccountId) {
+      if (!this.state.guestSecret) this.state.guestSecret = secret();
+      this.state.guestHashes[order.id] = hash(this.guestToken(order));
+    }
     if(order.deliveryReview?.status==='PENDING') {
       if(!this.state.events.some(e=>e.type==='DELIVERY_REVIEW_REQUESTED'&&e.detail===order.id)) this.event('DELIVERY_REVIEW_REQUESTED','CLIENTE',undefined,order.id);
       return; // Receipt/private tracking only. No run, offer, vehicle, PIN disclosure or collection.
@@ -271,10 +291,17 @@ export class DispatchService {
       this.event("DISPATCH_CREATED", "SYSTEM", id);
     });
   }
-  createOrder(order: Order, products: Product[], warehouse?: Store) {
+  createOrder(order: Order, products: Product[], warehouse?: Store, guestSession?: string) {
     return this.repo.transaction(() => {
       const result = this.repo.createOrder(order, products, warehouse);
-      if (result.success) this.registerOrder(result.order!);
+      if (result.success) {
+        const saved = result.order!;
+        const replay = saved.id !== order.id || (guestSession && this.state.guestAccess?.grants[saved.id]?.length);
+        if (guestSession && replay && !this.guestAccess.allows(saved.id, guestSession))
+          throw new DispatchError(409, 'CHECKOUT_REVIEW_REQUIRED', 'Recupera el seguimiento privado de la compra.');
+        this.registerOrder(saved);
+        if (guestSession && !replay) this.guestAccess.grant(saved, guestSession, 'checkout');
+      }
       return result;
     });
   }
@@ -305,7 +332,7 @@ export class DispatchService {
   authorizeGuest(orderId: string, token?: string) {
     const o = this.repo.getOrderById(orderId);
     return (
-      !!o &&
+      !this.guestAccess.enabled && !!o && !o.customerAccountId &&
       !!token &&
       !!this.state.guestHashes[o.id] &&
       equal(hash(token), this.state.guestHashes[o.id])
@@ -411,7 +438,27 @@ export class DispatchService {
       return this.profile(id, true);
     });
   }
-  login(email: string, password: string) {
+  /** The authenticated review launcher owns these two disposable identities, never live driver accounts. */
+  rotateReviewDriver(id: string, email: string, exposedPassword: string, reviewKey: string | undefined) {
+    if (!this.deps.simulation || !this.cookieSessionScope) throw Error("Se requiere una simulación aislada R5.");
+    if (!isReviewDriver(id, email)) return false;
+    const account = this.state.accounts[id];
+    if (!account || account.email !== email.trim().toLowerCase() ||
+        !equal(passwordHash(exposedPassword, account.salt), account.passwordHash)) return false;
+    const replacement = demoDriverPassword(reviewKey, id, email);
+    this.repo.transaction(() => {
+      const salt = crypto.randomBytes(16).toString("hex");
+      account.salt = salt;
+      account.passwordHash = passwordHash(replacement, salt);
+      for (const [digest, session] of Object.entries(this.state.sessions)) {
+        if (session.driverId === id) delete this.state.sessions[digest];
+      }
+      this.event("DRIVER_REVIEW_CREDENTIAL_ROTATED", "simulation-setup", undefined, id);
+    });
+    return true;
+  }
+
+  login(email: string, password: string, previous?: string) {
     return this.repo.transaction(() => {
       const key = String(email || "")
           .trim()
@@ -438,16 +485,22 @@ export class DispatchService {
       }
       delete this.state.loginFailures[key];
       const token = secret();
-      this.state.sessions[hash(token)] = {
-        driverId: a.driverId,
-        expiresAt: this.now() + this.state.config.driverSessionHours * 3600_000,
+      const configuredMs = this.state.config.driverSessionHours * 3_600_000;
+      const lifetime = this.cookieSessionScope ? Math.min(configuredMs, driverLifetimeMs) : configuredMs;
+      for (const [key, session] of Object.entries(this.state.sessions)) {
+        if (session.expiresAt <= this.now()) delete this.state.sessions[key];
+      }
+      if (this.cookieSessionScope && previous) delete this.state.sessions[this.sessionKey(previous)];
+      this.state.sessions[this.sessionKey(token)] = {
+        driverId: a.driverId, expiresAt: this.now() + lifetime,
+        ...(this.cookieSessionScope && { scope: this.cookieSessionScope }),
       };
       return { token, profile: this.profile(a.driverId) };
     });
   }
   authenticate(token?: string) {
-    const s = token ? this.state.sessions[hash(token)] : null;
-    return s &&
+    const s = token ? this.state.sessions[this.sessionKey(token)] : null;
+    return s && s.scope === this.cookieSessionScope &&
       s.expiresAt > this.now() &&
       this.state.accounts[s.driverId]?.enabled
       ? s.driverId
@@ -455,7 +508,7 @@ export class DispatchService {
   }
   logout(token: string) {
     this.repo.transaction(() => {
-      delete this.state.sessions[hash(token)];
+      delete this.state.sessions[this.sessionKey(token)];
     });
   }
   profile(id: string, allowDisabled = false) {

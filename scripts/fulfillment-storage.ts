@@ -18,12 +18,12 @@ else if(command==='run'){
   process.env.BOLT_DATA_DIR=directory;
   const {OrdersRepository}=await import('../src/lib/ordersRepository');
   const repo=new OrdersRepository({dataDir:directory});
-  if(command==='migrate'){repo.flush();console.log(JSON.stringify({migrated:true,version:2,orders:repo.getAllOrders().length}));}
+  if(command==='migrate'){repo.flush();console.log(JSON.stringify({migrated:true,version:new FulfillmentStorage(directory).read().version,orders:repo.getAllOrders().length}));}
   else{
    // Back up the latest complete state; this is not a command to restore old business data.
    repo.flush();const snapshot=new FulfillmentStorage(directory).read();
    const dest=path.join(directory,'.bolt-storage','recovery',new Date().toISOString().replace(/[:.]/g,'-')+'.json');atomicJson(dest,snapshot);
-   console.log(JSON.stringify({backup:dest,version:2,revision:snapshot.revision}));
+   console.log(JSON.stringify({backup:dest,version:snapshot.version,revision:snapshot.revision}));
   }
  }finally{release()}
 }

@@ -1,3 +1,6 @@
+import { DriverPanel } from './components/dispatch/DriverPanel';
+import { DispatchSimulation } from './components/dispatch/DispatchSimulation';
+import { SessionPolicyGate } from './components/common/SessionPolicyGate';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { DemoCashReview } from './components/customer/DemoCashReview';
@@ -28,5 +31,7 @@ const page = cashReviewPath === '/demo/efectivo' || cashReviewPath === '/demo/ef
   ? <DemoCashReview startInSuba={cashReviewPath === '/demo/efectivo-suba'} />
   : path === CHECKOUT_PREVIEW_PATH
   ? <CheckoutPreview />
+  : path === '/conductor' ? <DriverPanel />
+  : path === '/simulacion' ? <DispatchSimulation />
   : <CustomerProvider>{validLegal?<LegalPage kind={legalKind as LegalKind}/>:path==='/cuenta'?<AccountPage/>:<App/>}</CustomerProvider>;
-createRoot(document.getElementById('root')!).render(page);
+createRoot(document.getElementById('root')!).render(path === CHECKOUT_PREVIEW_PATH || validLegal ? page : <SessionPolicyGate>{page}</SessionPolicyGate>);

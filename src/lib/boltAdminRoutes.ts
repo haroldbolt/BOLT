@@ -5,7 +5,8 @@ import express, { type Express, type Request, type Response } from 'express';
 import { INITIAL_ORDERS } from '../data/seedData';
 import type { Order, Product, Store } from '../types';
 import type { DispatchRun } from '../types/dispatch';
-import { authorizeRecentMfa } from './staffMfaRoutes';
+import { authorizeRecentMfa, staffToken } from './staffMfaRoutes';
+import { clearSessionCookie, firstPartySessionsEnabled } from './firstPartySession';
 import type { AdminAuthService } from './adminAuthService';
 import { isDemoCashCheckoutOrder } from './demoCashCheckout';
 import { isDemoInventoryDeliveryOrder } from './demoInventoryDelivery';
@@ -203,6 +204,7 @@ function pageParam(value: unknown, fallback: number, max: number) {
 
 export function mountBoltAdmin(app: Express, options: Options) {
   const demoSessions = new Map<string, { actor: Actor; expiresAt: number }>();
+  const demoProfilesEnabled = () => !firstPartySessionsEnabled() && !options.adminAuth.isMfaRequired();
   const activeStores = () => options.getStores().filter(store => store.isActive);
   const isCashScenario = (order: Order) => !!options.demo && isDemoCashCheckoutOrder(order);
   const isOperationalOrder = (order: Order) => !options.demo || options.demo.isOrder(order) || isCashScenario(order);
@@ -248,21 +250,17 @@ export function mountBoltAdmin(app: Express, options: Options) {
     });
   }
 
-  function bearer(req: Request) {
-    const auth = req.get('Authorization');
-    return auth?.startsWith('Bearer ') ? auth.slice(7).trim() : undefined;
-  }
-
   function getActor(req: Request): Actor | null {
-    const token = bearer(req);
+    const token = staffToken(req);
     if (!token) return null;
-    const demoSession = !options.adminAuth.isMfaRequired() && demoSessions.get(token);
-    if (demoSession) {
-      if (demoSession.expiresAt > Date.now()) return demoSession.actor;
+    const activity = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+    const demo = demoProfilesEnabled() && demoSessions.get(token);
+    if (demo) {
+      if (demo.expiresAt > Date.now()) return demo.actor;
       demoSessions.delete(token);
       return null;
     }
-    const staff = options.adminAuth.verifyStaffSession(token);
+    const staff = options.adminAuth.verifyStaffSession(token, activity);
     if (!staff) return null;
     const coordinator = staff.role === 'ADMINISTRADOR';
     if (!coordinator && staff.role !== 'OPERADOR_SEDE') return null;
@@ -346,7 +344,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
       mode: options.demo ? 'demo' : 'live',
       actor: actor ? sessionActor(actor) : null,
       stores: stores.map(({ id, name }) => ({ id, name })),
-      profiles: options.demo && !options.adminAuth.isMfaRequired() ? demoProfiles : [],
+      profiles: options.demo && demoProfilesEnabled() ? demoProfiles : [],
       mfaRequired: options.adminAuth.isMfaRequired(),
     });
   });
@@ -354,7 +352,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
   if (options.demo) {
     const demo = options.demo;
     app.post(base + '/demo/session', (req, res) => {
-      if (options.adminAuth.isMfaRequired()) return res.status(403).json({ error: 'Inicia sesión con tu cuenta y segundo factor.' });
+      if (!demoProfilesEnabled()) return res.status(403).json({ error: 'Inicia sesión con tu cuenta de personal.' });
       const profile = demoProfiles.find(entry => entry.id === req.body?.profileId);
       if (!profile) return res.status(400).json({ error: 'Selecciona un perfil de prueba válido.' });
       const now = Date.now();
@@ -390,8 +388,8 @@ export function mountBoltAdmin(app: Express, options: Options) {
         const order = demo.createOrder(req.get('Idempotency-Key'), deliveryMode);
         res.status(201).json({
           orderId: order.id,
-          guestAccessToken: demo.guestToken(order),
-          trackingPath: '/simulacion/cliente/' + encodeURIComponent(order.id),
+          ...(!firstPartySessionsEnabled() && { guestAccessToken: demo.guestToken(order) }),
+          trackingPath: (firstPartySessionsEnabled() ? '/admin/nuevo/?view=orders&sede=HUB_SUBA&pedido=' : '/simulacion/cliente/') + encodeURIComponent(order.id),
         });
       } catch (error) {
         const failure = error as { status?: number; message?: string };
@@ -402,8 +400,9 @@ export function mountBoltAdmin(app: Express, options: Options) {
   }
 
   app.post(base + '/logout', (req, res) => {
-    const token = bearer(req);
+    const token = staffToken(req);
     if (token && !demoSessions.delete(token)) options.adminAuth.logout(token);
+    if (firstPartySessionsEnabled()) clearSessionCookie(res, 'staff');
     res.status(204).end();
   });
 

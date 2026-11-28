@@ -1,7 +1,9 @@
+import { authorizeGuestOrder } from './checkoutAttempt';
 import type { Express, Request, Response, NextFunction } from "express";
 import { DispatchService, DispatchError } from "./dispatchService";
 import type { OrdersRepository } from "./ordersRepository";
 import { sameEnabledGpsArea } from "./serverGeography";
+import { actorToken, clearSessionCookie, driverLifetimeMs, firstPartySessionsEnabled, readSessionCookie, selectedStaffOrder, setSessionCookie } from "./firstPartySession";
 export function mountDispatchRoutes(
   app: Express,
   s: DispatchService,
@@ -10,10 +12,10 @@ export function mountDispatchRoutes(
   manageDriverAccess: typeof admin = admin,
 ) {
   const handler =
-    (fn: (req: Request) => any) =>
+    (fn: (req: Request, res: Response) => any) =>
     (req: Request, res: Response, next: NextFunction) => {
       Promise.resolve()
-        .then(() => fn(req))
+        .then(() => fn(req, res))
         .then((value) => res.json(value ?? { ok: true }))
         .catch((e) => {
           if (e instanceof DispatchError)
@@ -30,8 +32,7 @@ export function mountDispatchRoutes(
           }
         });
     };
-  const token = (req: Request) =>
-    req.get("Authorization")?.replace(/^Bearer /, "");
+  const token = (req: Request) => actorToken(req, "driver");
   const driver = (req: Request, res: Response, next: NextFunction) => {
     const id = s.authenticate(token(req));
     if (!id)
@@ -52,18 +53,28 @@ export function mountDispatchRoutes(
   });
   app.post(
     "/api/v1/driver/auth/login",
-    handler((req) => {
-      const result = s.login(req.body.email, req.body.password);
+    handler((req, res) => {
+      const firstParty = firstPartySessionsEnabled();
+      const result = s.login(req.body.email, req.body.password, firstParty ? readSessionCookie(req, "driver") : undefined);
       if (result.error)
         throw new DispatchError(result.status!, "LOGIN_FAILED", result.error);
+      if (firstParty && result.token) {
+        setSessionCookie(res, "driver", result.token, Math.min(repo.dispatchState.config.driverSessionHours * 3_600_000, driverLifetimeMs));
+        return { profile: result.profile };
+      }
       return result;
     }),
   );
-  app.use("/api/v1/driver", driver);
   app.post(
     "/api/v1/driver/auth/logout",
-    handler((req) => s.logout(token(req)!)),
+    (req, res, next) => firstPartySessionsEnabled() ? next() : driver(req, res, next),
+    handler((req, res) => {
+      const current = token(req);
+      if (current && s.authenticate(current)) s.logout(current);
+      if (firstPartySessionsEnabled()) clearSessionCookie(res, "driver");
+    }),
   );
+  app.use("/api/v1/driver", driver);
   app.get(
     "/api/v1/driver/profile",
     handler((req) => s.profile(did(req))),
@@ -273,20 +284,29 @@ export function mountOrderAccess(
   app: Express,
   s: DispatchService,
   verifyAdmin: (token?: string) => any,
-  verifyCustomer?: (req:Request,id:string)=>Promise<boolean>,
+  verifyCustomer?: (req:Request,id:string,options?: { freshSession: boolean })=>Promise<boolean>,
 ) {
   app.use("/api/v1/orders/:orderId", async (req, res, next) => {
     res.set("Cache-Control", "no-store");
-    const session = verifyAdmin(
-      req.get("Authorization")?.replace(/^Bearer /, ""),
-    );
+    const id = req.params.orderId;
+    const token = actorToken(req, "staff");
+    const session = verifyAdmin(token);
     if (session) {
       (req as any).adminSession = session;
+      if (firstPartySessionsEnabled()) res.locals.recheckOrderAccess = () => !!verifyAdmin(token);
       return next();
     }
-    try { if (verifyCustomer && await verifyCustomer(req,req.params.orderId)) { (req as any).authorizedOrderId=req.params.orderId; return next(); } } catch { return res.status(503).json({error:"No se pudo comprobar el acceso de cliente"}); }
-    if (s.authorizeGuest(req.params.orderId, req.get("X-Order-Token"))) {
-      (req as any).authorizedOrderId = req.params.orderId;
+    if (selectedStaffOrder(req)) return res.status(401).json({ error: "Inicia sesión con tu cuenta administrativa." });
+    try {
+      if (verifyCustomer && await verifyCustomer(req, id)) {
+        (req as any).authorizedOrderId = id;
+        if (firstPartySessionsEnabled()) res.locals.recheckOrderAccess = () => verifyCustomer(req, id, { freshSession: true });
+        return next();
+      }
+    } catch { return res.status(503).json({error:"No se pudo comprobar el acceso de cliente"}); }
+    if (authorizeGuestOrder(req, id, s, true)) {
+      res.locals.recheckOrderAccess = () => authorizeGuestOrder(req, id, s);
+      (req as any).authorizedOrderId = id;
       return next();
     }
     return res

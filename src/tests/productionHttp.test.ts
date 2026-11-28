@@ -99,3 +99,27 @@ test('isolated demo delegates forwarded origins to the existing private gateway 
     assert.equal(demo.headers['access-control-allow-origin'],undefined);
   },true);
 });
+
+test('R5 exposes the policy, binds writes to the HTTPS origin and isolates split panels', async () => {
+  const staff = 'https://staff.example.test', driver = 'https://driver.example.test';
+  await exercise({...setup, BOLT_FIRST_PARTY_SESSIONS:'1', BOLT_STAFF_ORIGIN:staff, BOLT_DRIVER_ORIGIN:driver,
+    BOLT_PWA_ORIGINS:'https://old-pwa.example.test'}, async call => {
+    const forPanel = (origin:string) => ({Host:new URL(origin).host, Origin:origin, 'X-Forwarded-Proto':'https','X-Bolt-CSRF':'1'});
+    assert.deepEqual((await call('/api/v1/session-policy',forPanel(staff))).data,{firstPartySessions:true});
+    assert.equal((await call('/api/v1/auth/login',forPanel(staff),'POST')).status,200);
+    assert.equal((await call('/api/v1/auth/login',forPanel(canonical),'POST')).status,404);
+    assert.equal((await call('/api/v1/driver/profile',forPanel(driver))).status,200);
+    assert.equal((await call('/api/v1/driver/profile',forPanel(staff))).status,404);
+    assert.equal((await call('/api/customer/me',forPanel(driver))).status,404);
+    assert.equal((await call('/api/v1/orders/example',{...forPanel(staff),'X-Bolt-Actor':'staff'})).status,200);
+    assert.equal((await call('/api/v1/orders/example',forPanel(staff))).status,404);
+    assert.equal((await call('/api/customer/orders/example/link',forPanel(canonical),'POST')).status,200);
+    for (const headers of [
+      {...forPanel(canonical),Origin:'https://old-pwa.example.test'},
+      {...forPanel(canonical),Origin:'null'},
+      {...forPanel(canonical),'X-Bolt-CSRF':''},
+      {...forPanel(canonical),'Sec-Fetch-Site':'cross-site'},
+      {Host:'bolt.example.test','X-Forwarded-Proto':'https','X-Bolt-CSRF':'1'},
+    ]) assert.equal((await call('/api/customer/orders/example/link',headers,'POST')).status,403);
+  });
+});

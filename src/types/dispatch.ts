@@ -133,12 +133,13 @@ export interface DispatchEvent {
   detail?: string;
 }
 export interface DispatchState {
+  guestAccess?: import("../lib/guestOrderAccess").GuestOrderState;
   recoveries?: Record<string, import("../lib/trackingRecovery").RecoveryCase>;
   version: 1;
   counter: number;
   config: DispatchConfig;
   accounts: Record<string, DriverAccount>;
-  sessions: Record<string, { driverId: string; expiresAt: number }>;
+  sessions: Record<string, { driverId: string; expiresAt: number; scope?: string }>;
   runs: Record<string, DispatchRun>;
   offers: Record<string, DispatchOffer>;
   events: DispatchEvent[];

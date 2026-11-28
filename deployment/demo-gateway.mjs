@@ -1,5 +1,6 @@
 /** Private staging gateway. The existing BOLT simulator remains loopback-only. */
 import http from 'node:http';
+import { guestCookieRoute, orderApi, privateActorRoute, scopedSessionCookieName } from '../src/lib/panelSessionRoutes.mjs';
 import crypto from 'node:crypto';
 import { adminEntry, adminEntryPath as adminPreviewPath } from './admin-entry.mjs';
 
@@ -11,7 +12,7 @@ const cashReviewPath = '/demo/efectivo';
 const digest = value => crypto.createHash('sha256').update(value).digest();
 const equal = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 
-export function createDemoGateway({ origin, password, sessionKey, upstreamPort, allowLocalHttp = false, customerAuth = { enabled: false, google: false, apple: false } }) {
+export function createDemoGateway({ origin, password, sessionKey, upstreamPort, allowLocalHttp = false, firstPartySessions = false, sessionScope = 'demo', customerAuth = { enabled: false, google: false, apple: false } }) {
   const publicUrl = new URL(origin);
   const local = allowLocalHttp && publicUrl.protocol === 'http:' && publicUrl.hostname === '127.0.0.1';
   if ((!local && publicUrl.protocol !== 'https:') || publicUrl.origin !== origin || publicUrl.username || publicUrl.password)
@@ -28,8 +29,17 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
   const cookieRoute = p => customerRoute(p) || p === '/api/v1/orders' || p.startsWith('/api/v1/orders/');
   const checkoutCookie = local ? 'bolt_checkout_local' : '__Host-bolt_checkout_attempt';
   const checkoutRoute = p => ['/api/v1/checkout/attempt','/api/v1/orders','/api/v1/simulation/customer-checkout'].includes(p);
-  const allowCookie = (name, p) => (customerEnabled && cookieRoute(p) && customerCookie.test(name)) ||
-    (checkoutRoute(p) && name === checkoutCookie);
+  const sessionName = actor => scopedSessionCookieName(actor, { BOLT_SESSION_ENV:sessionScope });
+  const allowCookie = (name, p, staffOrder) => {
+    if (firstPartySessions) {
+      if (name === sessionName('staff')) return privateActorRoute(p,'staff') || (staffOrder && orderApi(p));
+      if (name === sessionName('driver')) return privateActorRoute(p,'driver');
+      if (name === sessionName('guest')) return !staffOrder && guestCookieRoute(p);
+      if (staffOrder && orderApi(p)) return false;
+    }
+    return (customerEnabled && cookieRoute(p) && customerCookie.test(name)) ||
+      (!firstPartySessions && checkoutRoute(p) && name === checkoutCookie);
+  };
   const safeReturn = value => {
     if (typeof value !== 'string' || value.length > 1800 || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
     try {
@@ -38,6 +48,7 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       const admin = adminEntry(u);
       if (admin) return admin;
       if ([cashReviewPath, '/demo/efectivo-suba'].includes(u.pathname)) return u.pathname;
+      if (firstPartySessions && ['/conductor','/recuperar-seguimiento'].includes(u.pathname)) return u.pathname;
       if (u.pathname === customerOrderDemoPath) return customerOrderDemoPath;
       if (/^\/(?:confirmacion|pedido|simulacion\/cliente)\/[a-zA-Z0-9_-]{1,100}\/?$/.test(u.pathname)) return u.pathname;
       if (u.pathname === checkoutPreviewPath) {
@@ -147,10 +158,11 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
     }
     if (pathname === '/__demo') return sendGatePage(res, 200, `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOLT · Revisión</title><style>body{font:18px system-ui;color:#122039;max-width:760px;padding:24px;margin:auto}a,button{display:inline-block;margin:8px;padding:16px;border-radius:12px;border:1px solid #ed0018;color:#b90016;background:white;font:inherit}li{margin:12px 0}strong{color:#ed0018}</style><h1>BOLT · Demo de revisión</h1><p><strong>SIMULACIÓN</strong> · No se cobran pagos ni se solicitan entregas reales.</p><p>Prueba el checkout en efectivo de Álamos, Kennedy o Suba. Puedes elegir Turbo o Programado y consultar la reserva del mismo pedido en BOLT Admin.</p><p>${customerEnabled ? '<strong>Pruebas privadas de cuentas.</strong> Mi cuenta indica los métodos habilitados. Usa únicamente tu propio correo y datos mínimos para las pruebas autorizadas; los pedidos y repartos siguen siendo simulados.' : '<strong>Registro real pendiente de configuración.</strong> Puedes revisar la bienvenida, formularios y documentos legales. Google, Apple y correo están deshabilitados hasta configurar sus servicios.'} La clave de esta demo no es una cuenta de cliente.</p><nav><a href="${cashReviewPath}">Checkout en efectivo · tres sedes</a><a href="${customerOrderDemoPath}">Simulación anterior de Suba</a><a href="/">BOLT Cliente</a><a href="/cuenta">Mi cuenta</a><a href="${adminPreviewPath}">BOLT Admin</a><a href="/conductor">BOLT Conductor</a></nav><ol><li>Envía el pedido de prueba desde BOLT Cliente y guarda su número.</li><li>En BOLT Admin, elige la sede que usaste y el apartado Turbo o Programados, busca el mismo pedido y revisa la reserva en Inventario.</li><li>Vuelve a BOLT Cliente para consultar el seguimiento privado o elegir otra sede.</li></ol><p>Las cuentas del simulador permiten intervenir todos los datos de esta demo. No uses datos personales reales. La ubicación vence: actualiza los conductores libres desde el simulador si no aparecen disponibles.</p><p>La cámara y el GPS requieren permisos del navegador. No equivalen a seguimiento en segundo plano.</p><form method="post" action="/__demo/logout"><button>Salir de la demo</button></form></html>`);
     const headers = { ...req.headers, host: `127.0.0.1:${upstreamPort}` };
-    if (headers.origin && !customerEnabled) headers.origin = `http://127.0.0.1:${upstreamPort}`;
+    if (headers.origin && !customerEnabled && !firstPartySessions) headers.origin = `http://127.0.0.1:${upstreamPort}`;
     delete headers.cookie;
-    if (customerEnabled && cookieRoute(pathname) || checkoutRoute(pathname)) {
-      const selected = (req.headers.cookie || '').split(';').map(x => x.trim()).filter(x => allowCookie(x.split('=')[0], pathname));
+    const staffOrder = req.headers['x-bolt-actor'] === 'staff';
+    {
+      const selected = (req.headers.cookie || '').split(';').map(x => x.trim()).filter(x => allowCookie(x.split('=')[0], pathname, staffOrder));
       if (selected.length) headers.cookie = selected.join('; ');
     }
     for (const header of Object.keys(headers)) if (header.startsWith('x-forwarded-') || header === 'forwarded') delete headers[header];
@@ -159,8 +171,9 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       const outgoing = { ...incoming.headers };
       delete outgoing['access-control-allow-origin'];
       delete outgoing['set-cookie'];
-      if (customerEnabled && cookieRoute(pathname) || checkoutRoute(pathname)) {
-        const selected = (incoming.headers['set-cookie'] || []).filter(x => allowCookie(x.split('=')[0], pathname) && !/;\s*Domain=/i.test(x) && /;\s*HttpOnly(?:;|$)/i.test(x) && (local || /;\s*Secure(?:;|$)/i.test(x)));
+      {
+        const selected = (incoming.headers['set-cookie'] || []).filter(x => allowCookie(x.split('=')[0], pathname, staffOrder) &&
+          (!firstPartySessions || !x.startsWith('__Host-') || (/;\s*Path=\/(?:;|$)/i.test(x) && /;\s*SameSite=(?:Lax|Strict)(?:;|$)/i.test(x))) && !/;\s*Domain=/i.test(x) && /;\s*HttpOnly(?:;|$)/i.test(x) && (local || /;\s*Secure(?:;|$)/i.test(x)));
         if (selected.length) outgoing['set-cookie'] = selected;
       }
       const isEventStream = incoming.headers['content-type']?.startsWith('text/event-stream');

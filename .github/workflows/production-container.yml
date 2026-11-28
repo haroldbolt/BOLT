@@ -7,7 +7,7 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -41,6 +41,8 @@ jobs:
         run: npm run test:r3
       - name: Doble factor del personal y autorización por sede
         run: npm run test:r4
+      - name: Sesiones privadas de Cliente, Admin, Conductor e invitados
+        run: npm run test:r5
       - name: Checkout en móvil y escritorio con una instalación temporal por caso
         run: |
           export BOLT_BROWSER_MODULE="$RUNNER_TEMP/bolt-browser/node_modules/playwright-core"
@@ -48,6 +50,7 @@ jobs:
           export BOLT_TEST_SCREENSHOTS="$RUNNER_TEMP/bolt-capturas"
           node src/tests/adminBootstrapScreens.browser.mjs
           node src/tests/adminMfaScreens.browser.mjs
+          node src/tests/firstPartyScreens.browser.mjs
           node --import tsx src/tests/threeStoreCashBrowser.mjs
           node deployment/tests/address-map/run.mjs
       - name: Capturas de checkout y Admin con datos ficticios

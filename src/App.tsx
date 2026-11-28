@@ -1,3 +1,4 @@
+import { firstPartySessions } from './lib/browserSessionPolicy';
 import { backendFetch, isBoltSplitDeployment, customerNavigationPath, customerNavigationUrl } from './lib/backendRequest';
 import {BrandsView,BrandsShortcut} from './components/customer/BrandsView';
 import {activeCatalog,catalogBrands,customerCatalog,matchesBrand,type CatalogSection,type BrandEntry} from './lib/brandDirectory';
@@ -62,6 +63,8 @@ export default function App() {
   const [stores, setStores] = useState<Store[]>(() => isBoltSplitDeployment() ? [] : INITIAL_STORES.filter(store => store.isActive));
   const [products, setProducts] = useState<Product[]>(() => isBoltSplitDeployment() ? [] : INITIAL_PRODUCTS);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [historyError, setHistoryError] = useState('');
+  const [historyAttempt, setHistoryAttempt] = useState(0);
   const [customerDemoCheckoutEnabled, setCustomerDemoCheckoutEnabled] = useState(false);
   useEffect(() => {
     if (currentPath !== '/' || isBoltSplitDeployment()) return;
@@ -365,13 +368,27 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     void refreshCatalog();
-    void Promise.all([api.getStores(), api.getCustomerOrders(!!customerSession.user)]).then(([loadedStores, loadedOrders]) => {
-      if (cancelled) return;
-      if (loadedStores.length) setStores(loadedStores);
-      setOrders(loadedOrders);
-    }).catch(error => console.error('Error fetching initial app data:', error));
+    void api.getStores().then(loaded => {
+      if (!cancelled && loaded.length) setStores(loaded);
+    }).catch(() => {});
     return () => { cancelled = true; catalogRequest.current++; };
   }, [refreshCatalog]);
+
+  useEffect(() => {
+    let generation = 0;
+    const reload = () => {
+      const version = ++generation;
+      if (isOrderHistoryOpen && firstPartySessions()) setOrders([]);
+      api.getCustomerOrders(!!customerSession.user).then(loaded => {
+        if (generation === version) { setOrders(loaded); setHistoryError(''); }
+      }).catch(() => {
+        if (generation === version) { setOrders([]); setHistoryError('No pudimos consultar tu historial de pedidos.'); }
+      });
+    };
+    reload();
+    if (isOrderHistoryOpen) window.addEventListener('focus', reload);
+    return () => { generation++; window.removeEventListener('focus', reload); };
+  }, [isOrderHistoryOpen, customerSession.user?.id, historyAttempt]);
 
   const invalidateDestination = () => {
     ++deliveryRequest.current;
@@ -1306,6 +1323,7 @@ export default function App() {
         isOpen={isOrderHistoryOpen}
         onClose={() => setIsOrderHistoryOpen(false)}
         orders={orders}
+        error={historyError} retry={() => setHistoryAttempt(n => n+1)}
         products={products}
         onViewOrderTracking={(orderId) => navigateTo(`/pedido/${orderId}`)}
         onReorder={handleReorder}

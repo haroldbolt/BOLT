@@ -1,3 +1,4 @@
+import { firstPartySessions } from '../../lib/browserSessionPolicy';
 import { backendFetch, isBoltSplitDeployment } from '../../lib/backendRequest';
 import { AdminRequestError, adminSetupState } from '../../lib/adminAccessStatus';
 export { AdminRequestError } from '../../lib/adminAccessStatus';
@@ -32,7 +33,7 @@ export interface AdminMfaChallenge {
 }
 
 export interface StaffSignIn {
-  token: string;
+  token?: string;
   user: { id: string; name: string; rotationRecommended?: boolean };
   backupCodes?: string[];
 }
@@ -138,10 +139,12 @@ export type InventoryPhotoUpdate = {
 const sessionTokenKey = 'bolt_admin_next_token';
 
 export function readAdminToken() {
+  if (firstPartySessions()) return null;
   try { return sessionStorage.getItem(sessionTokenKey); } catch { return null; }
 }
 
 export function storeAdminToken(token: string | null) {
+  if (firstPartySessions()) return;
   try {
     if (token) sessionStorage.setItem(sessionTokenKey, token);
     else sessionStorage.removeItem(sessionTokenKey);
@@ -150,7 +153,7 @@ export function storeAdminToken(token: string | null) {
 
 async function request<T>(url: string, token: string | null, options: { body?: unknown; signal?: AbortSignal; method?: 'POST' | 'PUT'; setupToken?: string } = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json' });
-  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (token && !firstPartySessions()) headers.set('Authorization', `Bearer ${token}`);
   if (options.body !== undefined) headers.set('Content-Type', 'application/json');
   if (options.setupToken) headers.set('X-Bolt-Admin-Setup-Token', options.setupToken);
   const response = await backendFetch(url, {
@@ -186,11 +189,11 @@ export const boltAdmin = {
     request<void>(`${apiBase}/auth/mfa/step-up`, token, { body: { code }, signal }),
   regenerateBackupCodes: (token: string, signal: AbortSignal) =>
     request<{ backupCodes: string[] }>(`${apiBase}/auth/mfa/backup-codes`, token, { body: {}, signal }),
-  demoLogin: (profileId: string) => request<{ token: string; actor: AdminActor }>(`${base}/demo/session`, null, { body: { profileId } }),
+  demoLogin: (profileId: string) => request<{ token?: string; actor: AdminActor }>(`${base}/demo/session`, null, { body: { profileId } }),
   logout: (token: string | null) => request<{ ok: boolean }>(`${base}/logout`, token, { body: {} }),
   orderEvents: (token: string, storeId: string, signal: AbortSignal) => backendFetch(
     `${base}/orders/events?${new URLSearchParams({ storeId })}`, {
-      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${token}` },
+      headers: { Accept: 'text/event-stream', ...(!firstPartySessions() && { Authorization: `Bearer ${token}` }) },
       mode: isBoltSplitDeployment() ? 'cors' : 'same-origin', credentials: 'same-origin',
       cache: 'no-store', redirect: 'error', signal,
     },

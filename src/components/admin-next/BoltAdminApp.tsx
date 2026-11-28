@@ -1,3 +1,6 @@
+import { cookieStaffWorkspace } from '../../lib/adminRecentVerification';
+import { firstPartySessions } from '../../lib/browserSessionPolicy';
+import { useStaffActivity } from '../../hooks/useStaffActivity';
 import { isBoltSplitDeployment } from '../../lib/backendRequest';
 import { adminRecoveryMessage, adminRotationMessage, adminSignInFailure, adminStatusFailure, type AdminSetupState } from '../../lib/adminAccessStatus';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -105,6 +108,10 @@ function Empty({ icon, title, text }: { icon: ReactNode; title: string; text: st
   return <div className="ba-empty">{icon}<h3>{title}</h3><p>{text}</p></div>;
 }
 
+function hasDemoProfiles(session: AdminSession | null) {
+  return session?.mode === 'demo' && !session.mfaRequired && session.profiles.length > 0 && !firstPartySessions();
+}
+
 export function BoltAdminApp() {
   const [token, setToken] = useState(readAdminToken);
   const [session, setSession] = useState<AdminSession | null>(null);
@@ -118,17 +125,22 @@ export function BoltAdminApp() {
   const setupRequired = setupState === 'open';
   const [adminName, setAdminName] = useState('');
   const [setupToken, setSetupToken] = useState('');
+  const pendingCookieLogin = useRef(false);
   const [challenge, setChallenge] = useState<AdminMfaChallenge | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setSession(null); setSetupState(null); setError('');
     void boltAdmin.session(token, controller.signal).then(async result => {
-      const state = (result.mode === 'live' || result.mfaRequired) && !result.actor ? await boltAdmin.authStatus(controller.signal) : null;
+      const state = !hasDemoProfiles(result) && !result.actor ? await boltAdmin.authStatus(controller.signal) : null;
       if (controller.signal.aborted) return;
       setSession(result);
       setSetupState(state);
-      if (!result.actor) storeAdminToken(null);
+      if (!result.actor) {
+        storeAdminToken(null);
+        if (pendingCookieLogin.current) setError('Activa las cookies de BOLT y vuelve a ingresar.');
+      }
+      pendingCookieLogin.current = false;
     }).catch(failure => {
       if (controller.signal.aborted) return;
       const status = adminStatusFailure(failure);
@@ -137,7 +149,15 @@ export function BoltAdminApp() {
     return () => controller.abort();
   }, [token, attempt]);
 
-  function enterWorkspace(nextToken: string, destination: AdminLanding) {
+  useStaffActivity(!!session?.actor, () => { setSession(null); setToken(null); setAttempt(n => n + 1); }, session?.actor?.id);
+
+  function enterWorkspace(nextToken: string | undefined, destination: AdminLanding) {
+    if (firstPartySessions()) {
+      pendingCookieLogin.current = true;
+      setLanding(destination); setChallenge(null); setSession(null); setAttempt(n => n + 1);
+      return;
+    }
+    if (!nextToken) throw Error('No pudimos establecer la sesión administrativa.');
     if (session?.actor && token && token !== nextToken) void boltAdmin.logout(token).catch(() => {});
     setLanding(destination); setChallenge(null); setSession(null);
     storeAdminToken(nextToken); setToken(nextToken);
@@ -169,7 +189,7 @@ export function BoltAdminApp() {
     storeAdminToken(null); setSession(null); setToken(null); setAttempt(n => n + 1); setBusy(false);
   };
 
-  if (session?.actor) return <AdminWorkspace key={`${session.actor.id}:${token}`} session={session} actor={session.actor} token={token} landing={landing}
+  if (session?.actor) return <AdminWorkspace key={`${session.actor.id}:${token}`} session={session} actor={session.actor} token={firstPartySessions() ? cookieStaffWorkspace : token} landing={landing}
     switchProfile={(id, destination) => void signIn(id, destination)} signOut={() => void signOut()} busy={busy} sessionError={error} />;
 
   return <main className="bolt-admin ba-login">
@@ -178,7 +198,7 @@ export function BoltAdminApp() {
       <h1>Operación por sede</h1>
       {!session && !error && !setupState && <p className="ba-loading" role="status"><LoaderCircle size={18} className="ba-spin" />Comprobando el acceso…</p>}
       {setupState === 'recovery-required' && <p className="ba-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{adminRecoveryMessage}</p>}
-      {session?.mode === 'demo' && !session.mfaRequired && <>
+      {session && hasDemoProfiles(session) && <>
         <p>Elige un perfil de prueba para consultar pedidos e inventario.</p>
         <div className="ba-profiles">
           {session.profiles.map(profile => <button key={profile.id} className="ba-profile" type="button" disabled={busy}
@@ -189,7 +209,7 @@ export function BoltAdminApp() {
       {challenge && <AdminMfaLogin key={challenge.challenge} initial={challenge}
         finish={result => enterWorkspace(result.token, landing)}
         cancel={() => { setChallenge(null); setAttempt(n => n + 1); }} />}
-      {!challenge && (session?.mode === 'live' || session?.mfaRequired) && (setupRequired || setupState === 'closed') && <form onSubmit={event => { event.preventDefault(); void signIn(); }} className="ba-login-form">
+      {!challenge && session && !hasDemoProfiles(session) && (setupRequired || setupState === 'closed') && <form onSubmit={event => { event.preventDefault(); void signIn(); }} className="ba-login-form">
         <p>{setupRequired ? 'Usa el correo autorizado y el código de instalación para crear la primera cuenta.' : 'Ingresa con tu cuenta administrativa.'}</p>
         {setupRequired && <label className="ba-field">Nombre<input autoComplete="name" required value={adminName} onChange={event => setAdminName(event.target.value)} /></label>}
         <label className="ba-field">Correo<input type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} /></label>
@@ -198,7 +218,7 @@ export function BoltAdminApp() {
         <button className="ba-btn ba-btn-primary" disabled={busy}>{busy ? 'Validando…' : setupRequired ? 'Configurar administrador' : 'Ingresar'}</button>
       </form>}
       {error && <p className="ba-error" role="alert"><CircleAlert size={16} />{error}</p>}
-      {((!setupState && error && (session?.mode !== 'demo' || session.mfaRequired)) || setupState === 'recovery-required') && <button className="ba-btn ba-btn-secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Volver a comprobar</button>}
+      {((!setupState && error && !hasDemoProfiles(session)) || setupState === 'recovery-required') && <button className="ba-btn ba-btn-secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Volver a comprobar</button>}
       {!isBoltSplitDeployment() && <a className="ba-text-link" href="/"><ArrowLeft size={15} /> BOLT Cliente</a>}
     </div>
   </main>;

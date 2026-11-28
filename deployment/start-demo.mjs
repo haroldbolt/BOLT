@@ -32,7 +32,14 @@ if (!fs.existsSync(runtime)) {
 const marker = JSON.parse(fs.readFileSync(path.join(runtime, '.bolt-private/hosted-demo.json'), 'utf8'));
 if (marker.version !== 1 || marker.kind !== 'BOLT_MEETING_DEMO') throw Error('This is not a supported demo volume.');
 // Reject incompatible storage readers before refreshing code, preserving all current business files.
-execFileSync(process.execPath, ['--import', 'tsx', 'scripts/fulfillment-storage.ts', 'check', data, source], { cwd: source, stdio: 'pipe' });
+const storageCommand = ['--import', 'tsx', 'scripts/fulfillment-storage.ts'];
+const checked = JSON.parse(execFileSync(process.execPath, [...storageCommand, 'check', data, source], { cwd: source, encoding: 'utf8' }));
+if (process.env.BOLT_FIRST_PARTY_SESSIONS === '1' && checked.sourceVersion === 2) {
+  // Capture the last complete v2 snapshot under the existing exclusive writer lock.
+  execFileSync(process.execPath, [...storageCommand, 'backup', data, source], { cwd: source, stdio: 'pipe' });
+}
+if (checked.sourceVersion === 3 && process.env.BOLT_FIRST_PARTY_SESSIONS !== '1')
+  throw Error('Este volumen requiere sesiones de primera parte para conservar los permisos privados.');
 for (const name of ['server.js', 'storage-contract.json', 'dist', 'src', 'scripts', 'package.json']) {
   fs.cpSync(path.join(source, name), path.join(runtime, name), {
     recursive: true,
@@ -63,7 +70,8 @@ if (databaseAction) {
     process.exit(0);
   }
 }
-const gateway = createDemoGateway({ customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest });
+const firstPartySessions = process.env.BOLT_FIRST_PARTY_SESSIONS === '1';
+const gateway = createDemoGateway({ firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest });
 const childEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(BOLT_|SHOPIFY_|RAILWAY_)/.test(name)));
 // Forward only the photo search settings to the private server process.
 const photoSearchNames = [
@@ -82,11 +90,18 @@ childEnv.BOLT_PILOT_VOLUME = root;
 if (process.env.BOLT_DEMO_BOGOTA_CADASTRE === '1') childEnv.BOLT_DEMO_BOGOTA_CADASTRE = '1';
 const approvalOrderId = process.env.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID;
 if (approvalOrderId) childEnv.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID = approvalOrderId;
+if (firstPartySessions) {
+  childEnv.BOLT_FIRST_PARTY_SESSIONS = '1';
+  childEnv.BOLT_SESSION_ENV = 'demo';
+  if (process.env.BOLT_GUEST_LEGACY_EXCHANGE_UNTIL)
+    childEnv.BOLT_GUEST_LEGACY_EXCHANGE_UNTIL = process.env.BOLT_GUEST_LEGACY_EXCHANGE_UNTIL;
+}
 const reviewStaffFile = prepareDemoStaffMfa(runtime, process.env);
 if (reviewStaffFile) {
   childEnv.BOLT_DEMO_R4_STAFF = '1';
   childEnv.BOLT_ADMIN_MFA_REQUIRED = '1';
   childEnv.BOLT_ADMIN_MFA_KEY = process.env.BOLT_ADMIN_MFA_KEY;
+  if (firstPartySessions && process.env.BOLT_DEMO_R5_DRIVER_KEY) childEnv.BOLT_DEMO_R5_DRIVER_KEY = process.env.BOLT_DEMO_R5_DRIVER_KEY;
 }
 if (process.env.BOLT_DEMO_EDIT_CATALOG === '1') childEnv.BOLT_DEMO_EDIT_CATALOG = '1';
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });

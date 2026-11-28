@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Express, Request } from 'express';
+import { actorToken, firstPartySessionsEnabled, legacyBearer, selectedStaffOrder } from './firstPartySession';
+import { guestCookieRoute, orderApi, privateActorRoute } from './panelSessionRoutes.mjs';
 
 type RateConfig = { ip: number; principal: number; auth: number; recovery: number; maxKeys: number };
 
@@ -61,6 +63,10 @@ function network(ip: string) {
 function sensitive(path: string): 'auth' | 'recovery' | undefined {
   if (path === '/api/v1/tracking-recovery' || /^\/api\/customer-auth\/(request-password-reset|forget-password|reset-password|send-verification-email)(\/|$)/.test(path)) return 'recovery';
   if (path.startsWith('/api/v1/auth/mfa/')) return 'auth';
+  if (firstPartySessionsEnabled()) {
+    if (path === '/api/v1/bolt-admin/demo/session') return 'auth';
+    if (/^\/api\/v1\/guest\/orders\/[^/]+\/exchange$/.test(path)) return 'recovery';
+  }
   if (/^\/api\/v1\/(?:driver\/)?auth\/(login|setup-admin)$/.test(path) ||
       /^\/api\/customer-auth\/(sign-in|sign-up|callback|verify-email)(\/|$)/.test(path)) return 'auth';
 }
@@ -69,6 +75,7 @@ type Identity = {
   staff: (bearer: string) => string | undefined;
   driver: (bearer: string) => string | null | undefined;
   customer: (req: Request) => Promise<string | undefined>;
+  guest?: (req: Request) => string | undefined;
 };
 
 export function mountApiRateLimit(app: Express, identity: Identity, config = apiRateConfig(process.env), now = Date.now) {
@@ -91,14 +98,37 @@ export function mountApiRateLimit(app: Express, identity: Identity, config = api
     }
     if (!take('ip', network(req.ip || req.socket.remoteAddress || ''))) return;
     try {
-      const bearer = /^Bearer ([^\s]{1,512})$/.exec(req.get('Authorization') || '')?.[1];
-      if (bearer) {
-        const staff = identity.staff(bearer);
-        if (staff && !take('principal', 'staff:' + staff)) return;
-        const driver = !staff && identity.driver(bearer);
-        if (driver && !take('principal', 'driver:' + driver)) return;
+      const firstParty = firstPartySessionsEnabled();
+      let customerRoute = true;
+      if (firstParty) {
+        if (/^\/api\/v1(?:\/|$)/.test(path) && req.get('Authorization')) {
+          return res.status(401).json({ code: 'FRESH_LOGIN_REQUIRED', error: 'Inicia sesión de nuevo en este panel.' });
+        }
+        const staffRoute = privateActorRoute(path, 'staff') || (orderApi(path) && selectedStaffOrder(req));
+        const driverRoute = privateActorRoute(path, 'driver');
+        customerRoute = !staffRoute && !driverRoute;
+        if (staffRoute) {
+          const token = actorToken(req, 'staff');
+          const id = token && identity.staff(token);
+          if (id && !take('principal', 'staff:' + id)) return;
+        } else if (driverRoute) {
+          const token = actorToken(req, 'driver');
+          const id = token && identity.driver(token);
+          if (id && !take('principal', 'driver:' + id)) return;
+        } else if (guestCookieRoute(path)) {
+          const guest = identity.guest?.(req);
+          if (guest && !take('principal', 'guest:' + guest)) return;
+        }
+      } else {
+        const bearer = legacyBearer(req);
+        if (bearer) {
+          const staff = identity.staff(bearer);
+          if (staff && !take('principal', 'staff:' + staff)) return;
+          const driver = !staff && identity.driver(bearer);
+          if (driver && !take('principal', 'driver:' + driver)) return;
+        }
       }
-      if (/(?:^|;\s*)(?:__Secure-)?bolt_customer\.session_token=/.test(req.get('Cookie') || '')) {
+      if (customerRoute && /(?:^|;\s*)(?:__Secure-)?bolt_customer\.session_token=/.test(req.get('Cookie') || '')) {
         const customer = await identity.customer(req);
         if (customer && !take('principal', 'customer:' + customer)) return;
       }

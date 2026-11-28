@@ -1,6 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import type { Order } from '../types';
+import { readSessionCookie, setSessionCookie } from './firstPartySession';
+import type { GuestOrderAccess } from './guestOrderAccess';
+import type { DispatchService } from './dispatchService';
 
 const proofPattern = /^[A-Za-z0-9_-]{43}$/;
 const retryWindowMs = 24 * 60 * 60 * 1000;
@@ -17,8 +20,26 @@ function cookieProof(req: Request, name: string) {
   return proofPattern.test(proof) ? proof : undefined;
 }
 
-export function mountCheckoutAttempt(app: Express) {
+export function guestSessionId(req: Request, access: GuestOrderAccess, renew = false) {
+  return access.sessionId(readSessionCookie(req, 'guest'), renew);
+}
+
+export function authorizeGuestOrder(req: Request, id: string, service: DispatchService, renew = false) {
+  const access = service.guestAccess;
+  if (!access.enabled) return service.authorizeGuest(id, req.get('X-Order-Token'));
+  const verifier = guestSessionId(req, access);
+  if (!access.allows(id, verifier, !['GET', 'HEAD'].includes(req.method))) return false;
+  if (renew) guestSessionId(req, access, true);
+  return true;
+}
+
+export function mountCheckoutAttempt(app: Express, access?: GuestOrderAccess) {
   app.post('/api/v1/checkout/attempt', (req, res) => {
+    if (access?.enabled) {
+      const session = access.prepare(readSessionCookie(req, 'guest'));
+      setSessionCookie(res, 'guest', session.token, session.maxAge);
+      return res.status(204).end();
+    }
     // An approved split PWA deliberately omits cookies. Its separate retry capability
     // is scoped to a single pending submission and never grants order-detail access.
     if (res.locals.authorizedPwaOrigin) return res.json({ proof: randomBytes(32).toString('base64url') });
@@ -32,7 +53,12 @@ export function mountCheckoutAttempt(app: Express) {
   });
 }
 
-export function checkoutVerifier(req: Request, res: Response, requestId: string) {
+export function checkoutVerifier(req: Request, res: Response, requestId: string, access?: GuestOrderAccess) {
+  if (access?.enabled) {
+    const id = guestSessionId(req, access, true);
+    if (!id) return;
+    return createHash('sha256').update(JSON.stringify(['bolt-checkout-v2', requestId, id])).digest('hex');
+  }
   const origin: string | undefined = res.locals.authorizedPwaOrigin;
   const proof = origin ? req.get('X-Bolt-Checkout-Proof') : cookieProof(req, cookieSettings(req).name);
   if (!proof || !proofPattern.test(proof)) return undefined;

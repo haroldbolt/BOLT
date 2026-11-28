@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
+const firstParty = process.env.BOLT_TEST_FIRST_PARTY === '1';
 const root = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), "bolt-customer-order-")),
   "bolt-dispatch-simulation-account",
@@ -18,7 +19,7 @@ const child = spawn(
   process.execPath,
   ["--import", "tsx", "scripts/customer/browser-review.ts", root],
   {
-    env: { ...process.env, BOLT_CUSTOMER_REVIEW_PORT: String(port) },
+    env: { ...process.env, BOLT_CUSTOMER_REVIEW_PORT: String(port), BOLT_FIRST_PARTY_SESSIONS:firstParty ? '1' : '0' },
     stdio: ["ignore", "pipe", "pipe"],
   },
 );
@@ -38,6 +39,7 @@ async function request(
     redirect: "manual",
     headers: {
       Origin: origin,
+      ...(firstParty && body !== undefined && { "X-Bolt-CSRF":"1" }),
       ...(cookies
         ? { Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") }
         : {}),
@@ -69,13 +71,18 @@ try {
     await new Promise((r) => setTimeout(r, 100));
   }
   const info = (await request("/api/v1/simulation")).data;
-  const admin = (await request("/api/v1/auth/login", info.admin)).data.token;
+  if (firstParty) assert.equal(info.admin, undefined);
+  const credentials = firstParty ? JSON.parse(fs.readFileSync(path.join(root, '.bolt-private/dispatch-simulation.json'), 'utf8')).admin : info.admin;
+  const login = await request("/api/v1/auth/login", credentials);
+  assert.equal(login.status, 200);
+  if (firstParty) assert.equal(login.data.token, undefined);
+  const staffHeaders = firstParty ? { 'X-Bolt-Actor':'staff' } : { Authorization: "Bearer " + login.data.token };
   assert.equal(
     (
       await request(
         "/api/v1/admin/simulation/fleet",
         { count: 2 },
-        { Authorization: "Bearer " + admin },
+        staffHeaders,
       )
     ).status,
     200,
@@ -202,26 +209,58 @@ try {
   assert.equal(created.data.customerAccountId, undefined);
   assert.equal((await request("/api/v1/orders", reviewPayload, reviewKey)).data.id, created.data.id);
   assert.equal((await request("/api/customer/orders")).data.some((o: any) => o.id === created.data.id), false);
-  assert.equal((await request("/api/v1/orders/" + created.data.id + "/tracking")).status, 403);
-  const privateAccess = {"X-Order-Token": created.data.guestAccessToken};
+  const tracking = '/api/v1/orders/' + created.data.id + '/tracking';
+  const guestCookie = [...jar].find(([name]) => name.startsWith('__Host-bolt_guest_'));
+  if (firstParty) assert.ok(guestCookie);
+  const privateAccess = firstParty ? { Cookie:guestCookie!.join('=') } : {"X-Order-Token": created.data.guestAccessToken};
+  assert.equal((await request(tracking)).status, firstParty ? 200 : 403);
+  if (firstParty) {
+    assert.equal(created.data.guestAccessToken, undefined);
+    assert.equal((await request('/api/v1/guest/orders')).data.some((order:any) => order.id === created.data.id), true);
+    const accountOnly = [...jar].filter(([name]) => !name.startsWith('__Host-bolt_')).map(pair => pair.join('=')).join('; ');
+    assert.equal((await request(tracking, undefined, { Cookie:accountOnly }, false)).status, 403);
+    assert.equal((await request('/api/v1/orders', reviewPayload, { ...reviewKey, Cookie:accountOnly }, false)).status, 409);
+  }
   const linkUrl = "/api/customer/orders/" + created.data.id + "/link";
-  const missingAccount = await request(linkUrl, {}, privateAccess);
+  const linkHeaders = firstParty ? {} : privateAccess;
+  const missingAccount = await request(linkUrl, {}, linkHeaders);
   assert.equal(missingAccount.status, 409);
   assert.equal(missingAccount.data.code, "CUSTOMER_CHANGED");
-  const refused = await request(linkUrl, {}, {...privateAccess, "X-Customer-Id": accountId});
+  const refused = await request(linkUrl, {}, {...linkHeaders, "X-Customer-Id": accountId});
   assert.equal(refused.status, 403, refused.data?.error);
   assert.equal((await request("/api/customer/orders")).data.some((o: any) => o.id === created.data.id), false);
   assert.equal((await request("/api/v1/orders/" + created.data.id + "/tracking", undefined, privateAccess, false)).status, 200);
   console.log("PASS authenticated demo checkout and its retry stay private to the test receipt, outside the customer account");
+  if (firstParty) {
+    for (const store of review.stores) for (const deliveryMode of ['TURBO','PROGRAMADO']) {
+      if (store.id === created.data.storeId && deliveryMode === created.data.deliveryMode) continue;
+      const requestQuote = { items:reviewItems, destination:store.destination, requestedMode:deliveryMode };
+      let quote = (await request('/api/v1/delivery/quote', requestQuote)).data;
+      const scheduledWindow = deliveryMode === 'PROGRAMADO' ? quote.scheduledSlots.find((slot:any) => slot.availableCapacity > 0 && !slot.cutoffPassed) : undefined;
+      if (deliveryMode === 'PROGRAMADO') {
+        assert.ok(scheduledWindow);
+        quote = (await request('/api/v1/delivery/quote', { ...requestQuote, scheduledWindow })).data;
+      }
+      const order = await request('/api/v1/orders', { ...reviewPayload, storeId:store.id, deliveryAddress:store.destination,
+        deliveryMode, scheduledWindow, confirmationToken:quote.confirmationToken }, { 'Idempotency-Key':crypto.randomUUID() });
+      assert.equal(order.status, 201, order.data?.error);
+      assert.equal(order.data.storeId, store.id);
+      assert.equal(order.data.payment.cashToCollect, 0);
+      assert.equal(order.data.guestAccessToken, undefined);
+      assert.equal((await request('/api/v1/orders/' + order.data.id + '/tracking', undefined, privateAccess, false)).status, 200);
+      assert.equal((await request('/api/v1/orders/' + order.data.id + '/tracking', undefined, {}, false)).status, 403);
+      assert.equal((await request('/api/customer/orders')).data.some((listed:any) => listed.id === order.data.id), false);
+    }
+    assert.equal((await request('/api/v1/guest/orders')).data.length, 6);
+    console.log('PASS six cookie-owned demo receipts across three stores, Turbo and Programado, with zero collection');
+  }
 
   const catalog = (await request("/api/v1/catalog")).data;
   const p = catalog.find((x: any) => x.id === "SIM-FOOD-20KG");
   assert.equal(p.reservedStockByStore.HUB_SUBA, 1);
   assert.equal(p.price, 10000);
   const historical = (
-    await request("/api/v1/orders", undefined, {
-      Authorization: "Bearer " + admin,
-    })
+    await request("/api/v1/orders", undefined, staffHeaders)
   ).data;
   assert.equal(
     historical.find((o: any) => o.id === "HIST-CLOSED").fulfillmentStatus,

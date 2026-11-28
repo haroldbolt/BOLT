@@ -23,7 +23,9 @@ jobs:
           echo "$RUNNER_TEMP/bolt-node" >> "$GITHUB_PATH"
           npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/bolt-browser" playwright-core@1.65.1
       - name: Comprobar por HTTP las reservas de la demo en las tres sedes
-        run: node --import tsx src/tests/demoCashReviewHttp.test.ts
+        run: |
+          node --import tsx src/tests/demoCashReviewHttp.test.ts
+          BOLT_TEST_FIRST_PARTY=1 node --import tsx src/tests/customerOrderIntegration.test.ts
       - name: Probar Cliente y Admin en móvil con efectivo simulado
         run: |
           export BOLT_BROWSER_MODULE="$RUNNER_TEMP/bolt-browser/node_modules/playwright-core"

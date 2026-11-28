@@ -93,13 +93,13 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
     const version = ++requestVersion.current;
     currentRequest.current = version;
     try {
-      const order = await api.getOrder(orderId, guestOnly);
+      const order = await api.getOrder(orderId, !adminView);
       if (version !== requestVersion.current) return;
       const shipmentId = order.isSplitOrder ? order.childShipments?.[activeIndex]?.shipmentId : undefined;
       const demoStartedAt = order.demoTrackingPreview
         ? (demoStart.current?.orderId === orderId ? demoStart.current.startedAt : readDemoTrackingStart(orderId))
         : undefined;
-      const tracking = await api.getTracking(orderId, shipmentId, guestOnly, demoStartedAt);
+      const tracking = await api.getTracking(orderId, shipmentId, !adminView, demoStartedAt);
       if (version !== requestVersion.current) return;
       const received = { order, tracking, receivedAt: performance.now() };
       setSnapshot(received);
@@ -342,7 +342,7 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
 
       <section aria-label="Detalles del pedido" className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <WarehouseSummary order={order} />
-        {!approvedDemo && <OrderEntrancePhoto orderId={order.id} audience={guestOnly ? 'customer' : api.getStoredAdminToken() ? 'admin' : 'customer'} />}
+        {!approvedDemo && <OrderEntrancePhoto orderId={order.id} audience={adminView ? 'admin' : 'customer'} />}
         <h2 className="mt-3 font-bold">{child ? 'Productos de esta entrega' : 'Productos del pedido'}</h2>
         <ul className="mt-1 divide-y divide-slate-100 text-sm">
           {items.map(item => <li key={item.productId} className="flex flex-wrap items-start justify-between gap-2 py-2">
