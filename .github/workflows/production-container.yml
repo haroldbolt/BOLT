@@ -39,12 +39,15 @@ jobs:
           npm run test:pilot
       - name: Verificar la identidad de Google y la persistencia de sesiones con proveedor aislado
         run: npm run test:r3
+      - name: Doble factor del personal y autorización por sede
+        run: npm run test:r4
       - name: Checkout en móvil y escritorio con una instalación temporal por caso
         run: |
           export BOLT_BROWSER_MODULE="$RUNNER_TEMP/bolt-browser/node_modules/playwright-core"
           export BOLT_TEST_CHROME="$(command -v google-chrome)"
           export BOLT_TEST_SCREENSHOTS="$RUNNER_TEMP/bolt-capturas"
           node src/tests/adminBootstrapScreens.browser.mjs
+          node src/tests/adminMfaScreens.browser.mjs
           node --import tsx src/tests/threeStoreCashBrowser.mjs
           node deployment/tests/address-map/run.mjs
       - name: Capturas de checkout y Admin con datos ficticios

@@ -60,6 +60,7 @@ function network(ip: string) {
 
 function sensitive(path: string): 'auth' | 'recovery' | undefined {
   if (path === '/api/v1/tracking-recovery' || /^\/api\/customer-auth\/(request-password-reset|forget-password|reset-password|send-verification-email)(\/|$)/.test(path)) return 'recovery';
+  if (path.startsWith('/api/v1/auth/mfa/')) return 'auth';
   if (/^\/api\/v1\/(?:driver\/)?auth\/(login|setup-admin)$/.test(path) ||
       /^\/api\/customer-auth\/(sign-in|sign-up|callback|verify-email)(\/|$)/.test(path)) return 'auth';
 }

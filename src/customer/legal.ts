@@ -1,9 +1,9 @@
 /** Versioned drafts. Changing any text requires a new version and legal approval. */
-export const LEGAL_VERSION = "2026-11-10-draft-1";
+export const LEGAL_VERSION = "2026-11-27-draft-2";
 export const BUSINESS = {
   name: "Agrocentro Abastos S.A.S.",
   brand: "Bolt by Agrocentro",
-  nit: "901079198",
+  nit: "901079198-8",
   address: "Carrera 79F #2-10",
   email: "agroabastossas@gmail.com",
   approver: "Harold Herra",
@@ -18,7 +18,7 @@ export const legalDocuments: Record<
     sections: [
       {
         title: "Responsable y alcance",
-        text: "Bolt by Agrocentro es una plataforma de comercio electrónico de productos para mascotas y coordinación de entregas. Agrocentro Abastos S.A.S., NIT 901079198 (dígito de verificación pendiente), es responsable comercial y de facturación. Domicilio informado: Carrera 79F #2-10; municipio pendiente de confirmación. Atención: agroabastossas@gmail.com. Este borrador requiere aprobación empresarial y revisión jurídica antes de habilitar registros reales.",
+        text: "Bolt by Agrocentro es una plataforma de comercio electrónico de productos para mascotas y coordinación de entregas. Agrocentro Abastos S.A.S., NIT 901079198-8, es responsable comercial y de facturación. Domicilio informado: Carrera 79F #2-10, Bogotá D. C. Atención: agroabastossas@gmail.com. Este borrador requiere aprobación empresarial y revisión jurídica antes de habilitar registros reales.",
       },
       {
         title: "Registro y uso",
@@ -67,7 +67,7 @@ export const legalDocuments: Record<
     sections: [
       {
         title: "Responsable, contacto y estado",
-        text: "Agrocentro Abastos S.A.S., NIT 901079198 (dígito de verificación por confirmar), opera Bolt by Agrocentro. Domicilio informado: Carrera 79F #2-10, municipio por confirmar. Canal informado para atención y privacidad: agroabastossas@gmail.com. Contacto de aprobación empresarial: Harold Herra. Texto sujeto a revisión jurídica y confirmación de los datos pendientes. Se aplican la Ley 1581 de 2012, su reglamentación y las demás normas colombianas pertinentes.",
+        text: "Agrocentro Abastos S.A.S., NIT 901079198-8, opera Bolt by Agrocentro. Domicilio informado: Carrera 79F #2-10, Bogotá D. C. Canal informado para atención y privacidad: agroabastossas@gmail.com. Contacto de aprobación empresarial: Harold Herra. Texto sujeto a revisión jurídica y confirmación de los datos pendientes. Se aplican la Ley 1581 de 2012, su reglamentación y las demás normas colombianas pertinentes.",
       },
       {
         title: "Datos de cuenta y acceso",
@@ -128,7 +128,7 @@ export const legalDocuments: Record<
       },
       {
         title: "Estado y reclamaciones",
-        text: "El sistema informa si la solicitud está recibida, pendiente de una acción necesaria o completada. Si no puedes verificarla automáticamente, se ofrece asistencia por el canal de privacidad. La empresa debe confirmar la supresión realizada y explicar las retenciones. NIT 901079198; Carrera 79F #2-10, municipio y dígito de verificación pendientes. Texto en borrador, pendiente de aprobación empresarial por Harold Herra y revisión jurídica.",
+        text: "El sistema informa si la solicitud está recibida, pendiente de una acción necesaria o completada. Si no puedes verificarla automáticamente, se ofrece asistencia por el canal de privacidad. La empresa debe confirmar la supresión realizada y explicar las retenciones. NIT 901079198-8; Carrera 79F #2-10, Bogotá D. C. Texto en borrador, pendiente de aprobación empresarial por Harold Herra y revisión jurídica.",
       },
     ],
   },

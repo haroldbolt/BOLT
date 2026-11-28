@@ -89,7 +89,7 @@ try {
         password,
         name: "Fixture cuenta pedido",
         legalConsent: {
-          version: "2026-11-10-draft-1",
+          version: "2026-11-27-draft-2",
           terms: true,
           privacy: true,
           marketing: false,

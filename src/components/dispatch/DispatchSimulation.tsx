@@ -56,25 +56,26 @@ export function DispatchSimulation() {
         {info?.enabled && (
           <>
             <div className="flex flex-wrap gap-3">
-              <button
+              {info.admin && <button
                 className={primary}
                 disabled={a.busy}
                 onClick={() =>
                   void a.run(async () => {
-                    await api.loginAdmin(info.admin.email, info.admin.password);
+                    const result = await api.loginAdmin(info.admin.email, info.admin.password);
+                    if (!result.token) throw new Error('Abre BOLT Admin para verificar tu identidad.');
                     setEnabled(true);
                   }, "Sesión administrativa de prueba iniciada")
                 }
               >
                 Ingresar a la simulación
-              </button>
+              </button>}
               <a
                 className={control}
                 href="/admin/nuevo/?view=dispatch"
                 target="_blank"
                 rel="noopener"
               >
-                Administración
+                {info.admin ? 'Administración' : 'Ingresar en BOLT Admin'}
               </a>
               <a
                 className={control}

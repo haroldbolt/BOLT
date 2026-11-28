@@ -1,3 +1,4 @@
+import { checkAdminRecentVerification } from './adminRecentVerification';
 const splitAccountNotice = 'En esta versión de BOLT puedes comprar y consultar tus pedidos como invitado. El acceso por cuenta aún no está disponible.';
 
 export function parseBoltApiOrigin(value?: string): string | undefined {
@@ -47,7 +48,11 @@ const browserBackend = createBoltBackend(
 
 export const isBoltSplitDeployment = browserBackend.split;
 export const backendUrl = browserBackend.url;
-export const backendFetch = browserBackend.fetch;
+export async function backendFetch(path: string | URL, options?: RequestInit) {
+  const response = await browserBackend.fetch(path, options);
+  await checkAdminRecentVerification(response, options);
+  return response;
+}
 export const backendCatalogImage = browserBackend.catalogImage;
 export const splitCustomerAccountNotice = splitAccountNotice;
 

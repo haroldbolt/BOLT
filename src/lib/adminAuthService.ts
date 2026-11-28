@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { atomicJson } from './fulfillmentStorage';
 import { AdminBootstrap, type AdminBinding } from './adminBootstrap';
+import { AdminMfaError, StaffMfa, type StaffFactor, type PublicMfaChallenge } from './adminMfa';
 
 export interface AdminUser {
   id: string;
@@ -15,6 +16,7 @@ export interface AdminUser {
   rotationRecommended?: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  mfa?: StaffFactor;
 }
 
 export interface AdminSession {
@@ -26,16 +28,27 @@ export interface AdminSession {
   rotationRecommended?: boolean;
   createdAt: string;
   expiresAt: string;
+  mfaVerifiedAt?: number;
+  credentialRevision?: number;
 }
 
-type AuthMode = { mode: 'managed'; env: NodeJS.ProcessEnv; offlineBootstrap?: true } | { mode: 'isolated' };
+type AuthMode = { mode: 'managed'; env: NodeJS.ProcessEnv; offlineBootstrap?: true } | { mode: 'isolated'; env?: NodeJS.ProcessEnv; now?: () => number };
 type SetupState = 'open' | 'closed' | 'recovery-required';
 const RECOVERY = 'Almacenamiento de administración pendiente de recuperación. Recupera la copia autorizada antes de iniciar.';
 
 const AUTH_FILE_PATH = path.join(process.cwd(), 'src', 'data', 'persisted-admin-auth.json');
 const SESSION_DURATION_HOURS = 24;
 
-type PublicAdmin = Omit<AdminUser, 'passwordHash' | 'salt'>;
+type PublicAdmin = Omit<AdminUser, 'passwordHash' | 'salt' | 'mfa'>;
+
+export interface AdminLoginResult {
+  success: boolean; user?: PublicAdmin; token?: string; error?: string; status?: number;
+  mfa?: PublicMfaChallenge; backupCodes?: string[];
+}
+
+function auditMfa(action: string, actor: string, result: 'ok' | 'denied', extra?: object) {
+  console.info(JSON.stringify({ event:'staff_mfa', at:new Date().toISOString(), action, actor, result, ...extra }));
+}
 
 function publicAdmin(user: AdminUser): PublicAdmin {
   const { id, email, name, role, storeId, createdAt, lastLoginAt } = user;
@@ -43,7 +56,8 @@ function publicAdmin(user: AdminUser): PublicAdmin {
 }
 
 export function parseAdminAccounts(data: any): Map<string, AdminUser> {
-  if (!['1.0.0','2.0.0'].includes(data?.version) || !Array.isArray(data.admins) || !data.admins.length) throw Error('Invalid account list');
+  if (!['1.0.0','2.0.0','3.0.0'].includes(data?.version) || !Array.isArray(data.admins) || !data.admins.length) throw Error('Invalid account list');
+  if (data.version === '3.0.0' && (data.mfaRequired !== true || !/^[a-f0-9]{64}$/.test(data.mfaKeyId))) throw Error('Invalid MFA storage');
   const accounts = new Map<string, AdminUser>();
   const ids = new Set<string>();
   for (const account of data.admins) {
@@ -55,6 +69,7 @@ export function parseAdminAccounts(data: any): Map<string, AdminUser> {
         !(account.role === 'ADMINISTRADOR' || (account.role === 'OPERADOR_SEDE' && typeof account.storeId === 'string' && account.storeId.trim()))) {
       throw Error('Invalid account record');
     }
+    if (Object.hasOwn(account, 'mfa') && data.version !== '3.0.0') throw Error('Incompatible MFA storage');
     ids.add(account.id);
     accounts.set(account.email.toLowerCase(), account);
   }
@@ -66,13 +81,23 @@ export class AdminAuthService {
   private admins: Map<string, AdminUser> = new Map();
   private activeSessions: Map<string, AdminSession> = new Map();
   private storageAvailable = true;
+  private factor!: StaffMfa;
+  private readonly now: () => number;
 
   private control?: AdminBootstrap;
   private binding?: AdminBinding;
   private diskIdentity?: fs.Stats;
 
   constructor(private authFile = AUTH_FILE_PATH, private access: AuthMode = { mode: 'managed', env: process.env }) {
+    this.now = access.mode === 'isolated' && access.now ? access.now : Date.now;
     try {
+      this.factor = new StaffMfa(access.env ?? process.env, this.now,
+        email => this.admins.get(email.toLowerCase()), (email, mfa, loginCompleted) => {
+          const owner = this.admins.get(email.toLowerCase());
+          if (!owner) throw Error(RECOVERY);
+          this.saveToDisk(new Map(this.admins).set(owner.email.toLowerCase(), {...owner,mfa,
+            ...(loginCompleted && {lastLoginAt:new Date(this.now()).toISOString()})}));
+        });
       if (access.mode === 'managed') this.control = AdminBootstrap.fromEnvironment(access.env, authFile);
       this.loadFromDisk();
     } catch {
@@ -96,6 +121,10 @@ export class AdminAuthService {
     const raw = fs.readFileSync(this.authFile, 'utf8');
     const data = JSON.parse(raw);
     const accounts = parseAdminAccounts(data);
+    if (data.version === '3.0.0') {
+      this.factor.resume(data.mfaKeyId);
+      for (const owner of accounts.values()) this.factor.inspect(owner);
+    }
     this.diskIdentity = stat;
     if (this.control) {
       if (data.version === '1.0.0') {
@@ -111,10 +140,11 @@ export class AdminAuthService {
       if (!owner) throw Error(RECOVERY);
       if (data.version === '1.0.0') this.saveToDisk(accounts);
       this.control.complete(binding, owner.email);
-    } else if (data.version !== '1.0.0') {
+    } else if (data.version !== '1.0.0' && (data.version !== '3.0.0' || data.bootstrap)) {
       throw Error(RECOVERY);
     }
     this.admins = accounts;
+    if (this.factor.required && data.version !== '3.0.0') this.saveToDisk(accounts);
   }
 
   private matchesDisk() {
@@ -152,7 +182,8 @@ export class AdminAuthService {
       : { version: '1.0.0', admins: [...accounts.values()] };
     try {
       if (!this.matchesDisk()) throw Error(RECOVERY);
-      atomicJson(this.authFile, data);
+      atomicJson(this.authFile, this.factor.required
+        ? {...data, version:'3.0.0', mfaRequired:true, mfaKeyId:this.factor.keyId} : data);
       this.diskIdentity = fs.lstatSync(this.authFile);
     } catch {
       // A failure after rename can leave a committed file. Reload on restart before granting access.
@@ -204,7 +235,7 @@ export class AdminAuthService {
     return this.admins.size;
   }
 
-  public setupMasterAdmin(params: { email: string; password: string; name: string }): { success: boolean; user?: PublicAdmin; token?: string; error?: string; status?: number } {
+  public setupMasterAdmin(params: { email: string; password: string; name: string }): AdminLoginResult {
     // Solo se permite configurar si no existe ningún administrador
     const state = this.setupState();
     if (state === 'recovery-required') return { success: false, status: 503, error: RECOVERY };
@@ -256,17 +287,13 @@ export class AdminAuthService {
       return { success: false, status: 503, error: RECOVERY };
     }
 
-    const token = this.access.mode === 'managed' && this.access.offlineBootstrap
-      ? undefined : this.createSession(newAdmin);
-
-    return {
-      success: true,
-      user: publicAdmin(newAdmin),
-      token,
-    };
+    if (this.access.mode === 'managed' && this.access.offlineBootstrap)
+      return { success:true, user:publicAdmin(newAdmin) };
+    if (this.factor.required) return {success:true, mfa:this.factor.start(newAdmin)};
+    return {success:true, user:publicAdmin(newAdmin), token:this.createSession(newAdmin)};
   }
 
-  public login(email: string, password: string): { success: boolean; token?: string; user?: PublicAdmin; error?: string } {
+  public login(email: string, password: string): AdminLoginResult {
     this.requireStorage();
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -284,14 +311,16 @@ export class AdminAuthService {
       return { success: false, error: 'Credenciales inválidas. Verifica tu correo y contraseña.' };
     }
 
-    const updated = { ...admin, lastLoginAt: new Date().toISOString() };
+    if (this.factor.required) return { success:true, mfa:this.factor.start(admin) };
+    const updated = { ...admin, lastLoginAt: new Date(this.now()).toISOString() };
     this.saveToDisk(new Map(this.admins).set(normalizedEmail, updated));
     return { success: true, token: this.createSession(updated), user: publicAdmin(updated) };
   }
 
-  private createSession(admin: AdminUser): string {
+  private createSession(admin: AdminUser, verifiedAt?: number): string {
+    if (this.factor.required && verifiedAt === undefined) throw Error(RECOVERY);
     const token = `bolt_sec_${crypto.randomBytes(32).toString('hex')}`;
-    const expiresAt = new Date(Date.now() + SESSION_DURATION_HOURS * 60 * 60 * 1000).toISOString();
+    const expiresAt = new Date(this.now() + SESSION_DURATION_HOURS * 60 * 60 * 1000).toISOString();
 
     const session: AdminSession = {
       userId: admin.id,
@@ -302,6 +331,7 @@ export class AdminAuthService {
       ...(admin.rotationRecommended && { rotationRecommended: true }),
       createdAt: new Date().toISOString(),
       expiresAt,
+      ...(verifiedAt !== undefined && { mfaVerifiedAt:verifiedAt, credentialRevision:admin.mfa!.revision }),
     };
 
     const digest = crypto.createHash('sha256').update(token).digest('hex');
@@ -322,12 +352,89 @@ export class AdminAuthService {
     if (!session) return null;
 
     // Comprobar expiración
-    if (new Date(session.expiresAt) < new Date()) {
+    const owner = this.admins.get(session.email.toLowerCase());
+    if (!owner || Date.parse(session.expiresAt) <= this.now() || (this.factor.required &&
+        (session.mfaVerifiedAt === undefined || !owner.mfa?.factor || owner.mfa.revision !== session.credentialRevision))) {
       this.activeSessions.delete(digest);
       return null;
     }
 
     return session;
+  }
+
+  public isMfaRequired() { return !this.storageAvailable || this.factor.required; }
+
+  private mfaOwner(email: string) {
+    if (this.setupState() !== 'closed' || !this.factor.required) throw Error(RECOVERY);
+    const owner = this.admins.get(email.trim().toLowerCase());
+    if (!owner) throw new AdminMfaError(400,'MFA_ACCOUNT_UNKNOWN','Cuenta de personal desconocida.');
+    return owner;
+  }
+
+  /** These three operations are offline-only. The runtime exposes no issuance/reset endpoint. */
+  public issueMfaEnrollment(email: string) {
+    const owner = this.mfaOwner(email);
+    const ticket = this.factor.issue(owner);
+    auditMfa('enrollment-ticket',owner.id,'ok');
+    return ticket;
+  }
+
+  public requestMfaReset(email: string) {
+    const owner = this.mfaOwner(email);
+    const request = this.factor.requestReset(owner);
+    auditMfa('assisted-reset-request',owner.id,'ok');
+    return request;
+  }
+
+  public approveMfaReset(email: string, signatures: Record<string,string>) {
+    const owner = this.mfaOwner(email);
+    try {
+      const {ticket, approverFingerprints} = this.factor.approveReset(owner,signatures);
+      auditMfa('assisted-reset',owner.id,'ok',{approverFingerprints});
+      return ticket;
+    } catch (error) { auditMfa('assisted-reset',owner.id,'denied'); throw error; }
+  }
+
+  public beginMfaEnrollment(challenge: string, ticket: string) {
+    if (this.setupState() !== 'closed') throw Error(RECOVERY);
+    return this.factor.begin(challenge,ticket);
+  }
+
+  public completeMfa(challenge: string, code: string): AdminLoginResult {
+    if (this.setupState() !== 'closed') throw Error(RECOVERY);
+    const result = this.factor.complete(challenge,code);
+    const owner = this.mfaOwner(result.email);
+    if (result.mfa) {
+      auditMfa('backup-redeemed',owner.id,'ok');
+      return {success:true,mfa:result.mfa};
+    }
+    auditMfa(result.backupCodes ? 'enrolled' : 'verified',owner.id,'ok');
+    return { success:true, user:publicAdmin(owner), token:this.createSession(owner,this.now()),
+      ...(result.backupCodes && {backupCodes:result.backupCodes}) };
+  }
+
+  public hasRecentMfa(token: string | undefined) {
+    const session = this.verifyStaffSession(token);
+    return !!session && (!this.factor.required || (session.mfaVerifiedAt !== undefined &&
+      session.mfaVerifiedAt <= this.now() && this.now() - session.mfaVerifiedAt < 5 * 60_000));
+  }
+
+  public verifyMfaForSession(token: string, code: string) {
+    const session = this.verifyStaffSession(token);
+    if (!session) throw new AdminMfaError(401,'MFA_SESSION','Inicia sesión de nuevo.');
+    this.factor.verifyCode(this.mfaOwner(session.email),code);
+    session.mfaVerifiedAt = this.now();
+    auditMfa('step-up',session.userId,'ok');
+  }
+
+  public regenerateMfaBackupCodes(token: string) {
+    if (!this.hasRecentMfa(token)) throw new AdminMfaError(403,'MFA_RECENT_REQUIRED','Verifica tu autenticador de nuevo.');
+    const session = this.verifyStaffSession(token)!;
+    const owner = this.mfaOwner(session.email);
+    const codes = this.factor.renewBackups(owner);
+    session.credentialRevision = this.mfaOwner(owner.email).mfa!.revision;
+    auditMfa('replace-backups',owner.id,'ok');
+    return codes;
   }
 
   public logout(token: string): boolean {
@@ -348,6 +455,10 @@ export class AdminAuthService {
       updated.salt = crypto.randomBytes(16).toString('hex');
       updated.passwordHash = this.hashPassword(password, updated.salt);
       delete updated.rotationRecommended;
+      if (this.factor.required) {
+        const state = updated.mfa;
+        updated.mfa = {revision:(state?.revision ?? 1)+1, ...(state?.factor && {factor:state.factor})};
+      }
     }
     this.saveToDisk(new Map(this.admins).set(user.email.toLowerCase(), updated));
     for (const [digest, session] of this.activeSessions) {

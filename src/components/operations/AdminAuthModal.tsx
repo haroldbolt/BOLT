@@ -1,5 +1,8 @@
 import React, { useId, useState, useEffect } from 'react';
 import { Lock, ShieldCheck, Mail, KeyRound, User, AlertCircle, X } from 'lucide-react';
+import { AdminMfaLogin } from '../admin-next/AdminMfa';
+import '../admin-next/adminMfa.css';
+import type { AdminMfaChallenge, StaffSignInResult } from '../admin-next/adminClient';
 import { api } from '../../lib/api';
 import { adminRecoveryMessage, adminRotationMessage, adminSignInFailure, adminStatusFailure, type AdminSetupState } from '../../lib/adminAccessStatus';
 
@@ -31,6 +34,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [name, setName] = useState('');
   const [setupToken, setSetupToken] = useState('');
+  const [challenge, setChallenge] = useState<AdminMfaChallenge | null>(null);
 
   const finishAuthentication = (user: AdminModalUser) => {
     if (user.rotationRecommended === true) {
@@ -42,7 +46,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   };
 
   useEffect(() => {
-    setLoading(true); setSetupState(null); setError(null); setRotationUser(null);
+    setLoading(true); setSetupState(null); setError(null); setRotationUser(null); setChallenge(null);
     setSetupToken(''); setPassword(''); setConfirmPassword('');
     if (!isOpen) return;
     const controller = new AbortController();
@@ -67,6 +71,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     setSubmitting(true);
 
     try {
+      let res: StaffSignInResult;
       if (isSetup) {
         if (!email.trim() || !email.includes('@')) {
           throw new Error('Ingresa un correo electrónico corporativo válido.');
@@ -83,19 +88,20 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
         if (!setupToken.trim()) throw new Error('Ingresa el código de instalación configurado en el servidor.');
 
-        const res = await api.setupMasterAdmin({
+        res = await api.setupMasterAdmin({
           email: email.trim(),
           password,
           name: name.trim(),
         }, setupToken.trim());
-        finishAuthentication(res.user);
       } else {
         if (!email.trim() || !password) {
           throw new Error('Ingresa tu correo y contraseña.');
         }
-        const res = await api.loginAdmin(email.trim(), password);
-        finishAuthentication(res.user);
+        res = await api.loginAdmin(email.trim(), password);
       }
+      setPassword(''); setConfirmPassword(''); setSetupToken('');
+      if ('mfa' in res) setChallenge(res.mfa);
+      else finishAuthentication(res.user);
     } catch (failure) {
       const status = await adminSignInFailure(failure, setupState, async () => (await api.getAuthStatus()).setupState);
       setSetupState(status.state); setError(status.message);
@@ -107,7 +113,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md max-h-[90dvh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 p-6 text-white relative">
           <button
@@ -128,7 +134,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               <p className="text-xs text-slate-400">
                 {isSetup
                   ? 'Usa el correo autorizado y el código de instalación para crear la primera cuenta.'
-                  : setupState === 'closed' && !rotationUser ? 'Ingresa con tu cuenta administrativa.' : null}
+                  : setupState === 'closed' && !rotationUser && !challenge ? 'Ingresa con tu cuenta administrativa.' : null}
               </p>
             </div>
           </div>
@@ -141,6 +147,11 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               <div className="w-8 h-8 border-3 border-red-600 border-t-transparent rounded-full animate-spin"></div>
               <p className="text-xs font-semibold">Verificando seguridad del servidor...</p>
             </div>
+          ) : challenge ? (
+            <AdminMfaLogin key={challenge.challenge} initial={challenge} cancel={() => setStatusAttempt(n => n + 1)} finish={result => {
+              api.setStoredAdminToken(result.token);
+              setChallenge(null); finishAuthentication(result.user);
+            }} />
           ) : rotationUser ? (
             <div className="space-y-4">
               <p role="status">{adminRotationMessage}</p>

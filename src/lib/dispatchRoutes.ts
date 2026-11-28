@@ -7,6 +7,7 @@ export function mountDispatchRoutes(
   s: DispatchService,
   repo: OrdersRepository,
   admin: (req: Request, res: Response, next: NextFunction) => unknown,
+  manageDriverAccess: typeof admin = admin,
 ) {
   const handler =
     (fn: (req: Request) => any) =>
@@ -195,11 +196,11 @@ export function mountDispatchRoutes(
     handler((req) => s.updateConfig(req.body, aid(req))),
   );
   app.post(
-    "/api/v1/admin/dispatch/drivers",
+    "/api/v1/admin/dispatch/drivers", manageDriverAccess,
     handler((req) => s.provision(req.body, aid(req))),
   );
   app.patch(
-    "/api/v1/admin/dispatch/drivers/:id",
+    "/api/v1/admin/dispatch/drivers/:id", manageDriverAccess,
     handler((req) => s.updateAccount(req.params.id, req.body, aid(req))),
   );
   app.post(
