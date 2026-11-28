@@ -55,7 +55,7 @@ export function readCustomerConfig(
     origin: url.origin,
     secret: env.BOLT_CUSTOMER_SECRET,
     databaseURL: env.BOLT_CUSTOMER_DATABASE_URL,
-    legalApproved: env.BOLT_LEGAL_APPROVED_VERSION === "2026-11-10-draft-1",
+    legalApproved: env.BOLT_LEGAL_APPROVED_VERSION === "2026-11-27-draft-2",
     smtp,
     resend,
     google:
