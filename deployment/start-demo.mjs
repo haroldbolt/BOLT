@@ -41,6 +41,27 @@ for (const name of ['server.js', 'storage-contract.json', 'dist', 'src', 'script
 const signingFile = path.join(runtime, '.bolt-private/demo-session-key');
 if (!fs.existsSync(signingFile)) fs.writeFileSync(signingFile, crypto.randomBytes(48).toString('base64url'), { mode: 0o600, flag: 'wx' });
 const customer = demoCustomerEnvironment(process.env, origin);
+const databaseAction = process.env.BOLT_DEMO_CUSTOMER_DB_ACTION;
+if (databaseAction) {
+  if (!['upgrade', 'rollback', 'status'].includes(databaseAction) || !customer.enabled) {
+    throw Error('La acción de base de datos requiere las cuentas habilitadas de esta demo y una operación reconocida.');
+  }
+  const privateBackupDir = path.join(runtime, '.bolt-private', 'backups');
+  execFileSync(process.execPath, ['--import', 'tsx', 'scripts/customer/demo-release-db.ts', databaseAction], {
+    cwd: source,
+    env: {
+      PATH: process.env.PATH, NODE_ENV: 'production', BOLT_DEMO_CUSTOMER_ACCOUNTS: '1',
+      BOLT_CUSTOMER_DATABASE_URL: customer.env.BOLT_CUSTOMER_DATABASE_URL,
+      BOLT_CUSTOMER_ORIGIN: origin, BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DEMO_VOLUME: root,
+      BOLT_DEMO_DB_BACKUP_DIR: privateBackupDir, BOLT_DEMO_CUSTOMER_DB_ACTION: databaseAction,
+    },
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  if (databaseAction === 'rollback') {
+    console.log('[Demo DB] Reversión terminada. Selecciona la versión compatible con el esquema v1.');
+    process.exit(0);
+  }
+}
 const gateway = createDemoGateway({ customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest });
 const childEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(BOLT_|SHOPIFY_|RAILWAY_)/.test(name)));
 // Forward only the photo search settings to the private server process.
@@ -51,6 +72,15 @@ const photoSearchNames = [
 for (const name of photoSearchNames) {
   if (process.env[name] !== undefined) childEnv[name] = process.env[name];
 }
+// Keep the combined forward/reverse limit across restarts on the private demo volume.
+const geocodeLimit = Number(process.env.BOLT_GEOCODE_DAILY_LIMIT);
+childEnv.BOLT_GEOCODE_DAILY_LIMIT = String(
+  Number.isSafeInteger(geocodeLimit) && geocodeLimit > 0 ? Math.min(geocodeLimit, 100) : 100
+);
+childEnv.BOLT_PILOT_VOLUME = root;
+if (process.env.BOLT_DEMO_BOGOTA_CADASTRE === '1') childEnv.BOLT_DEMO_BOGOTA_CADASTRE = '1';
+const approvalOrderId = process.env.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID;
+if (approvalOrderId) childEnv.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID = approvalOrderId;
 if (process.env.BOLT_DEMO_EDIT_CATALOG === '1') childEnv.BOLT_DEMO_EDIT_CATALOG = '1';
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });
 // The compatible storage check above is the same check used by the normal launcher.

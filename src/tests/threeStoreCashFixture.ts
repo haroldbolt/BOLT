@@ -28,14 +28,14 @@ const source = fileURLToPath(new URL('../../', import.meta.url));
 type RequestOptions = { method?: string; body?: unknown; token?: string; key?: string; guest?: string; status?: number };
 
 /** Empty temporary installation using the Express checkout and real auth, without demo orders or dispatch shortcuts. */
-export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; ownFleetOnly?: boolean; splitSuba?: boolean } = {}) {
+export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; simulation?: boolean; ownFleetOnly?: boolean; splitSuba?: boolean } = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const port = (socket.address() as net.AddressInfo).port;
   await new Promise<void>(resolve => socket.close(() => resolve()));
   const origin = 'http://127.0.0.1:' + port;
-  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'bolt-rdi-checkout-'));
+  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), options.simulation ? 'bolt-dispatch-simulation-rdi-' : 'bolt-rdi-checkout-'));
   const privateDir = path.join(runtime, '.bolt-private');
   const dataDir = path.join(privateDir, 'orders');
   const localData = path.join(runtime, 'src/data');
@@ -45,7 +45,7 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
     driver.id === 'SIM-' + store.id + '-1' || (options.splitSuba && store.id === 'HUB_SUBA' && driver.id === 'SIM-HUB_SUBA-2'),
   ).map(driver => ({ store, driver })));
   const adminCredentials = { email: 'coordination@rdi.invalid', password: randomUUID() };
-  const staffFixture = adminBootstrapFixture(runtime, adminCredentials.email);
+  const staffFixture = options.simulation ? undefined : adminBootstrapFixture(runtime, adminCredentials.email);
   let child: ChildProcess | undefined;
 
   async function request<T>(route: string, options: RequestOptions = {}): Promise<T> {
@@ -87,12 +87,13 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       cwd: runtime,
       env: {
         PATH: process.env.PATH, NODE_ENV: 'production', BOLT_BIND_LOOPBACK_ONLY: '1', PORT: String(port),
-        BOLT_DATA_DIR: dataDir, BOLT_TEST_EGRESS_LOG: egressLog, BOLT_PILOT_STORE_IDS: storeIds.join(','),
+        BOLT_DATA_DIR: dataDir, BOLT_TEST_EGRESS_LOG: egressLog,
+        ...(options.simulation ? { BOLT_DISPATCH_SIMULATION: '1' } : { BOLT_PILOT_STORE_IDS: storeIds.join(',') }),
         ...(options.respondAsCargo && { BOLT_TEST_CARGO_LOG: cargoLog }),
-        ...staffFixture.env,
-        ...(options.ownFleetOnly && { BOLT_PILOT_OWN_FLEET_ONLY: '1' }),
-        ...(checkoutEnabled && { BOLT_PILOT_CHECKOUT_ENABLED: '1' }),
-        ...(checkoutEnabled && !options.ownFleetOnly ? {
+        ...staffFixture?.env,
+        ...(!options.simulation && options.ownFleetOnly && { BOLT_PILOT_OWN_FLEET_ONLY: '1' }),
+        ...(!options.simulation && checkoutEnabled && { BOLT_PILOT_CHECKOUT_ENABLED: '1' }),
+        ...(!options.simulation && checkoutEnabled && !options.ownFleetOnly ? {
           BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: randomUUID(),
           BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify({ cashCollectionApproved: true,
             cashApprovalReference: 'FICTICIO-SOLO-PRUEBA-LOCAL', maxCashCOP: 200_000, externalBudgetCOP: 20_000, sites: fakeSites }),
@@ -106,7 +107,7 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       if (child.exitCode !== null || child.signalCode !== null) throw Error('Servidor local interrumpido. ' + startupLog);
       const healthy = await fetch(origin + '/api/v1/health', { signal: AbortSignal.timeout(500) }).then(r => r.ok, () => false);
       if (healthy) {
-        await establishFixtureAdmin(origin, adminCredentials.email, adminCredentials.password, staffFixture.env.BOLT_ADMIN_SETUP_TOKEN);
+        if (staffFixture) await establishFixtureAdmin(origin, adminCredentials.email, adminCredentials.password, staffFixture.env.BOLT_ADMIN_SETUP_TOKEN);
         return;
       }
       await delay(80);
@@ -133,12 +134,15 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
     return fs.existsSync(cargoLog) ? fs.readFileSync(cargoLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   }
   function verifyNoEgress() { assert.equal(fs.existsSync(egressLog), false, 'Hubo un intento de usar un servicio de red externo.'); }
-  async function dispose() { try { await stop(); verifyNoEgress(); } finally { staffFixture.dispose(); fs.rmSync(runtime, { recursive: true, force: true }); } }
+  async function dispose() { try { await stop(); verifyNoEgress(); } finally { staffFixture?.dispose(); fs.rmSync(runtime, { recursive: true, force: true }); } }
   try {
     fs.mkdirSync(localData, { recursive: true });
     for (const folder of ['catalogo-local', 'geography']) fs.symlinkSync(path.join(source, 'src/data', folder), path.join(localData, folder), 'dir');
     fs.symlinkSync(fs.realpathSync(path.join(source, 'node_modules')), path.join(runtime, 'node_modules'), 'dir');
     new FulfillmentStorage(dataDir).commit({ orders: [], drivers: [], audit: [], telemetry: {}, dispatch: newDispatchState() });
+    if (options.simulation) fs.writeFileSync(path.join(privateDir, 'dispatch-simulation.json'), JSON.stringify({
+      kind: 'DISPATCH_SIMULATION', version: 1, initialized: true, admin: adminCredentials, drivers: [],
+    }));
     const config = fixtureConfig();
     config.vehicles = config.vehicles.filter(v => fleet.some(({driver}) => v.driverId === driver.id));
     if (options.splitSuba) {
@@ -149,7 +153,7 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       ...fixtureProduct(testSku, 1_000), name: 'Alimento de prueba RDI', price: testPrice, bodegaIds: storeIds,
       stockByStore: Object.fromEntries(storeIds.map(id => [id, testStock])),
     };
-    fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts: [product] }));
+    fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts: options.simulation ? [] : [product] }));
     return { origin, adminCredentials, start, stop, request, login, registerFleet, cargoCalls, verifyNoEgress, dispose };
   } catch (error) { await dispose(); throw error; }
 }

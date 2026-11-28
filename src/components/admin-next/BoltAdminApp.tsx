@@ -755,6 +755,15 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
     } catch (failure) { setError(errorText(failure)); }
     finally { setPreparing(false); }
   };
+  const simulateDelivery = async () => {
+    if (preparing) return;
+    setPreparing(true); setError('');
+    try {
+      const result = await boltAdmin.simulateInventoryDelivery(token, order.id);
+      changed(result, 'Entrega simulada registrada sin cobro.');
+    } catch (failure) { setError(errorText(failure)); }
+    finally { setPreparing(false); }
+  };
   function preparationButton(status: FulfillmentStatus, shipmentId?: string) {
     if (!canPrepare || (status !== 'CONFIRMADO' && status !== 'EN_ALISTAMIENTO')) return null;
     return <button type="button" className="ba-btn ba-btn-primary" disabled={preparing} onClick={() => void prepare(status, shipmentId)}>
@@ -775,9 +784,15 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
         <div><span>{isPending(order) ? 'Subtotal de productos' : 'Total del pedido'}</span><strong>{formatCOP(isPending(order) ? order.totals.subtotal : order.totals.total)}</strong></div>
       </section>
       {!order.demoCustomerCheckout && order.payment?.status === 'PENDIENTE' && cashToCollect > 0 &&
-        <p className="ba-info">Efectivo por recaudar · {formatCOP(cashToCollect)}</p>}
+      <p className="ba-info">{order.demoCashCheckout ? 'Efectivo de prueba' : 'Efectivo por recaudar'} · {formatCOP(cashToCollect)}</p>}
       {order.demoCustomerCheckout && <p className="ba-info"><FlaskConical size={16} aria-hidden="true" /> Pedido de prueba{order.payment?.cashToCollect === 0 && <> · Recaudo {formatCOP(order.payment.cashToCollect)}</>}</p>}
-      {order.demoReadOnly && <p className="ba-info">Pedido recibido desde BOLT Cliente. Disponible para consulta en la demo.</p>}
+      {order.deliveryReview?.status === 'SIMULATED' && <p className="ba-info">Entrega simulada sin cobro.</p>}
+      {isDemo && actor.role === 'COORDINACION' && order.canSimulateDelivery &&
+        <button type="button" className="ba-btn ba-btn-primary" disabled={preparing} onClick={() => void simulateDelivery()}>
+          Simular entrega sin cobro
+        </button>}
+      {order.demoReadOnly && !order.canSimulateDelivery && order.deliveryReview?.status !== 'SIMULATED' &&
+        <p className="ba-info">Pedido recibido desde BOLT Cliente. Disponible para consulta en la demo.</p>}
       {!order.demoReadOnly && isPending(order) && (actor.canConfirm ? <DeliveryReviewPanel order={order} token={token} isDemo={isDemo}
         onConfirmed={result => changed(result, 'Entrega confirmada. Puedes consultar el nuevo estado del pedido.')} />
         : <p className="ba-info"><ShieldCheck size={16} /> Tu perfil no puede confirmar entregas.</p>)}
@@ -786,7 +801,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
         <ul>{child.items.map(item => <li key={`${item.productId}:${item.presentation}`}><span>{item.name}<small>{item.presentation}</small></span><strong>×{number.format(item.quantity)}</strong></li>)}</ul>
         {preparationButton(child.fulfillmentStatus, child.shipmentId)}
       </section>) : preparationButton(order.fulfillmentStatus)}
-      {(!isDemo || order.demoCustomerCheckout) && order.items.length === 1 && !isClosed(order) && <button type="button" className="ba-btn ba-btn-secondary" onClick={viewInventory}><Box size={16} aria-hidden="true" /> Ver reserva en Inventario</button>}
+      {(!isDemo || order.demoCustomerCheckout || order.demoCashCheckout) && order.items.length === 1 && !isClosed(order) && <button type="button" className="ba-btn ba-btn-secondary" onClick={viewInventory}><Box size={16} aria-hidden="true" /> Ver reserva en Inventario</button>}
       {canOpenDispatch && <button type="button" className="ba-btn ba-btn-secondary" onClick={viewDispatch}><Truck size={16} aria-hidden="true" /> Ver despacho</button>}
       {error && <p className="ba-error" role="alert"><CircleAlert size={16} />{error}</p>}
       {!!order.statusHistory?.length && <details className="ba-order-history"><summary>Historial del pedido</summary>
@@ -800,7 +815,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
 
 function trackingPathFor(order: AdminOrder) {
   if (!api.hasOrderAccess(order.id)) return undefined;
-  const base = order.demoCustomerCheckout ? '/pedido/' : '/simulacion/cliente/';
+  const base = order.demoCustomerCheckout || order.demoCashCheckout ? '/pedido/' : '/simulacion/cliente/';
   return base + encodeURIComponent(order.id);
 }
 
@@ -812,6 +827,17 @@ function DemoDispatchPanel({ order, actor, token, close, openOrder, viewInventor
   const [error, setError] = useState('');
   const inFlight = useRef(false);
   const dispatch = order.dispatch;
+  const dispatchStatus = ({
+    PENDING: 'Pendiente de asignación',
+    SEARCHING: 'Buscando conductor',
+    OFFER_PENDING: 'Oferta enviada al conductor',
+    ASSIGNED: 'Conductor asignado',
+    PICKED_UP: 'En camino',
+    DELIVERED: 'Entregado',
+    INCIDENT: 'Con incidencia',
+    CANCELLED: 'Cancelado',
+    SEARCH_EXHAUSTED: 'Sin conductor disponible',
+  } as Record<string, string>)[dispatch?.status ?? ''];
   const trackingPath = trackingPathFor(order);
   const canSimulate = actor.canConfirm && order.demoCustomerCheckout && !order.demoReadOnly && order.fulfillmentStatus === 'LISTO_PARA_DESPACHO';
 
@@ -837,9 +863,11 @@ function DemoDispatchPanel({ order, actor, token, close, openOrder, viewInventor
         <div><dt>Pedido</dt><dd>{orderLabel(order)}</dd></div>
         <div><dt>Sede</dt><dd>{order.storeName}</dd></div>
         <div><dt>Modalidad</dt><dd>{deliveryModeLabel(orderMode(order))}</dd></div>
+        {order.demoCashCheckout && dispatchStatus && <div><dt>Estado del despacho</dt><dd>{dispatchStatus}</dd></div>}
         {dispatch?.driverName && <div><dt>Repartidor de prueba</dt><dd>{dispatch.driverName}</dd></div>}
         {orderMode(order) === 'PROGRAMADO' && <div><dt>Franja</dt><dd><DeliverySchedule window={order.scheduledWindow} /></dd></div>}
-        {order.payment?.cashToCollect === 0 && <div><dt>Recaudo</dt><dd>{formatCOP(order.payment.cashToCollect)}</dd></div>}
+        {order.demoCashCheckout && order.payment?.cashToCollect !== undefined && <div><dt>Efectivo de prueba</dt><dd>{formatCOP(order.payment.cashToCollect)}</dd></div>}
+        {!order.demoCashCheckout && order.payment?.cashToCollect === 0 && <div><dt>Recaudo</dt><dd>{formatCOP(order.payment.cashToCollect)}</dd></div>}
       </dl>
       {isPending(order) && <p className="ba-info">La unidad ya está reservada en Suba. Confirma la entrega en el pedido para iniciar el alistamiento.</p>}
       {order.demoCustomerCheckout && ['CONFIRMADO', 'EN_ALISTAMIENTO'].includes(order.fulfillmentStatus) &&
@@ -849,7 +877,7 @@ function DemoDispatchPanel({ order, actor, token, close, openOrder, viewInventor
       </button>}
       {error && <p className="ba-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>}
       <button type="button" className="ba-btn ba-btn-secondary" onClick={openOrder}>Ver pedido <ArrowRight size={16} aria-hidden="true" /></button>
-      {!isClosed(order) && order.demoCustomerCheckout && <button type="button" className="ba-btn ba-btn-secondary" onClick={viewInventory}><Box size={16} aria-hidden="true" /> Ver reserva en Inventario</button>}
+      {!isClosed(order) && (order.demoCustomerCheckout || order.demoCashCheckout) && <button type="button" className="ba-btn ba-btn-secondary" onClick={viewInventory}><Box size={16} aria-hidden="true" /> Ver reserva en Inventario</button>}
       {trackingPath && <a href={trackingPath} target="_blank" rel="noopener" className="ba-btn ba-btn-secondary">Ver seguimiento del cliente <ArrowUpRight size={16} aria-hidden="true" /></a>}
     </div>
   </section>;

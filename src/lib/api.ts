@@ -141,9 +141,17 @@ export const api = {
     }
   },
 
-  async createOrder(payload: any): Promise<Order> {
+  async createOrder(payload: any, demoScope?: 'cash-review'): Promise<Order> {
     const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload))))).map(b=>b.toString(16).padStart(2,'0')).join('');
-    const attempt = await prepareCheckout(fingerprint);
+    const isCashReview = demoScope === 'cash-review';
+    let legacyDemoRequestId: string | undefined;
+    if (isCashReview) {
+      try {
+        const prior = JSON.parse(sessionStorage.getItem('bolt_demo_cash_review_request') || 'null');
+        if (prior?.fingerprint === fingerprint && typeof prior.requestId === 'string') legacyDemoRequestId = prior.requestId;
+      } catch { /* Session storage may be unavailable. */ }
+    }
+    const attempt = await prepareCheckout(isCashReview ? 'demo-cash:' + fingerprint : fingerprint, legacyDemoRequestId);
     const res = await authorizedFetch(`${BASE_URL}/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...attempt },
@@ -157,6 +165,9 @@ export const api = {
     const created:Order=await res.json();
     if(created.guestAccessToken)saveOrderAccess(created.id,created.guestAccessToken);
     finishCheckout(attempt['Idempotency-Key']);
+    if (legacyDemoRequestId) {
+      try { sessionStorage.removeItem('bolt_demo_cash_review_request'); } catch { /* The order was confirmed. */ }
+    }
     return created;
   },
 
@@ -209,11 +220,12 @@ export const api = {
     return await res.json();
   },
 
-  async getTracking(orderId: string, shipmentId?: string, guestOnly=false): Promise<CustomerTracking> {
+  async getTracking(orderId: string, shipmentId?: string, guestOnly=false, simulationStartedAt?: number): Promise<CustomerTracking> {
     const orderPath = `${BASE_URL}/orders/${encodeURIComponent(orderId)}/tracking`;
-    const url = shipmentId
-      ? `${orderPath}?shipmentId=${encodeURIComponent(shipmentId)}`
-      : orderPath;
+    const params = new URLSearchParams();
+    if (shipmentId) params.set('shipmentId', shipmentId);
+    if (simulationStartedAt !== undefined) params.set('simulationStartedAt', String(simulationStartedAt));
+    const url = params.size > 0 ? `${orderPath}?${params}` : orderPath;
     const res = await authorizedFetch(url,{cache:'no-store'},guestOnly);
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
