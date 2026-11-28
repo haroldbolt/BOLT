@@ -24,7 +24,23 @@ export interface AdminActor {
   canAdjustPrices: boolean;
 }
 
+export interface AdminMfaChallenge {
+  challenge: string;
+  stage: 'enroll' | 'verify';
+  ticketRequired: boolean;
+  expiresAt: string;
+}
+
+export interface StaffSignIn {
+  token: string;
+  user: { id: string; name: string; rotationRecommended?: boolean };
+  backupCodes?: string[];
+}
+
+export type StaffSignInResult = StaffSignIn | { mfa: AdminMfaChallenge };
+
 export interface AdminSession {
+  mfaRequired?: boolean;
   mode: 'demo' | 'live';
   actor: AdminActor | null;
   stores: { id: string; name: string }[];
@@ -155,10 +171,18 @@ export const boltAdmin = {
   observability: (token: string, signal: AbortSignal) => request<ServiceReport>(`${apiBase}/admin/observability`, token, { signal }),
   session: (token: string | null, signal?: AbortSignal) => request<AdminSession>(`${base}/session`, token, { signal }),
   authStatus: async (signal?: AbortSignal) => adminSetupState(await request('/api/v1/auth/status', null, { signal })),
-  setup: (name: string, email: string, password: string, setupToken: string) => request<{ token: string }>(
+  setup: (name: string, email: string, password: string, setupToken: string) => request<StaffSignInResult>(
     '/api/v1/auth/setup-admin', null, { body: { name, email, password }, setupToken },
   ),
-  login: (email: string, password: string) => request<{ token: string }>('/api/v1/auth/login', null, { body: { email, password } }),
+  login: (email: string, password: string) => request<StaffSignInResult>('/api/v1/auth/login', null, { body: { email, password } }),
+  beginEnrollment: (challenge: string, ticket: string, signal: AbortSignal) =>
+    request<{ secret: string; otpauthUri: string }>(`${apiBase}/auth/mfa/enroll`, null, { body: { challenge, ticket }, signal }),
+  verifyMfa: (challenge: string, code: string, signal: AbortSignal) =>
+    request<StaffSignInResult>(`${apiBase}/auth/mfa/verify`, null, { body: { challenge, code }, signal }),
+  stepUp: (token: string, code: string, signal: AbortSignal) =>
+    request<void>(`${apiBase}/auth/mfa/step-up`, token, { body: { code }, signal }),
+  regenerateBackupCodes: (token: string, signal: AbortSignal) =>
+    request<{ backupCodes: string[] }>(`${apiBase}/auth/mfa/backup-codes`, token, { body: {}, signal }),
   demoLogin: (profileId: string) => request<{ token: string; actor: AdminActor }>(`${base}/demo/session`, null, { body: { profileId } }),
   logout: (token: string | null) => request<{ ok: boolean }>(`${base}/logout`, token, { body: {} }),
   orderEvents: (token: string, storeId: string, signal: AbortSignal) => backendFetch(

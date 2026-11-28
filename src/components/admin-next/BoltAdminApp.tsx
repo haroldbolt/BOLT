@@ -11,7 +11,8 @@ import { formatCOP, formatDateBogota, formatTimeBogota } from '../../lib/formatt
 import { api } from '../../lib/api';
 import { subscribeOrderChanges } from '../../lib/orderUpdatesClient';
 import { ProductImage } from '../common/ProductImage';
-import { boltAdmin, readAdminToken, storeAdminToken, type AdminActor, type AdminOrder, type AdminSession, type InventoryAdjustment, type InventoryItem, type InventoryPhotoUpdate, type InventoryScope, type PriceAdjustment, type PriceItem } from './adminClient';
+import { boltAdmin, readAdminToken, storeAdminToken, type AdminActor, type AdminMfaChallenge, type AdminOrder, type AdminSession, type InventoryAdjustment, type InventoryItem, type InventoryPhotoUpdate, type InventoryScope, type PriceAdjustment, type PriceItem } from './adminClient';
+import { AdminMfaLogin, AdminMfaMaintenance, AdminMfaStepUp } from './AdminMfa';
 import { DeliveryReviewPanel, deliveryModeLabel } from './DeliveryReviewPanel';
 import { InventoryAdjustments } from './InventoryAdjustments';
 import { InventoryPhotoEditor } from './InventoryPhotoEditor';
@@ -20,6 +21,7 @@ import { SalesDashboard } from './SalesDashboard';
 import { ServiceStatus } from './ServiceStatus';
 import { LiveAdminTools, liveOperationTools, type LiveOperationTool } from './LiveAdminTools';
 import './boltAdmin.css';
+import './adminMfa.css';
 
 const tabs = [
   { id: 'home', title: 'Inicio', icon: LayoutDashboard },
@@ -116,12 +118,13 @@ export function BoltAdminApp() {
   const setupRequired = setupState === 'open';
   const [adminName, setAdminName] = useState('');
   const [setupToken, setSetupToken] = useState('');
+  const [challenge, setChallenge] = useState<AdminMfaChallenge | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setSession(null); setSetupState(null); setError('');
     void boltAdmin.session(token, controller.signal).then(async result => {
-      const state = result.mode === 'live' && !result.actor ? await boltAdmin.authStatus(controller.signal) : null;
+      const state = (result.mode === 'live' || result.mfaRequired) && !result.actor ? await boltAdmin.authStatus(controller.signal) : null;
       if (controller.signal.aborted) return;
       setSession(result);
       setSetupState(state);
@@ -134,6 +137,12 @@ export function BoltAdminApp() {
     return () => controller.abort();
   }, [token, attempt]);
 
+  function enterWorkspace(nextToken: string, destination: AdminLanding) {
+    if (session?.actor && token && token !== nextToken) void boltAdmin.logout(token).catch(() => {});
+    setLanding(destination); setChallenge(null); setSession(null);
+    storeAdminToken(nextToken); setToken(nextToken);
+  }
+
   async function signIn(profileId?: string, destination = landing) {
     if (busy || (!profileId && setupState !== 'closed' && setupState !== 'open')) return;
     setBusy(true); setError('');
@@ -141,9 +150,9 @@ export function BoltAdminApp() {
       const next = profileId ? await boltAdmin.demoLogin(profileId)
         : setupRequired ? await boltAdmin.setup(adminName.trim(), email.trim(), password, setupToken.trim())
         : await boltAdmin.login(email.trim(), password);
-      if (session?.actor && token && token !== next.token) void boltAdmin.logout(token).catch(() => {});
-      setLanding(destination);
-      storeAdminToken(next.token); setSession(null); setToken(next.token); setPassword(''); setSetupToken('');
+      setPassword(''); setSetupToken('');
+      if ('mfa' in next) { setChallenge(next.mfa); setLanding(destination); }
+      else enterWorkspace(next.token, destination);
     } catch (failure) {
       const status = await adminSignInFailure(failure, setupState, boltAdmin.authStatus);
       setSetupState(status.state); setError(status.message);
@@ -169,7 +178,7 @@ export function BoltAdminApp() {
       <h1>Operación por sede</h1>
       {!session && !error && !setupState && <p className="ba-loading" role="status"><LoaderCircle size={18} className="ba-spin" />Comprobando el acceso…</p>}
       {setupState === 'recovery-required' && <p className="ba-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{adminRecoveryMessage}</p>}
-      {session?.mode === 'demo' && <>
+      {session?.mode === 'demo' && !session.mfaRequired && <>
         <p>Elige un perfil de prueba para consultar pedidos e inventario.</p>
         <div className="ba-profiles">
           {session.profiles.map(profile => <button key={profile.id} className="ba-profile" type="button" disabled={busy}
@@ -177,7 +186,10 @@ export function BoltAdminApp() {
             <span><strong>{profile.name}</strong><small>{profile.role === 'COORDINACION' ? 'Todas las sedes' : 'Acceso de sede'}</small></span><ArrowRight size={16} /></button>)}
         </div>
       </>}
-      {session?.mode === 'live' && (setupRequired || setupState === 'closed') && <form onSubmit={event => { event.preventDefault(); void signIn(); }} className="ba-login-form">
+      {challenge && <AdminMfaLogin key={challenge.challenge} initial={challenge}
+        finish={result => enterWorkspace(result.token, landing)}
+        cancel={() => { setChallenge(null); setAttempt(n => n + 1); }} />}
+      {!challenge && (session?.mode === 'live' || session?.mfaRequired) && (setupRequired || setupState === 'closed') && <form onSubmit={event => { event.preventDefault(); void signIn(); }} className="ba-login-form">
         <p>{setupRequired ? 'Usa el correo autorizado y el código de instalación para crear la primera cuenta.' : 'Ingresa con tu cuenta administrativa.'}</p>
         {setupRequired && <label className="ba-field">Nombre<input autoComplete="name" required value={adminName} onChange={event => setAdminName(event.target.value)} /></label>}
         <label className="ba-field">Correo<input type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} /></label>
@@ -186,7 +198,7 @@ export function BoltAdminApp() {
         <button className="ba-btn ba-btn-primary" disabled={busy}>{busy ? 'Validando…' : setupRequired ? 'Configurar administrador' : 'Ingresar'}</button>
       </form>}
       {error && <p className="ba-error" role="alert"><CircleAlert size={16} />{error}</p>}
-      {((!setupState && error && session?.mode !== 'demo') || setupState === 'recovery-required') && <button className="ba-btn ba-btn-secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Volver a comprobar</button>}
+      {((!setupState && error && (session?.mode !== 'demo' || session.mfaRequired)) || setupState === 'recovery-required') && <button className="ba-btn ba-btn-secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Volver a comprobar</button>}
       {!isBoltSplitDeployment() && <a className="ba-text-link" href="/"><ArrowLeft size={15} /> BOLT Cliente</a>}
     </div>
   </main>;
@@ -441,6 +453,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   });
 
   return <div className="bolt-admin ba-shell">
+    {token && <AdminMfaStepUp token={token} onVerified={() => setNotice('Identidad verificada. Puedes volver a guardar el cambio.')} />}
     <aside className="ba-sidebar">
       <Brand />
       <nav aria-label="BOLT Admin">
@@ -663,7 +676,8 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
             </dl>
             <button type="button" className="ba-btn ba-btn-secondary" disabled={busy} onClick={signOut}><LogOut size={16} /> Cerrar sesión</button>
           </section>
-          {isDemo && <section className="ba-panel ba-permissions"><div className="ba-panel-head"><div><h2>Perfiles de prueba</h2><p>Cambia de perfil para verificar qué puede consultar y hacer cada sede.</p></div></div>
+          {session.mfaRequired && token && <div className="ba-panel ba-permissions"><AdminMfaMaintenance token={token} /></div>}
+          {isDemo && session.profiles.length > 0 && <section className="ba-panel ba-permissions"><div className="ba-panel-head"><div><h2>Perfiles de prueba</h2><p>Cambia de perfil para verificar qué puede consultar y hacer cada sede.</p></div></div>
             <div className="ba-profiles">{session.profiles.map(profile => <button type="button" key={profile.id} className="ba-profile" disabled={busy} onClick={() => switchProfile(profile.id)}>
               <span className="ba-symbol">{profile.role === 'COORDINACION' ? <ShieldCheck size={17} /> : <Building2 size={17} />}</span><span><strong>{profile.name}</strong><small>{profile.role === 'COORDINACION' ? 'Todas las sedes' : 'Acceso de sede'}</small></span><ArrowRight size={16} />
             </button>)}</div></section>}

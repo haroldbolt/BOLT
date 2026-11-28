@@ -115,3 +115,43 @@ test('la ceremonia de tres sedes prepara el runtime completo bajo el lock del la
   } finally { runtime.release(); }
   assert.equal(f.run('export',path.join(f.output,'after-restart')),0);
 });
+
+test('exporta el sello v3 con la misma cuenta; el piloto conserva MFA sin flag y rechaza claves ausentes o ajenas', t => {
+  const f = fixture(t,true);
+  assert.equal(f.run('create',undefined,{},f.password),0);
+  const oldReceipt = fs.readFileSync(f.receipt);
+  const env = {...f.env, BOLT_ADMIN_MFA_REQUIRED:'1', BOLT_ADMIN_MFA_KEY:randomBytes(32).toString('base64')};
+  const oldFile = fs.readFileSync(f.file);
+  assert.equal(f.run('export',path.join(f.output,'before-activation'),env),0);
+  assert.deepEqual(fs.readFileSync(f.file),oldFile);
+  const first = preparePilot(f.release,env);
+  try {
+    const active = new AdminAuthService(f.file,{mode:'managed',env});
+    assert.ok(active.isMfaRequired());
+    assert.equal(active.login(f.email,f.password).mfa?.stage,'enroll');
+  } finally { first.release(); }
+  const protectedAccounts = fs.readFileSync(f.file);
+  assert.equal(JSON.parse(protectedAccounts.toString()).version,'3.0.0');
+  const exported = path.join(f.output,'closed-v3');
+  assert.equal(f.run('export',exported,env),0);
+  assert.deepEqual(fs.readFileSync(exported),oldReceipt);
+  const restart = {...env, BOLT_ADMIN_MFA_REQUIRED:undefined, BOLT_ADMIN_CONTROL_DIR:undefined,
+    BOLT_ADMIN_CLOSED_RECEIPT:oldReceipt.toString().trim()};
+  const reopened = preparePilot(f.release,restart);
+  try {
+    const staff = new AdminAuthService(f.file,{mode:'managed',env:restart});
+    const login = staff.login(f.email,f.password);
+    assert.equal(login.token,undefined);assert.equal(login.mfa?.stage,'enroll');
+  } finally { reopened.release(); }
+  for (const key of [undefined,randomBytes(32).toString('base64')]) {
+    const broken = {...restart, BOLT_ADMIN_MFA_KEY:key};
+    assert.throws(()=>preparePilot(f.release,broken),/verificación del personal/);
+    const failingService = new AdminAuthService(f.file,{mode:'managed',env:broken});
+    assert.equal(failingService.setupState(),'recovery-required');
+    assert.equal(failingService.isMfaRequired(),true);
+    assert.throws(()=>failingService.login(f.email,f.password));
+    assert.equal(f.run('export',path.join(f.output,'denied-v3'),{...env,BOLT_ADMIN_MFA_KEY:key}),1);
+    assert.ok(!fs.existsSync(path.join(f.output,'denied-v3')));
+    assert.deepEqual(fs.readFileSync(f.file),protectedAccounts);
+  }
+});
