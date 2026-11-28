@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { AdminAuthService } from '../src/lib/adminAuthService';
+import { AdminAuthService, parseAdminAccounts } from '../src/lib/adminAuthService';
+import { readStaffMfaSettings } from '../src/lib/adminMfa';
 import { AdminBootstrap } from '../src/lib/adminBootstrap';
 import { acquireCatalogWriterLock } from '../src/lib/catalogWriterLock';
 import { pilotScope } from '../src/lib/pilotScope';
@@ -87,14 +88,22 @@ function run() {
       let pending = false;
       try { pending = control.inspect(undefined, raw) === 'adopt'; } catch {}
       if (!pending) control.prepare('adopt', email);
-    } else if (JSON.parse(fs.readFileSync(authFile, 'utf8'))?.version !== '2.0.0') {
-      invalid();
+    } else {
+      // Export only already bound stores, never adopt an isolated v3 or write a new receipt for it.
+      const persisted = JSON.parse(fs.readFileSync(authFile,'utf8'));
+      if (!['2.0.0','3.0.0'].includes(persisted?.version) || !persisted.bootstrap) invalid();
+      parseAdminAccounts(persisted);
+      readStaffMfaSettings(env, persisted.version === '3.0.0' ? persisted.mfaKeyId : undefined);
     }
   };
   const seal = () => {
-    const staff = new AdminAuthService(authFile, { mode: 'managed', env, offlineBootstrap: true });
-    if (operation === 'create' && !staff.setupMasterAdmin({ email, password: password!, name: 'Administración BOLT' }).success) invalid();
-    if (staff.setupState() !== 'closed') invalid();
+    // Export only verifies the previously closed installation. Starting the account service
+    // here would migrate an existing v2 file if the owner has just configured the MFA flag.
+    if (operation !== 'export') {
+      const staff = new AdminAuthService(authFile, { mode: 'managed', env, offlineBootstrap: true });
+      if (operation === 'create' && !staff.setupMasterAdmin({ email, password: password!, name: 'Administración BOLT' }).success) invalid();
+      if (staff.setupState() !== 'closed') invalid();
+    }
     const binding = JSON.parse(fs.readFileSync(authFile, 'utf8')).bootstrap;
     const receipt = control.closedReceipt(binding, email);
     if (process.env.BOLT_ADMIN_CLOSED_RECEIPT && process.env.BOLT_ADMIN_CLOSED_RECEIPT !== receipt) invalid();

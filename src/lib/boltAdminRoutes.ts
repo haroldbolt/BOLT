@@ -5,6 +5,7 @@ import express, { type Express, type Request, type Response } from 'express';
 import { INITIAL_ORDERS } from '../data/seedData';
 import type { Order, Product, Store } from '../types';
 import type { DispatchRun } from '../types/dispatch';
+import { authorizeRecentMfa } from './staffMfaRoutes';
 import type { AdminAuthService } from './adminAuthService';
 import { isDemoCashCheckoutOrder } from './demoCashCheckout';
 import { isDemoInventoryDeliveryOrder } from './demoInventoryDelivery';
@@ -62,7 +63,7 @@ function validPhotoEntries(value: unknown, gallery: string[]): value is PhotoEnt
 
 type Options = {
   orderUpdates: OrderUpdates;
-  adminAuth: Pick<AdminAuthService, 'verifyStaffSession' | 'logout'>;
+  adminAuth: Pick<AdminAuthService, 'verifyStaffSession' | 'logout' | 'isMfaRequired' | 'hasRecentMfa'>;
   catalog: Pick<CatalogOperations, 'edit' | 'getAuditLog'>;
   photos: Pick<CatalogRepository, 'getProductById' | 'applyImagePatches'>;
   uploadPhoto: (dataUrl: string, filename?: string) => { url: string; discard: () => void };
@@ -255,7 +256,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
   function getActor(req: Request): Actor | null {
     const token = bearer(req);
     if (!token) return null;
-    const demoSession = demoSessions.get(token);
+    const demoSession = !options.adminAuth.isMfaRequired() && demoSessions.get(token);
     if (demoSession) {
       if (demoSession.expiresAt > Date.now()) return demoSession.actor;
       demoSessions.delete(token);
@@ -345,13 +346,15 @@ export function mountBoltAdmin(app: Express, options: Options) {
       mode: options.demo ? 'demo' : 'live',
       actor: actor ? sessionActor(actor) : null,
       stores: stores.map(({ id, name }) => ({ id, name })),
-      profiles: options.demo ? demoProfiles : [],
+      profiles: options.demo && !options.adminAuth.isMfaRequired() ? demoProfiles : [],
+      mfaRequired: options.adminAuth.isMfaRequired(),
     });
   });
 
   if (options.demo) {
     const demo = options.demo;
     app.post(base + '/demo/session', (req, res) => {
+      if (options.adminAuth.isMfaRequired()) return res.status(403).json({ error: 'Inicia sesión con tu cuenta y segundo factor.' });
       const profile = demoProfiles.find(entry => entry.id === req.body?.profileId);
       if (!profile) return res.status(400).json({ error: 'Selecciona un perfil de prueba válido.' });
       const now = Date.now();
@@ -690,6 +693,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     const actor = authorize(req, res);
     if (!actor) return;
     if (!actor.canAdjustPrices) return res.status(403).json({ error: 'Tu perfil no puede administrar precios y promociones.' });
+    if (!authorizeRecentMfa(options.adminAuth, req, res, 'edit_catalog_price')) return;
     const { productId, variantId, expectedRevision, regularPriceCOP, promoPriceCOP, reason } = req.body || {};
     const description = typeof reason === 'string' ? reason.trim() : '';
     if (typeof productId !== 'string' || typeof variantId !== 'string' || typeof expectedRevision !== 'string' ||

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { atomicJson, checkStorageRelease, FulfillmentStorage } from '../src/lib/fulfillmentStorage';
 import { newDispatchState } from '../src/types/dispatch';
 import { parseAdminAccounts } from '../src/lib/adminAuthService';
+import { readStaffMfaSettings } from '../src/lib/adminMfa';
 import { AdminBootstrap, ADMIN_VOLUME_MARKER } from '../src/lib/adminBootstrap';
 import { pilotScope } from '../src/lib/pilotScope';
 
@@ -94,9 +95,10 @@ function checkAdmin(runtime: string, env: NodeJS.ProcessEnv, offlineAdminBootstr
   if (raw !== undefined) {
     try {
       parseAdminAccounts(data);
-      if (data.version === '2.0.0' && !data.bootstrap) throw Error();
+      if (data.version !== '1.0.0' && !data.bootstrap) throw Error();
     } catch { throw Error('Almacenamiento de administración inválido. Recupera la copia autorizada.'); }
   }
+  readStaffMfaSettings(env, data?.version === '3.0.0' ? data.mfaKeyId : undefined);
   if (control.inspect(data?.bootstrap, data?.version === '1.0.0' ? raw : undefined) === 'open' && !offlineAdminBootstrap && (env.BOLT_ADMIN_SETUP_TOKEN?.trim().length ?? 0) < 32) {
     throw Error('Configura BOLT_ADMIN_SETUP_TOKEN para crear la cuenta administrativa inicial.');
   }

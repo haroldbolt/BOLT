@@ -63,6 +63,7 @@ import { providerRouteLimit } from './src/lib/providerQuota';
 import { mountWompiLookup } from './src/lib/wompiLookup';
 import { ordersRepository } from './src/lib/ordersRepository';
 import { AdminAuthService } from './src/lib/adminAuthService';
+import { authorizeRecentMfa, mountStaffMfa, sendStaffMfaError } from './src/lib/staffMfaRoutes';
 import { catalogRepository } from './src/lib/catalogRepository';
 import {
   resolveTerritorialAssignment,
@@ -209,7 +210,12 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   if(photoRecognizer && (!isDispatchSimulation || process.env.NODE_ENV==='production'))throw Error('Photo recognition fixture is restricted to isolated local simulations');
   acquireCatalogWriterLock();
   acquireCatalogWriterLock(process.env.BOLT_DATA_DIR || path.join(process.cwd(),'src/data'));
-  const adminAuthService = new AdminAuthService(undefined, isDispatchSimulation
+  // The hosted review has its own staff registry and never bootstraps a missing account.
+  const reviewStaffFile = isDispatchSimulation && process.env.BOLT_DEMO_R4_STAFF === '1'
+    ? path.join(process.cwd(), '.bolt-private', 'r4-staff', 'persisted-admin-auth.json') : undefined;
+  if (reviewStaffFile && (!fs.lstatSync(reviewStaffFile).isFile() || process.env.BOLT_ADMIN_MFA_REQUIRED !== '1'))
+    throw Error('El acceso del personal de prueba requiere recuperar su almacén privado.');
+  const adminAuthService = new AdminAuthService(reviewStaffFile, isDispatchSimulation
     ? { mode: 'isolated' } : { mode: 'managed', env: process.env });
   if(isDispatchSimulation && adminAuthService.isSetupRequired()) {const fixture=JSON.parse(fs.readFileSync(path.join(process.cwd(),'.bolt-private','dispatch-simulation.json'),'utf8'));adminAuthService.setupMasterAdmin({...fixture.admin,name:'Administración simulada'});}
   catalogOperations.initializeOrderTracking();
@@ -345,6 +351,13 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     next();
   }
 
+  function recentStaffFactor(operation: string) {
+    return (req: Request, res: Response, next: NextFunction) => {
+      if (authorizeRecentMfa(adminAuthService, req, res, operation)) next();
+    };
+  }
+
+  mountStaffMfa(app, adminAuthService);
   app.get('/api/v1/admin/observability', requireAdminAuth, (_req, res) => {
     res.json({
       service: monitoring.snapshot(),
@@ -355,9 +368,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       }),
     });
   });
-  mountDispatchRoutes(app,dispatchService,ordersRepository,requireAdminAuth);
+  mountDispatchRoutes(app,dispatchService,ordersRepository,requireAdminAuth,recentStaffFactor('manage_driver_access'));
   mountTrackingRecovery(app,ordersRepository,dispatchService,requireAdminAuth);
-  if(simulationProvider)mountDispatchSimulation(app,dispatchService,ordersRepository,transportRepository,currentSalesProducts,()=>stores,simulationProvider,requireAdminAuth);
+  if(simulationProvider)mountDispatchSimulation(app,dispatchService,ordersRepository,transportRepository,currentSalesProducts,()=>stores,simulationProvider,requireAdminAuth,()=>adminAuthService.isMfaRequired());
   else app.get('/api/v1/simulation',(_q,res)=>res.json({enabled:false}));
   app.use('/api/v1/operations',requireAdminAuth);
   mountOrderAccess(app,dispatchService,token=>adminAuthService.verifySession(token),customerAccounts.authorizeOrder);
@@ -1460,6 +1473,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if (!result.success) {
       return res.status(result.status ?? 400).json({ error: result.error, ...(result.status === 503 && { code: 'ADMIN_RECOVERY_REQUIRED' }) });
     }
+    if (result.mfa) return res.status(202).json({ mfa: result.mfa });
     res.status(201).json({
       message: 'Administrador principal configurado exitosamente.',
       token: result.token,
@@ -1477,8 +1491,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     }
     const result = adminAuthService.login(email, password);
     if (!result.success) {
-      return res.status(401).json({ error: result.error });
+      return res.status(result.status ?? 401).json({ error: result.error });
     }
+    if (result.mfa) return res.status(202).json({ mfa: result.mfa });
     res.json({
       message: 'Inicio de sesión administrativo exitoso.',
       token: result.token,
@@ -1487,7 +1502,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   });
 
   // Provision individual staff identities through a real coordination session.
-  app.post('/api/v1/admin/store-operators', requireAdminAuth, (req, res) => {
+  app.post('/api/v1/admin/store-operators', requireAdminAuth, recentStaffFactor('manage_staff'), (req, res) => {
     const { email, name, password, storeId } = req.body ?? {};
     if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
         typeof name !== 'string' || !name.trim() || name.length > 120 ||
@@ -1500,7 +1515,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     res.status(201).json(operator);
   });
 
-  app.delete('/api/v1/admin/store-operators/:id', requireAdminAuth, (req, res) => {
+  app.delete('/api/v1/admin/store-operators/:id', requireAdminAuth, recentStaffFactor('manage_staff'), (req, res) => {
     if (!adminAuthService.revokeStoreOperator(req.params.id)) return res.status(404).json({ error: 'Operador no encontrado.' });
     res.status(204).end();
   });
@@ -1525,7 +1540,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   // ==========================================
 
   app.get('/api/v1/admin/transport', requireAdminAuth, (_req,res)=>res.json({...transportRepository.read(),drivers:ordersRepository.getAllDrivers(),stores:activeStores(),scheduledSlots:generateScheduledSlots(new Date())}));
-  app.put('/api/v1/admin/transport', requireAdminAuth, (req,res)=>{
+  app.put('/api/v1/admin/transport', requireAdminAuth, recentStaffFactor('edit_transport_rates'), (req,res)=>{
     try {res.json(transportRepository.update(req.body.config,req.body.revision,(req as any).adminSession,ordersRepository.getAllDrivers(),stores));}
     catch(error:any) {res.status(409).json({error:error.message});}
   });
@@ -1571,7 +1586,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     res.json(all);
   });
 
-  app.post('/api/v1/admin/catalog/products', requireAdminAuth, (req: Request, res: Response) => {
+  app.post('/api/v1/admin/catalog/products', requireAdminAuth, recentStaffFactor('create_catalog_product'), (req: Request, res: Response) => {
     const session = (req as any).adminSession;
     const result = catalogRepository.createProduct(req.body, {
       email: session.email,
@@ -1586,7 +1601,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     });
   });
 
-  app.put('/api/v1/admin/catalog/products/:id', requireAdminAuth, (req: Request, res: Response) => {
+  app.put('/api/v1/admin/catalog/products/:id', requireAdminAuth, recentStaffFactor('edit_catalog_product'), (req: Request, res: Response) => {
     const session = (req as any).adminSession;
     const current=catalogOperations.getProducts().find(p=>p.id===req.params.id);
     const metadata={...req.body};
@@ -1623,7 +1638,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     });
   });
 
-  app.patch('/api/v1/admin/catalog/products/:id/pricing-stock', requireAdminAuth, (req,res)=>{
+  app.patch('/api/v1/admin/catalog/products/:id/pricing-stock', requireAdminAuth, recentStaffFactor('edit_catalog_price'), (req,res)=>{
     try {const product=catalogOperations.edit(req.params.id,req.body,(req as any).adminSession);res.json({product});}
     catch(error:any){res.status(409).json({error:error.message});}
   });
@@ -1637,10 +1652,10 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   app.post('/api/v1/admin/catalog/inventory-batches',requireAdminAuth,(req,res)=>{
     try{res.json(catalogOperations.prepareInventory(req.body.id,req.body.delta,(req as any).adminSession,req.body.reason));}catch(e:any){res.status(400).json({error:e.message});}
   });
-  app.post('/api/v1/admin/catalog/batches/:id/apply',requireAdminAuth,(req,res)=>{
+  app.post('/api/v1/admin/catalog/batches/:id/apply',requireAdminAuth, recentStaffFactor('apply_catalog_batch'),(req,res)=>{
     try{res.json(catalogOperations.apply(req.params.id,(req as any).adminSession,req.body.limit));}catch(e:any){res.status(409).json({error:e.message});}
   });
-  app.post('/api/v1/admin/catalog/batches/:id/reverse',requireAdminAuth,(req,res)=>{
+  app.post('/api/v1/admin/catalog/batches/:id/reverse',requireAdminAuth, recentStaffFactor('reverse_catalog_batch'),(req,res)=>{
     try{res.json(catalogOperations.reverse(req.params.id,(req as any).adminSession));}catch(e:any){res.status(409).json({error:e.message});}
   });
 
@@ -1682,6 +1697,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   }));
   app.use('/api', (error: any, _req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(error);
+    if (sendStaffMfaError(error, res)) return;
     const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 500 ? error.status : 500;
     const code = status === 413 ? 'BODY_TOO_LARGE' : status === 400 ? 'INVALID_REQUEST' : status >= 500 ? 'INTERNAL_ERROR' : 'REQUEST_REJECTED';
     res.status(status).set('Cache-Control', 'no-store').json({

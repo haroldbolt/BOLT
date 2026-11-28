@@ -261,7 +261,9 @@ export class AdminBootstrap {
       fd = fs.openSync(this.authFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
       if (!fs.fstatSync(fd).isFile()) return recovery();
       const local = JSON.parse(fs.readFileSync(fd, 'utf8'));
-      if (local?.version !== '2.0.0' || !sameBinding(local.bootstrap, binding) || !Array.isArray(local.admins)) return recovery();
+      const managedFormat = local?.version === '2.0.0' || (local?.version === '3.0.0' &&
+        local.mfaRequired === true && typeof local.mfaKeyId === 'string' && /^[a-f0-9]{64}$/.test(local.mfaKeyId));
+      if (!managedFormat || !sameBinding(local.bootstrap, binding) || !Array.isArray(local.admins)) return recovery();
       const owners = local.admins.filter((a: any) => a?.role === 'ADMINISTRADOR' && this.matchesAccount(binding, a.email));
       if (owners.length !== 1 || typeof owners[0].id !== 'string' || !owners[0].id.trim()) return recovery();
       return owners[0].id;

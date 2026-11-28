@@ -1,0 +1,30 @@
+.ba-mfa {
+  display: grid;
+  gap: .8rem;
+  max-width: 32rem;
+  min-width: 0;
+}
+.ba-mfa h2 { font-size: 1.2rem; line-height: 1.3; font-weight: 750; margin: 0; }
+.ba-mfa p { margin: 0; line-height: 1.5; }
+.ba-mfa-field { display: grid; gap: .35rem; font-size: .95rem; font-weight: 650; }
+.ba-mfa-field input {
+  width: 100%; min-width: 0; box-sizing: border-box;
+  border: 1px solid #697589; border-radius: .65rem; background: white;
+  padding: .7rem .85rem; font-size: 1rem; color: #162338;
+}
+.ba-mfa-primary, .ba-mfa-secondary {
+  min-height: 44px; padding: .6rem .9rem; border-radius: .65rem;
+  font-weight: 700; cursor: pointer;
+}
+.ba-mfa-primary { color: white; background: #a91125; border: 1px solid #a91125; }
+.ba-mfa-secondary { color: #23324a; background: white; border: 1px solid #a4adba; }
+.ba-mfa button:disabled { cursor: wait; opacity: .65; }
+.ba-mfa :focus-visible { outline: 3px solid #155fbd; outline-offset: 2px; }
+.ba-mfa-qr { justify-self: start; border: 1px solid #e0e4ec; border-radius: .65rem; padding: .25rem; background: white; }
+.ba-mfa summary { cursor: pointer; color: #263c60; text-decoration: underline; }
+.ba-mfa-secret { display: block; overflow-wrap: anywhere; user-select: all; margin-top: .5rem; }
+.ba-mfa-codes { margin: 0; padding: .7rem; display: grid; gap: .35rem .8rem; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); background: #f2f5fa; border-radius: .65rem; list-style: none; }
+.ba-mfa-codes code { overflow-wrap: anywhere; }
+.ba-mfa .ba-mfa-error { color: #991526; }
+.ba-mfa-dialog { width: min(24rem, calc(100% - 2rem)); margin: auto; padding: 1.25rem; border: 0; border-radius: 1rem; box-shadow: 0 1rem 3rem #13243b40; }
+.ba-mfa-dialog::backdrop { background: #13243ba6; }

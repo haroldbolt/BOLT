@@ -161,6 +161,7 @@ export function mountDispatchSimulation(
   stores: () => Store[],
   provider: LocalSimulationProvider,
   admin: (q: Request, r: Response, n: NextFunction) => unknown,
+  staffMfaRequired: () => boolean = () => false,
 ) {
   if (!simulationEnabled()) throw Error("Simulation disabled");
   const config = JSON.parse(fs.readFileSync(marker, "utf8")),
@@ -180,7 +181,7 @@ export function mountDispatchSimulation(
   function info() {
     return {
       enabled: true,
-      admin: config.admin,
+      ...(!staffMfaRequired() && { admin: config.admin }),
       drivers: config.drivers.map((d: any) => ({
         id: d.driver.id,
         name: d.driver.name,
@@ -221,7 +222,7 @@ export function mountDispatchSimulation(
       .set("Cache-Control", "no-store")
       .json({
         enabled: true,
-        admin: config.admin,
+        ...(!staffMfaRequired() && { admin: config.admin }),
         drivers: config.drivers.map((d: any) => ({
           id: d.driver.id,
           name: d.driver.name,
