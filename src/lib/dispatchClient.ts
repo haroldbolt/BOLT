@@ -1,3 +1,4 @@
+import { firstPartySessions } from './browserSessionPolicy';
 import { backendFetch } from './backendRequest';
 import { api } from "./api";
 import type { DispatchService } from "./dispatchService";
@@ -11,6 +12,7 @@ const driverKey = "bolt_driver_session_v1";
 let memoryToken = "";
 export const driverSession = {
   get() {
+    if (firstPartySessions()) return "";
     try {
       return sessionStorage.getItem(driverKey) || memoryToken;
     } catch {
@@ -18,6 +20,7 @@ export const driverSession = {
     }
   },
   set(token: string) {
+    if (firstPartySessions()) return;
     memoryToken = token;
     try {
       if (token) sessionStorage.setItem(driverKey, token);
@@ -36,7 +39,7 @@ async function request<T>(
     cache: "no-store",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: "Bearer " + token } : {}),
+      ...(token && !firstPartySessions() ? { Authorization: "Bearer " + token } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -67,21 +70,24 @@ export const dispatchClient = {
     ),
   simulationInfo: () => request<any>("simulation", ""),
   async login(email: string, password: string) {
-    const r = await request<{ token: string; profile: DriverStatus }>(
+    const r = await request<{ token?: string; profile: DriverStatus }>(
       "driver/auth/login",
       "",
       "POST",
       { email, password },
     );
-    driverSession.set(r.token);
+    if (firstPartySessions()) {
+      const profile = await this.driver<DriverStatus>('profile');
+      if (!profile.driverId || profile.driverId !== r.profile?.driverId) throw Error('No pudimos comprobar la sesión de conductor.');
+      return profile;
+    }
+    if (!r.token) throw Error("No pudimos iniciar la sesión de conductor.");
+    if (r.token) driverSession.set(r.token);
     return r.profile;
   },
   async logout() {
-    try {
-      await this.driver("auth/logout", "POST");
-    } finally {
-      driverSession.set("");
-    }
+    await this.driver("auth/logout", "POST");
+    driverSession.set("");
   },
 };
 export const dispatchLabels: Record<string, string> = {

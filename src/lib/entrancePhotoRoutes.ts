@@ -1,3 +1,4 @@
+import { actorToken } from "./firstPartySession";
 import express, { type Express, type Request, type Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -175,6 +176,7 @@ export function mountEntrancePhotos(
           return res
             .status(400)
             .json({ error: "La foto es demasiado grande." });
+        if (res.locals.recheckOrderAccess && !(await res.locals.recheckOrderAccess())) return unavailable(res);
         const sha256 = crypto.createHash("sha256").update(data).digest("hex"),
           sourceId = req.get("X-Photo-Id")!;
         const existing = photos.read(order.id);
@@ -239,9 +241,7 @@ export function mountEntrancePhotos(
   app.get(
     "/api/v1/driver/dispatches/:dispatchId/entrance-photo",
     (req, res) => {
-      const id = dispatch.authenticate(
-        req.get("Authorization")?.replace(/^Bearer /, "") || "",
-      );
+      const id = dispatch.authenticate(actorToken(req, "driver"));
       const run = orders.dispatchState.runs[req.params.dispatchId];
       if (!id || !run || !dispatch.canViewDeliveryContact(run, id))
         return unavailable(res);

@@ -14,6 +14,8 @@ import { adminBootstrapFixture } from './adminBootstrapFixture.mjs';
 import { FulfillmentStorage } from '../lib/fulfillmentStorage';
 import { newDispatchState } from '../types/dispatch';
 
+const firstParty = process.env.BOLT_TEST_FIRST_PARTY === '1';
+
 // Run in its own node:test process. Only disposable staff, catalog and fulfillment files are writable.
 test('MFA de personal: ingreso real, sedes y actualización de precios con verificación reciente', async t => {
   const source = process.cwd();
@@ -32,6 +34,7 @@ test('MFA de personal: ingreso real, sedes y actualización de precios con verif
   t.after(bootstrap.dispose);
   const env = {
     PATH: process.env.PATH, ...bootstrap.env, BOLT_ADMIN_MFA_REQUIRED: '1',
+    ...(firstParty && { BOLT_FIRST_PARTY_SESSIONS:'1', BOLT_SESSION_ENV:'trial' }),
     BOLT_ADMIN_MFA_KEY: randomBytes(32).toString('base64'),
     BOLT_DATA_DIR: fulfillmentDir, BOLT_BIND_LOOPBACK_ONLY: '1', PORT: '0', NODE_ENV: 'production',
   };
@@ -67,18 +70,20 @@ test('MFA de personal: ingreso real, sedes y actualización de precios con verif
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const origin = 'http://127.0.0.1:' + address.port;
-  async function request(url: string, method = 'GET', body?: object, token?: string) {
+  async function request(url: string, method = 'GET', body?: object, token?: string, extraHeaders?: Record<string,string>) {
     const response = await fetch(origin + '/api/v1' + url, {
-      method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+      method, headers: { 'Content-Type': 'application/json', ...(firstParty && { Origin:origin, 'X-Bolt-CSRF':'1' }),
+        ...(token && (firstParty ? { Cookie:token } : { Authorization:'Bearer ' + token })), ...extraHeaders },
       ...(body && { body: JSON.stringify(body) }),
     });
     const value = await response.text();
-    return { status: response.status, data: value ? JSON.parse(value) : undefined };
+    return { status: response.status, data: value ? JSON.parse(value) : undefined, cookie:response.headers.get('set-cookie') };
   }
   async function enroll(credentials: typeof staff, ticket: string) {
     const login = await request('/auth/login', 'POST', credentials);
     assert.equal(login.status, 202);
     assert.equal(login.data.token, undefined);
+    assert.equal(login.cookie, null);
     const challenge = login.data.mfa.challenge;
     const enrollment = await request('/auth/mfa/enroll', 'POST', { challenge, ticket });
     assert.equal(enrollment.status, 200);
@@ -86,8 +91,14 @@ test('MFA de personal: ingreso real, sedes y actualización de precios con verif
     const code = () => generator.hotp(Math.floor(now / 30000));
     const proof = await request('/auth/mfa/verify', 'POST', { challenge, code: await code() });
     assert.equal(proof.status, 200);
-    assert.ok(typeof proof.data.token === 'string' && proof.data.backupCodes.length > 0);
-    return { token: proof.data.token as string, code };
+    assert.ok(proof.data.backupCodes.length > 0);
+    if (firstParty) {
+      assert.equal(proof.data.token, undefined);
+      assert.match(proof.cookie!, /^__Host-bolt_staff_trial=/);
+      for (const flag of ['HttpOnly', 'Secure', 'Path=/', 'SameSite=Lax', 'Max-Age=28800']) assert.ok(proof.cookie!.includes(flag));
+      assert.doesNotMatch(proof.cookie!, /;\s*Domain=/i);
+    } else assert.equal(typeof proof.data.token, 'string');
+    return { token: firstParty ? proof.cookie!.split(';')[0] : proof.data.token as string, code };
   }
 
   const anonymous = await request('/bolt-admin/session');
@@ -143,6 +154,24 @@ test('MFA de personal: ingreso real, sedes y actualización de precios con verif
   assert.equal((await prices())[0].price, 10000);
   assert.equal((await request('/auth/mfa/step-up', 'POST', { code: await ops.code() }, ops.token)).status, 204);
   assert.equal((await request('/bolt-admin/prices', 'PUT', price, ops.token)).status, 403);
+  if (firstParty) {
+    assert.equal((await request('/orders', 'GET', undefined, coord.token)).status, 401);
+    assert.equal((await request('/orders', 'GET', undefined, coord.token, { 'X-Bolt-Actor':'staff' })).status, 200);
+    assert.equal((await request('/auth/me', 'GET', undefined, undefined, { Authorization:'Bearer ' + coord.token.split('=')[1] })).status, 401);
+    assert.equal((await request('/auth/me', 'GET', undefined, coord.token + '; ' + coord.token)).status, 401);
+    assert.equal((await request('/auth/me', 'GET', undefined, coord.token.replace('_staff_', '_driver_'))).status, 401);
+    assert.equal((await request('/auth/activity', 'POST', {}, coord.token, { Origin:'https://other.invalid' })).status, 403);
+    assert.equal((await request('/auth/activity', 'POST', {}, coord.token, { 'X-Bolt-CSRF':'' })).status, 403);
+    now += 19 * 60_000;
+    assert.equal((await request('/auth/activity', 'POST', {}, coord.token)).status, 204);
+    assert.ok((await request('/bolt-admin/session', 'GET', undefined, ops.token)).data.actor);
+    now += 60_000;
+    assert.equal((await request('/bolt-admin/session', 'GET', undefined, ops.token)).data.actor, null);
+    assert.ok((await request('/bolt-admin/session', 'GET', undefined, coord.token)).data.actor);
+    const logout = await request('/auth/logout', 'POST', {}, coord.token);
+    assert.match(logout.cookie!, /^__Host-bolt_staff_trial=;/);
+    assert.equal((await request('/bolt-admin/session', 'GET', undefined, coord.token)).data.actor, null);
+  }
   assert.equal(fulfillment.read().orders.length, 0);
 });
 
@@ -159,7 +188,8 @@ test('la demo protegida solicita la cuenta individual y deja disponible el segui
   await new Promise<void>(resolve => listener.close(() => resolve()));
   const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
     cwd: root, env: { PATH: process.env.PATH, NODE_ENV: 'production', PORT: String(port),
-      BOLT_DATA_DIR: path.join(root, '.bolt-private', 'orders'), BOLT_ADMIN_MFA_REQUIRED: '1',
+      BOLT_DATA_DIR: path.join(root, '.bolt-private', 'orders'), BOLT_ADMIN_MFA_REQUIRED: firstParty ? '0' : '1',
+      ...(firstParty && { BOLT_FIRST_PARTY_SESSIONS:'1' }),
       BOLT_ADMIN_MFA_KEY: randomBytes(32).toString('base64'), BOLT_DISPATCH_SIMULATION: '1' },
     stdio: 'ignore',
   });
@@ -184,11 +214,43 @@ test('la demo protegida solicita la cuenta individual y deja disponible el segui
   assert.equal(info?.enabled, true);
   assert.equal(info.admin, undefined);
   const session = await fetch(base + '/bolt-admin/session').then(r => r.json());
-  assert.equal(session.mfaRequired, true);
+  assert.equal(session.mfaRequired, !firstParty);
   assert.deepEqual(session.profiles, []);
+  const headers = { 'Content-Type': 'application/json', Origin:new URL(base).origin, 'X-Bolt-CSRF':'1' };
   const selection = await fetch(base + '/bolt-admin/demo/session', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profileId: 'coordinacion' }),
+    method: 'POST', headers, body: JSON.stringify({ profileId: 'coordinacion' }),
   });
   assert.equal(selection.status, 403);
   assert.equal((await selection.json()).token, undefined);
+  if (firstParty) {
+    assert.deepEqual(info.drivers, []);
+    const fixture = JSON.parse(fs.readFileSync(path.join(root, '.bolt-private', 'dispatch-simulation.json'), 'utf8'));
+    const login = async (route: string, credentials: {email:string; password:string}, cookie?: string) => {
+      const response = await fetch(base + route, {
+        method:'POST', headers:{ ...headers, ...(cookie && { Cookie:cookie }) },
+        body:JSON.stringify({ email:credentials.email, password:credentials.password }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).token, undefined);
+      return response.headers.get('set-cookie')!.split(';')[0];
+    };
+    const staffCookie = await login('/auth/login', fixture.admin);
+    const first = await login('/driver/auth/login', fixture.drivers[0]);
+    const driverCookie = await login('/driver/auth/login', fixture.drivers[0], first);
+    assert.notEqual(driverCookie, first);
+    assert.match(driverCookie, /^__Host-bolt_driver_demo=/);
+    const read = (url: string, cookie: string) => fetch(base + url, { headers:{ Cookie:cookie } });
+    assert.equal((await read('/driver/profile', first)).status, 401);
+    assert.equal((await read('/driver/profile', staffCookie)).status, 401);
+    assert.equal((await read('/auth/me', driverCookie)).status, 401);
+    const both = staffCookie + '; ' + driverCookie;
+    assert.equal((await (await read('/driver/profile', both)).json()).driverId, fixture.drivers[0].driver.id);
+    const protectedInfo = await (await read('/admin/simulation', both)).json();
+    assert.deepEqual(protectedInfo.drivers, []);
+    assert.equal(protectedInfo.admin, undefined);
+    const out = await fetch(base + '/driver/auth/logout', { method:'POST', headers:{ ...headers, Cookie:both } });
+    assert.match(out.headers.get('set-cookie')!, /^__Host-bolt_driver_demo=;/);
+    assert.equal((await read('/driver/profile', driverCookie)).status, 401);
+    assert.equal((await read('/auth/me', both)).status, 200);
+  }
 });

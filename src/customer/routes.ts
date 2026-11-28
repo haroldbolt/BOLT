@@ -6,6 +6,7 @@ import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
 import { createCustomerAuth, legalHashes } from "./auth";
 import { readCustomerConfig, customerEmailConfigured, type CustomerConfig } from "./config";
 import {
+  acquireOrderLink, readHistoricalOrderLinks,
   connectCustomerDatabase,
   assertCustomerSchema,
   withCustomerScope,
@@ -18,7 +19,9 @@ import { sanitizeCustomerData, mergeGuestData } from "./data";
 import type { Order } from "../types";
 export interface OrderIdentityBridge {
   list: () => Order[];
-  authorizeGuest: (id: string, token?: string) => boolean;
+  authorizeGuest: (id: string, token?: string, req?: Request) => boolean;
+  importHistoricalLinks?: (links: {order_id:string; user_id:string}[]) => void;
+  completeGuestLink?: (req: Request, id: string, userId: string) => void;
   present: (order: Order) => any;
 }
 export async function mountCustomerAccounts(
@@ -41,6 +44,7 @@ export async function mountCustomerAccounts(
       process.env,
       reportMailFailure,
     );
+    if (orders.importHistoricalLinks) orders.importHistoricalLinks(await readHistoricalOrderLinks(db));
     instance = createCustomerAuth(
       config,
       db,
@@ -424,7 +428,8 @@ export async function mountCustomerAccounts(
       const order = orders.list().find((o) => o.id === req.params.id);
       if (
         !order ||
-        !orders.authorizeGuest(req.params.id, req.get("X-Order-Token")) ||
+        (!(orders.completeGuestLink && order.customerAccountId === session.user.id) &&
+          !orders.authorizeGuest(req.params.id, req.get("X-Order-Token"), req)) ||
         ((order as any).customerAccountId &&
           (order as any).customerAccountId !== session.user.id)
       )
@@ -434,16 +439,9 @@ export async function mountCustomerAccounts(
             error:
               "Se requiere verificar la titularidad mediante el acceso privado de la compra.",
           });
-      await withCustomerScope(db!, session.user.id, tx => tx
-        .insertInto("customer_order_links")
-        .values({
-          order_id: order.id,
-          user_id: session.user.id,
-          evidence: "guest-capability",
-        })
-        .onConflict((oc) => oc.column("order_id").doNothing())
-        .execute());
-      if (!(await canReadOrder(order.id, session.user.id)))
+      const acquired = await acquireOrderLink(db!, session.user.id, order.id, () =>
+        orders.completeGuestLink?.(req, order.id, session.user.id));
+      if (!acquired)
         return res
           .status(409)
           .json({ error: "La compra ya está vinculada a otra cuenta." });

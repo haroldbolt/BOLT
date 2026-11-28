@@ -1,3 +1,4 @@
+import { firstPartySessions } from '../../lib/browserSessionPolicy';
 import {OrderEntrancePhoto} from '../customer/OrderEntrancePhoto';
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -186,18 +187,37 @@ function Task({
   );
 }
 export function DriverPanel() {
-  const [session, setSession] = useState(driverSession.get()),
+  const [session, setSession] = useState(() => !!driverSession.get()),
+    [checking, setChecking] = useState(firstPartySessions),
+    [checkError, setCheckError] = useState(""),
+    [checkAttempt, setCheckAttempt] = useState(0),
     [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
     [simulation, setSimulation] = useState(false),
     [gps, setGps] = useState(false),
     [gpsMessage, setGpsMessage] = useState("");
+  useEffect(() => {
+    if (!firstPartySessions()) return;
+    let active = true;
+    setChecking(true); setCheckError("");
+    dispatchClient.driver<DriverStatus>("profile").then(() => {
+      if (active) setSession(true);
+    }).catch(e => {
+      if (active && e.status !== 401 && e.status !== 403) setCheckError("No pudimos comprobar tu sesión de conductor.");
+    }).finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
+  }, [checkAttempt]);
   const load = useCallback(async () => {
     const [profile, tasks, settlement] = await Promise.all([
       dispatchClient.driver<DriverStatus>("profile"),
       dispatchClient.driver<{ assignments: DriverAssignment[] }>("assignments"),
       dispatchClient.driver<any>("settlement"),
-    ]);
+    ]).catch(error => {
+      if (firstPartySessions() && (error.status === 401 || error.status === 403)) {
+        setSession(false); setGps(false);
+      }
+      throw error;
+    });
     return { profile, tasks: tasks.assignments, settlement };
   }, []);
   const q = useDispatchQuery(load, !!session),
@@ -279,7 +299,7 @@ export function DriverPanel() {
             onClick={() =>
               void a.run(async () => {
                 await dispatchClient.logout();
-                setSession("");
+                setSession(false);
                 setGps(false);
               }, "Sesión cerrada")
             }
@@ -290,14 +310,16 @@ export function DriverPanel() {
       </header>
       <main className="max-w-3xl mx-auto p-4 space-y-5">
         <Feedback error={a.error || q.error} notice={a.notice} />
-        {!session ? (
+        {checking ? <p role="status">Comprobando tu sesión de conductor…</p>
+          : checkError ? <section><p role="alert">{checkError}</p><button className={control} onClick={() => setCheckAttempt(n => n+1)}>Volver a intentar</button></section>
+          : !session ? (
           <form
             className="bg-white p-6 rounded-2xl border space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
               void a.run(async () => {
                 await dispatchClient.login(email, password);
-                setSession(driverSession.get());
+                setSession(firstPartySessions() || !!driverSession.get());
                 setPassword("");
               }, "Sesión de conductor iniciada");
             }}
@@ -454,7 +476,7 @@ export function DriverPanel() {
                 className={control}
                 onClick={() => {
                   driverSession.set("");
-                  setSession("");
+                  setSession(false);
                 }}
               >
                 Volver a ingresar

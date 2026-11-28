@@ -207,7 +207,7 @@ try {
   const vite = path.join(root, 'node_modules/vite/bin/vite.js');
   const build = spawnSync(process.execPath, [vite, 'build', '--minify=false', '--outDir', dist, '--emptyOutDir'], {
     cwd: root,
-    env: { ...process.env, VITE_BOLT_API_ORIGIN: apiOrigin.origin },
+    env: { ...process.env, VITE_BOLT_API_ORIGIN: apiOrigin.origin, VITE_BOLT_FIRST_PARTY_SESSIONS: process.env.VITE_BOLT_FIRST_PARTY_SESSIONS || '0' },
     stdio: 'inherit',
   });
   if (build.error) throw build.error;

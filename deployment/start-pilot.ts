@@ -154,7 +154,10 @@ export function preparePilot(sourceDir: string, env: NodeJS.ProcessEnv, options:
           : !Array.isArray(actual.storeIds) || JSON.stringify([...actual.storeIds].sort()) !== JSON.stringify(marker.storeIds))) {
       throw Error('Volumen incompatible con el alcance operativo de BOLT.');
     }
-    if (checkStorageRelease(data, sourceDir).sourceVersion !== 2) throw Error('No se encontró el almacenamiento operativo v2.');
+    const { sourceVersion } = checkStorageRelease(data, sourceDir);
+    if (![2, 3].includes(sourceVersion)) throw Error('No se encontró una revisión operativa compatible.');
+    if (sourceVersion === 3 && env.BOLT_FIRST_PARTY_SESSIONS !== '1')
+      throw Error('Esta instalación conserva permisos privados v3 y requiere sesiones de primera parte.');
     checkAdmin(runtime, env, offlineAdminBootstrap);
     linkReleaseData(sourceDir, runtime);
     return { data, entry, runtime, release };

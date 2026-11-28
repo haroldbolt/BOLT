@@ -149,7 +149,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             </div>
           ) : challenge ? (
             <AdminMfaLogin key={challenge.challenge} initial={challenge} cancel={() => setStatusAttempt(n => n + 1)} finish={result => {
-              api.setStoredAdminToken(result.token);
+              if (result.token) api.setStoredAdminToken(result.token);
               setChallenge(null); finishAuthentication(result.user);
             }} />
           ) : rotationUser ? (

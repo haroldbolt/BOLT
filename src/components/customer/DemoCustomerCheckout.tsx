@@ -1,3 +1,4 @@
+import { firstPartySessions } from '../../lib/browserSessionPolicy';
 import { CheckoutAttemptReview } from './CheckoutAttemptReview';
 import { prepareCheckout, finishCheckout } from '../../lib/checkoutAttemptClient';
 import { backendFetch } from '../../lib/backendRequest';
@@ -53,7 +54,7 @@ export function DemoCustomerCheckout({ onOrderSuccess }: { onOrderSuccess: (orde
     async function load() {
       try {
         attempt.current = readAttempt();
-        if (attempt.current?.orderId && api.hasOrderAccess(attempt.current.orderId)) {
+        if (attempt.current?.orderId && (firstPartySessions() || api.hasOrderAccess(attempt.current.orderId))) {
           const previous = await api.getOrder(attempt.current.orderId, true).catch(() => undefined);
           if (controller.signal.aborted) return;
           if (previous?.demoCustomerCheckout) {
@@ -104,7 +105,7 @@ export function DemoCustomerCheckout({ onOrderSuccess }: { onOrderSuccess: (orde
         return;
       }
       if (!response.ok || !data?.order?.id || data.order.demoCustomerCheckout !== true || data.order.payment?.cashToCollect !== 0 ||
-        typeof data.guestAccessToken !== 'string' || !data.guestAccessToken) {
+        (!firstPartySessions() && (typeof data.guestAccessToken !== 'string' || !data.guestAccessToken))) {
         throw new Error(data?.error || 'No pudimos confirmar el pedido de prueba. Puedes reintentar.');
       }
       api.saveOrderAccess(data.order.id, data.guestAccessToken);

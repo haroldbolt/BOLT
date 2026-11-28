@@ -1,3 +1,5 @@
+import { firstPartySessions } from '../../lib/browserSessionPolicy';
+import { legacyGuestTokens } from '../../lib/guestSessionClient';
 import {ProductImage} from '../common/ProductImage';
 import { resolveOrderWarehouse } from '../../lib/warehouseAssignment';
 import React, { useState, useMemo, useEffect } from 'react';
@@ -15,6 +17,8 @@ interface OrderHistoryModalProps {
   onClose: () => void;
   orders: Order[];
   products: Product[];
+  error?: string;
+  retry?: () => void;
   onViewOrderTracking: (orderId: string) => void;
   onReorder: (order: Order) => void;
   initialTab?: 'history' | 'profile';
@@ -26,7 +30,7 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
   isOpen,
   onClose,
   orders,
-  products,
+  products, error, retry,
   onViewOrderTracking,
   onReorder,
   initialTab = 'history',
@@ -220,6 +224,11 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
           {/* ============================================================== */}
           {activeTab === 'history' && (
             <>
+              {error && <p role="alert">{error} <button type="button" className="underline" onClick={retry}>Reintentar</button></p>}
+              {firstPartySessions() && <div className="text-sm">
+                {Object.keys(legacyGuestTokens()).length > 0 && <p>Hay compras anteriores que requieren verificación.</p>}
+                <a href="/recuperar-seguimiento" className="inline-flex min-h-11 items-center underline">Recuperar seguimiento privado</a>
+              </div>}
               {/* Search Field */}
               <div className="relative">
                 <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />

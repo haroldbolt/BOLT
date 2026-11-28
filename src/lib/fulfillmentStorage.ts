@@ -7,14 +7,25 @@ export function atomicJson(file:string,value:unknown){
  fs.renameSync(tmp,file);
  const dir=fs.openSync(path.dirname(file),'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}
 }
-function validate(data:any){if(!data||![1,2].includes(data.version)||!Array.isArray(data.orders)||!Array.isArray(data.drivers)||!Array.isArray(data.audit)||!data.telemetry||!data.dispatch)throw Error('Almacenamiento operativo inválido. No se reemplaza por datos de demostración.');return data;}
+function validate(data: any) {
+ const invalid = () => Error('Almacenamiento operativo inválido. No se reemplaza por datos de demostración.');
+ if (!data || ![1, 2, 3].includes(data.version) || !Array.isArray(data.orders) ||
+     !Array.isArray(data.drivers) || !Array.isArray(data.audit) || !data.telemetry || !data.dispatch) throw invalid();
+ if (data.version === 3) {
+   const privacy = data.dispatch.guestAccess;
+   const dictionary = (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value);
+   if (privacy?.version !== 1 || !Number.isFinite(privacy.activatedAt) || !Number.isFinite(privacy.exchangeUntil) ||
+       ![privacy.sessions, privacy.grants, privacy.consumed].every(dictionary)) throw invalid();
+ }
+ return data;
+}
 export class FulfillmentStorage {
  readonly file:string;readonly journal:string;
  constructor(readonly directory:string,private phase?:(stage:string)=>void){this.file=path.join(directory,'persisted-fulfillment.json');this.journal=path.join(directory,'.bolt-storage','transition-v2.json');}
  read(){if(!fs.existsSync(this.file))return null;return validate(JSON.parse(fs.readFileSync(this.file,'utf8')));}
  commit(snapshot:any){
   const current=this.read();
-  let transition=current?.version===2?current.transition:undefined;
+  let transition=current?.version>=2?current.transition:undefined;
   if(!transition){
    if(fs.existsSync(this.journal)){
     transition=JSON.parse(fs.readFileSync(this.journal,'utf8')).transition;
@@ -30,18 +41,19 @@ export class FulfillmentStorage {
    }
    this.phase?.('prepared');
   }
-  const next={...snapshot,version:2,revision:(current?.revision||0)+1,committedAt:new Date().toISOString(),transition};
+  const version=current?.version===3 || snapshot.dispatch?.guestAccess ? 3 : 2;
+  const next={...snapshot,version,revision:(current?.revision||0)+1,committedAt:new Date().toISOString(),transition};
   validate(next);atomicJson(this.file,next);this.phase?.('published');
   // This journal is recoverable bookkeeping, not another authoritative state.
-  try{atomicJson(this.journal,{phase:'COMMITTED',transition,revision:next.revision});}catch{/* v2 file is already the committed authority. */}
+  try{atomicJson(this.journal,{phase:'COMMITTED',transition,revision:next.revision});}catch{/* The unified file is already the committed authority. */}
   return next;
  }
 }
 export function checkStorageRelease(dataDir:string,candidate:string){
  const contractPath=path.join(candidate,'storage-contract.json');
- if(!fs.existsSync(contractPath))throw Error('Reversión incompatible: la revisión no declara un lector de fulfillment v2. No se inicia código antiguo.');
+ if(!fs.existsSync(contractPath))throw Error('Reversión incompatible: la revisión no declara un lector de fulfillment compatible. No se inicia código antiguo.');
  const contract=JSON.parse(fs.readFileSync(contractPath,'utf8'));
  const file=path.join(dataDir,'persisted-fulfillment.json');const version=fs.existsSync(file)?validate(JSON.parse(fs.readFileSync(file,'utf8'))).version:0;
- if(contract.format!=='bolt-fulfillment'||!contract.readVersions?.includes(version)||contract.writeVersion!==2)throw Error('Revisión incompatible con el esquema operativo; usa una revisión de recuperación compatible.');
- return {compatible:true,sourceVersion:version,writerVersion:2};
+ if(contract.format!=='bolt-fulfillment'||!contract.readVersions?.includes(version)||![2,3].includes(contract.writeVersion)||contract.writeVersion<version)throw Error('Revisión incompatible con el esquema operativo; usa una revisión de recuperación compatible.');
+ return {compatible:true,sourceVersion:version,writerVersion:contract.writeVersion};
 }

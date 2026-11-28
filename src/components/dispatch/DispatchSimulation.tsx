@@ -1,3 +1,5 @@
+import { firstPartySessions } from '../../lib/browserSessionPolicy';
+import { useStaffActivity } from '../../hooks/useStaffActivity';
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { dispatchClient } from "../../lib/dispatchClient";
@@ -13,7 +15,9 @@ export function DispatchSimulation() {
   const [info, setInfo] = useState<any>(null),
     [enabled, setEnabled] = useState(!!api.getStoredAdminToken()),
     [initError, setInitError] = useState("");
+  useStaffActivity(enabled, () => setEnabled(false));
   useEffect(() => {
+    if (firstPartySessions()) void api.getAuthStatus().then(state => setEnabled(state.isAuthenticated)).catch(() => {});
     dispatchClient
       .simulationInfo()
       .then(setInfo)
@@ -56,13 +60,13 @@ export function DispatchSimulation() {
         {info?.enabled && (
           <>
             <div className="flex flex-wrap gap-3">
-              {info.admin && <button
+              {!firstPartySessions() && info.admin && <button
                 className={primary}
                 disabled={a.busy}
                 onClick={() =>
                   void a.run(async () => {
                     const result = await api.loginAdmin(info.admin.email, info.admin.password);
-                    if (!result.token) throw new Error('Abre BOLT Admin para verificar tu identidad.');
+                    if (firstPartySessions() ? !result.user : !result.token) throw new Error('Abre BOLT Admin para verificar tu identidad.');
                     setEnabled(true);
                   }, "Sesión administrativa de prueba iniciada")
                 }
@@ -86,7 +90,7 @@ export function DispatchSimulation() {
                 BOLT Conductor
               </a>
             </div>
-            <details className="bg-white border rounded-2xl p-4">
+            {!firstPartySessions() && info.drivers?.length > 0 && <details className="bg-white border rounded-2xl p-4">
               <summary className="font-bold cursor-pointer">
                 Cuentas ficticias de conductor
               </summary>
@@ -100,7 +104,7 @@ export function DispatchSimulation() {
                   <code className="text-sm break-all">{d.password}</code>
                 </div>
               ))}
-            </details>
+            </details>}
           </>
         )}
         {q.data && (
@@ -210,11 +214,11 @@ export function DispatchSimulation() {
                   </div>
                   <a
                     className={control}
-                    href={"/simulacion/cliente/" + o.id}
+                    href={firstPartySessions() ? "/admin/nuevo/?view=dispatch&pedido=" + encodeURIComponent(o.id) : "/simulacion/cliente/" + o.id}
                     target="_blank"
                     rel="noopener"
                   >
-                    Cliente · {o.code}
+                    {firstPartySessions() ? "Despacho" : "Cliente"} · {o.code}
                   </a>
                 </div>
               ))}
