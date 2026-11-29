@@ -71,7 +71,6 @@ if (databaseAction) {
   }
 }
 const firstPartySessions = process.env.BOLT_FIRST_PARTY_SESSIONS === '1';
-const gateway = createDemoGateway({ firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest });
 const childEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(BOLT_|SHOPIFY_|RAILWAY_)/.test(name)));
 // Forward only the photo search settings to the private server process.
 const photoSearchNames = [
@@ -105,6 +104,18 @@ if (reviewStaffFile) {
   if (firstPartySessions && process.env.BOLT_DEMO_R5_DRIVER_KEY) childEnv.BOLT_DEMO_R5_DRIVER_KEY = process.env.BOLT_DEMO_R5_DRIVER_KEY;
 }
 if (process.env.BOLT_DEMO_EDIT_CATALOG === '1') childEnv.BOLT_DEMO_EDIT_CATALOG = '1';
+// Run the isolated rehearsal once. Reading its snapshot never starts a drill or creates a staff session.
+let r6Report;
+if (childEnv.BOLT_DEMO_R6_DRILL === '1') {
+  try {
+    const { runAvailabilityDrill } = await import('./availability-drill.mjs');
+    r6Report = await runAvailabilityDrill();
+  } catch {
+    r6Report = null;
+    console.warn('No se pudo preparar el resultado del ensayo R6.');
+  }
+}
+const gateway = createDemoGateway({ firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report });
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });
 // The compatible storage check above is the same check used by the normal launcher.
 // Own the actual server PID so graceful container restarts can release only its locks.
