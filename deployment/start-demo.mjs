@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { createDemoGateway } from './demo-gateway.mjs';
 import { prepareDemoStaffMfa } from './demo-staff-mfa.mjs';
+import { createDemoAlertDrill } from './demo-alert-drill.mjs';
 import { demoCustomerEnvironment } from './customer-environment.mjs';
 
 const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -121,7 +122,15 @@ if (childEnv.BOLT_DEMO_R6_DRILL === '1') {
     console.warn('La ficha de aceptación del piloto no está disponible en esta demo.');
   }
 }
-const gateway = createDemoGateway({ firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
+let alertDrill;
+if (process.env.BOLT_DEMO_EMAIL_ALERTS === '1') {
+  try {
+    alertDrill = createDemoAlertDrill({ file: path.join(runtime, '.bolt-private', 'demo-email-alert-drill.json'), token: process.env.BOLT_DEMO_MONITOR_TOKEN });
+  } catch {
+    console.warn('El ensayo por correo requiere una credencial de monitor de demo válida.');
+  }
+}
+const gateway = createDemoGateway({ alertDrill, firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });
 // The compatible storage check above is the same check used by the normal launcher.
 // Own the actual server PID so graceful container restarts can release only its locks.
