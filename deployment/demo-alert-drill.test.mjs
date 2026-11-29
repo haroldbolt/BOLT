@@ -11,16 +11,20 @@ import { alertPagePath, alertWorkerPath, createDemoAlertDrill } from './demo-ale
 const origin = 'https://demo.example';
 const form = { origin, 'content-type': 'application/x-www-form-urlencoded' };
 
-function fixture(t, enabled = true) {
+function fixture(t, enabled = true, createWatch) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bolt-alert-gate-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'drill.json');
   const password = randomBytes(24).toString('hex'), sessionKey = randomBytes(32).toString('hex'), token = randomBytes(32).toString('hex');
   let instant = Date.parse('2026-11-29T10:00:00.000Z');
-  const make = () => createDemoGateway({
-    origin, password, sessionKey, upstreamPort: 1,
-    alertDrill: enabled ? createDemoAlertDrill({ file, token, now: () => instant }) : undefined,
-  }).listeners('request')[0];
+  let watch;
+  const make = () => {
+    watch = createWatch?.({file: path.join(directory, 'silence.json'), now: () => instant});
+    return createDemoGateway({
+      origin, password, sessionKey, upstreamPort: 1,
+      alertDrill: enabled ? createDemoAlertDrill({ file, token, now: () => instant, silenceWatch: watch }) : undefined,
+    }).listeners('request')[0];
+  };
   let handler = make();
   // Exercise the HTTP gateway handler, including signed demo cookies and the return path.
   // No monitor, SMTP/Resend transport, upstream application or customer data is needed.
@@ -36,7 +40,7 @@ function fixture(t, enabled = true) {
     return result;
   }
   return {
-    file, token, request,
+    file, token, request, get watch() { return watch; },
     restart() { handler = make(); },
     advance(ms) { instant += ms; },
     async login() {
@@ -117,6 +121,7 @@ test('el token solo permite consultar y confirmar ensayos; la clave de reunión 
     assert.equal((await f.request('POST',alertPagePath,{cookie,...form},invalid)).status,400);
   }
   assert.equal((await f.request('POST',alertPagePath,{cookie,...form},'x'.repeat(513))).status,413);
+  assert.equal((await f.request('POST',alertPagePath,{cookie,...form},'scope=silence&previous=initial')).status,404);
   assert.equal((await f.request('PUT',alertPagePath,{cookie,origin})).status,405);
   const key = randomUUID();
   for (const invalid of [{id:key,status:'sent',to:'person@example.invalid'},{id:'x',status:'sent'},{id:key,status:'requested'},null,[]]) {
@@ -133,4 +138,93 @@ test('el token solo permite consultar y confirmar ensayos; la clave de reunión 
   const off = fixture(t,false);
   assert.equal((await off.request('GET',alertWorkerPath,m)).status,404);
   assert.equal((await off.request('GET',alertPagePath,{cookie:await off.login()})).status,404);
+});
+
+test('solo la consulta autorizada del monitor registra una señal; el ensayo usa sesión, origen y formulario propios', async t => {
+  let count = 0;
+  const starts = [];
+  const f = fixture(t, true, () => ({
+    heartbeat() { count++; },
+    snapshot() { return {lastSeenAt: null, drill: null, live: null, canStart: false}; },
+    start(previous) { starts.push(previous); },
+  }));
+  const cookie = await f.login();
+  const auth = { authorization: 'Bearer ' + f.token };
+  const visitor = { cookie, ...form };
+  const body = 'scope=silence&previous=initial';
+  const post = (headers, value = body) => f.request('POST', alertPagePath, headers, value);
+  const page = await f.request('GET', alertPagePath, {cookie});
+  assert.match(page.body, /Esperando la primera señal/);
+  assert.doesNotMatch(page.body, /<button>Probar silencio del monitor/);
+  assert.equal((await f.request('HEAD', alertPagePath, {cookie})).body, '');
+  assert.match((await post(form)).body, /Clave de la reunión/);
+  assert.equal((await post({...visitor, origin: 'https://otra.example'})).status, 403);
+  assert.equal((await post({cookie})).status, 403);
+  for (const invalid of ['scope=silence', 'scope=desconocido&previous=initial', body+'&scope=silence',
+    body+'&to=other', body+'&previous=initial', 'previous=bad&scope=silence']) {
+    assert.equal((await post(visitor, invalid)).status, 400);
+  }
+  assert.deepEqual(starts, []);
+  assert.equal((await f.request('GET', alertWorkerPath, {})).status, 401);
+  assert.equal((await f.request('GET', alertWorkerPath, {authorization: 'Bearer '+randomUUID()})).status, 401);
+  assert.equal((await f.request('GET', alertWorkerPath, {...auth, cookie})).status, 403);
+  assert.equal((await f.request('GET', alertWorkerPath, {...auth, origin})).status, 403);
+  assert.equal((await f.request('HEAD', alertWorkerPath, auth)).status, 405);
+  assert.equal((await f.request('POST', alertWorkerPath, {...auth, 'content-type':'application/json'}, '{}')).status, 400);
+  assert.equal(count, 0);
+  assert.equal((await f.request('GET', alertWorkerPath, auth)).status, 200);
+  assert.equal(count, 1);
+  fs.writeFileSync(f.file,'invalid');
+  assert.equal((await f.request('GET', alertWorkerPath, auth)).status, 503);
+  assert.equal(count, 1);
+});
+
+test('el ensayo de silencio conserva la referencia tras recargar y reiniciar sin iniciar el ensayo de dos correos', async t => {
+  const { createSilenceWatch } = await import('./demo-monitor-silence.mjs');
+  const sends = [];
+  const f = fixture(t, true, options => createSilenceWatch({...options, send: async event => { sends.push(event); } }));
+  const cookie = await f.login();
+  const monitor = {authorization: 'Bearer ' + f.token};
+  const page = () => f.request('GET', alertPagePath, {cookie});
+  const heartbeat = () => f.request('GET', alertWorkerPath, monitor);
+  const start = () => f.request('POST', alertPagePath, {cookie, ...form}, 'scope=silence&previous=initial');
+  assert.equal((await heartbeat()).status, 200);
+  assert.match((await page()).body, /<button>Probar silencio del monitor/);
+  const started = await Promise.all([start(), start()]);
+  assert.ok(started.every(r => r.status === 303 && r.headers.location === alertPagePath + '#silencio'));
+  const reference = f.watch.snapshot().drill.id.slice(0,8).toUpperCase();
+  const pending = await page();
+  assert.ok(pending.body.includes(reference));
+  assert.match(pending.body, /Ensayo en curso/);
+  assert.match(pending.body, /<button>Enviar los dos avisos de prueba/);
+  f.restart();
+  for (let i = 0; i < 2; i++) {
+    f.advance(5 * 60_000);
+    assert.deepEqual(JSON.parse((await heartbeat()).body), {drill: null});
+  }
+  f.advance(2 * 60_000);
+  await page();
+  assert.equal(sends.length, 0);
+  await f.watch.tick();
+  await f.watch.tick();
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].kind, 'drill');
+  assert.equal(sends[0].id.slice(0,8).toUpperCase(), reference);
+  const after = await page();
+  assert.match(after.body, /servicio de correo aceptó el aviso de silencio/);
+  assert.ok(after.body.includes(reference));
+});
+
+test('un fallo de registro o lectura de señales conserva el recorrido anterior del monitor', async t => {
+  const f = fixture(t, true, () => ({
+    heartbeat() { throw Error('Error fixture'); },
+    snapshot() { throw Error('Error fixture'); },
+  }));
+  const worker = await f.request('GET', alertWorkerPath, { authorization: 'Bearer ' + f.token });
+  assert.equal(worker.status, 200);
+  assert.deepEqual(JSON.parse(worker.body), {drill: null});
+  const page = await f.request('GET', alertPagePath, {cookie: await f.login()});
+  assert.match(page.body, /<button>Enviar los dos avisos de prueba/);
+  assert.doesNotMatch(page.body, /Error fixture/);
+  assert.match(page.body, /temporalmente fuera de servicio/);
 });

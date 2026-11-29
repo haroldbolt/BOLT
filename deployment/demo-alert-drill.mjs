@@ -46,7 +46,30 @@ function mayStart(item, now) {
     (item.status === 'sent' && now - Date.parse(item.requestedAt) >= cooldownMs);
 }
 
-function renderPage(item, now) {
+function renderSilenceSection(watch) {
+  if (!watch) return '';
+  let state;
+  try { state = watch.snapshot(); }
+  catch { return '<section id="silencio"><h2>Silencio del monitor</h2><p>El estado del monitor está temporalmente fuera de servicio.</p></section>'; }
+  const { lastSeenAt, drill, canStart } = state;
+  const status = {
+    waiting: 'Ensayo en curso. Puedes cerrar esta página y volver después.',
+    pending: 'El comprobador detectó el silencio. El envío espera confirmación del servicio de correo.',
+    sent: 'El servicio de correo aceptó el aviso de silencio. Comprueba en Gmail que la referencia coincida.',
+    reconcile: 'Hay que verificar el envío con la ingeniera antes de repetir el ensayo.',
+  };
+  const form = canStart
+    ? `<form method="post" action="${alertPagePath}"><input type="hidden" name="scope" value="silence"><input type="hidden" name="previous" value="${drill?.id ?? 'initial'}"><button>Probar silencio del monitor</button></form>`
+    : '';
+  return `<section id="silencio"><h2>Silencio del monitor</h2>
+<p>Este ensayo simula 12 minutos sin señales del monitor. Un comprobador independiente revisa el plazo cada 30 segundos y solicita un aviso al Gmail de la demo. El monitor y los repartos continúan funcionando.</p>
+${lastSeenAt === null ? '<p>Esperando la primera señal del monitor para habilitar la prueba.</p>' : `<p><small>Última señal del monitor el ${bogota.format(lastSeenAt)} (Bogotá).</small></p>`}
+${drill ? `<p>${status[drill.status]}</p><p>Referencia del ensayo de silencio <strong>${drill.id.slice(0,8).toUpperCase()}</strong><br><small>Iniciado el ${bogota.format(drill.startedAt)} (Bogotá).</small></p>` : ''}
+${!canStart && !drill && lastSeenAt !== null ? '<p>La prueba estará disponible cuando llegue una señal reciente del monitor.</p>' : ''}
+${form}${!canStart ? `<a href="${alertPagePath}#silencio">Actualizar estado del monitor</a>` : ''}</section>`;
+}
+
+function renderPage(item, now, silenceWatch) {
   let status = 'Aún no has solicitado un ensayo.';
   if (item) {
     if (item.status === 'sent') status = 'El servicio de correo aceptó los dos avisos. Revisa tu Gmail y la carpeta de spam.';
@@ -61,6 +84,7 @@ function renderPage(item, now) {
 <main><small>BOLT Demo</small><h1>Prueba los avisos por correo</h1><p>El monitor simulará una caída y una recuperación. Recibirás un correo por cada evento en el Gmail configurado para la demo. La tienda seguirá funcionando.</p>
 <h2>Estado del ensayo</h2><p>${status}</p>${item ? `<p>Referencia <strong>${item.id.slice(0,8).toUpperCase()}</strong><br><small>Solicitado el ${bogota.format(new Date(item.requestedAt))} (Bogotá).</small></p>` : ''}
 ${item?.status === 'sent' && !mayStart(item, now) ? '<p>Podrás iniciar otro ensayo diez minutos después de la solicitud anterior.</p>' : ''}${form}
+${renderSilenceSection(silenceWatch)}
 <p><a href="/demo/aceptacion">Ver la ficha de aceptación</a></p></main></body></html>`;
 }
 
@@ -80,7 +104,7 @@ async function input(req, mime) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function createDemoAlertDrill({ file, token, now = Date.now }) {
+export function createDemoAlertDrill({ file, token, now = Date.now, silenceWatch }) {
   if (typeof token !== 'string' || token.length < 32 || /\s/.test(token) || !path.isAbsolute(file)) {
     throw Error('Configura el acceso exclusivo del monitor de demo y una ruta privada absoluta.');
   }
@@ -96,6 +120,8 @@ export function createDemoAlertDrill({ file, token, now = Date.now }) {
         if (!timingSafeEqual(hash(req.headers.authorization || ''), expected)) return reply(401, { error: 'Acceso del monitor requerido.' });
         if (req.method === 'GET') {
           const item = readDrill(file);
+          try { silenceWatch?.heartbeat(); }
+          catch { console.warn('No se pudo registrar la señal del monitor de demo.'); }
           return reply(200, { drill: expired(item, now()) ? null : item });
         }
         if (req.method === 'POST') {
@@ -116,11 +142,17 @@ export function createDemoAlertDrill({ file, token, now = Date.now }) {
       } else {
         res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
         res.setHeader('Referrer-Policy', 'strict-origin'); // Safari preserves Origin on its native form.
-        if (req.method === 'GET' || req.method === 'HEAD') return reply(200, renderPage(readDrill(file), now()));
+        if (req.method === 'GET' || req.method === 'HEAD') return reply(200, renderPage(readDrill(file), now(), silenceWatch));
         if (req.method === 'POST') {
           const fields = new URLSearchParams(await input(req, 'application/x-www-form-urlencoded'));
           const previous = fields.get('previous');
-          if (fields.size !== 1 || (previous !== 'initial' && !uuid.test(previous ?? ''))) throw new BadInput(400);
+          if (previous !== 'initial' && !uuid.test(previous ?? '')) throw new BadInput(400);
+          if (fields.size === 2 && fields.get('scope') === 'silence') {
+            if (!silenceWatch) throw new BadInput(404);
+            silenceWatch.start(previous);
+            res.writeHead(303, { Location: alertPagePath + '#silencio' }); return res.end();
+          }
+          if (fields.size !== 1) throw new BadInput(400);
           const current = readDrill(file);
           const instant = now();
           if (previous === (current?.id ?? 'initial') && mayStart(current, instant)) {
