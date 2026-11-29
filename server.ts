@@ -47,6 +47,7 @@ import { publicCatalogHeaders, privateResponse, revalidate, staticCacheHeaders }
 import { startupProblemCode } from './src/lib/startupDiagnostics';
 import { mountProductionHttp } from './src/lib/productionHttp';
 import { createServiceMonitoring } from './src/lib/serviceMonitoring';
+import { mountAvailabilityDrill } from './src/lib/availabilityDrillRoutes';
 import { operationalMetrics } from './src/lib/operationalMetrics';
 import path from 'path';
 import fs from 'fs';
@@ -377,8 +378,12 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   }
 
   mountStaffMfa(app, adminAuthService);
+  const demoDrillAvailable = Boolean(reviewStaffFile && firstPartySessionsEnabled() &&
+    adminAuthService.isMfaRequired() && process.env.BOLT_DEMO_R6_DRILL === '1');
+  if (demoDrillAvailable) mountAvailabilityDrill(app, requireAdminAuth);
   app.get('/api/v1/admin/observability', requireAdminAuth, (_req, res) => {
     res.json({
+      ...(demoDrillAvailable && {demoDrillAvailable: true}),
       service: monitoring.snapshot(),
       operations: operationalMetrics({
         orders: ordersRepository.getAllOrders(),

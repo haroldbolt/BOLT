@@ -9,7 +9,10 @@ import type { BoltAdminSalesReport, SalesPeriod } from '../../lib/boltAdminSales
 import type { ChildShipment, Order } from '../../types';
 
 type ServiceSnapshot = ReturnType<ReturnType<typeof createServiceMonitoring>['snapshot']>;
+export type ServiceDrillReport = Awaited<ReturnType<typeof import('../../../deployment/availability-drill.mjs').runAvailabilityDrill>>;
+
 export interface ServiceReport {
+  demoDrillAvailable?: boolean;
   service: Omit<ServiceSnapshot, 'geocoding'> & {geocoding?: ServiceSnapshot['geocoding']};
   operations: ReturnType<typeof operationalMetrics>;
 }
@@ -175,6 +178,9 @@ const orderPath = (orderId: string) => `${base}/orders/${encodeURIComponent(orde
 
 export const boltAdmin = {
   observability: (token: string, signal: AbortSignal) => request<ServiceReport>(`${apiBase}/admin/observability`, token, { signal }),
+  runAlertDrill: (token: string, signal: AbortSignal) => request<ServiceDrillReport>(
+    `${apiBase}/admin/observability/drill`, token, { method: 'POST', signal },
+  ),
   session: (token: string | null, signal?: AbortSignal) => request<AdminSession>(`${base}/session`, token, { signal }),
   authStatus: async (signal?: AbortSignal) => adminSetupState(await request('/api/v1/auth/status', null, { signal })),
   setup: (name: string, email: string, password: string, setupToken: string) => request<StaffSignInResult>(

@@ -43,6 +43,8 @@ jobs:
         run: npm run test:r4
       - name: Sesiones privadas de Cliente, Admin, Conductor e invitados
         run: npm run test:r5
+      - name: Ensayo de disponibilidad, seguridad y recuperación con receptores aislados
+        run: npm run test:r6
       - name: Checkout en móvil y escritorio con una instalación temporal por caso
         run: |
           export BOLT_BROWSER_MODULE="$RUNNER_TEMP/bolt-browser/node_modules/playwright-core"
@@ -51,6 +53,7 @@ jobs:
           node src/tests/adminBootstrapScreens.browser.mjs
           node src/tests/adminMfaScreens.browser.mjs
           node src/tests/firstPartyScreens.browser.mjs
+          node src/tests/adminAlertDrill.browser.mjs
           node --import tsx src/tests/threeStoreCashBrowser.mjs
           node deployment/tests/address-map/run.mjs
       - name: Capturas de checkout y Admin con datos ficticios

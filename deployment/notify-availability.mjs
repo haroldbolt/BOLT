@@ -5,17 +5,19 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkAvailability } from './check-availability.mjs';
 
-async function readState(file, origin) {
+async function readState(file, origin, profile) {
+  // v1 predates profile selection. Older binaries must not open the private-demo state as a public monitor.
+  const version = profile === 'public' ? 1 : 2;
   try {
     const state = JSON.parse(await fs.readFile(file, 'utf8'));
-    if (state.version !== 1 || state.origin !== origin || !['up', 'down'].includes(state.last) ||
+    if (state.version !== version || state.origin !== origin || (state.profile ?? 'public') !== profile || !['up', 'down'].includes(state.last) ||
         !Array.isArray(state.pending) || state.pending.some(event =>
           !['down', 'recovered'].includes(event?.signal) || typeof event.id !== 'string' || typeof event.timestamp !== 'string')) {
       throw Error('Invalid monitor state');
     }
     return state;
   } catch (error) {
-    if (error.code === 'ENOENT') return { version: 1, origin, last: null, pending: [] };
+    if (error.code === 'ENOENT') return { version, origin, profile, last: null, pending: [] };
     throw error;
   }
 }
@@ -30,7 +32,7 @@ async function save(file, state) {
   }
 }
 
-export async function notifyAvailability(env) {
+export async function notifyAvailability(env, fetcher = fetch) {
   const file = env.BOLT_MONITOR_STATE_FILE ?? '';
   let receiver;
   try {
@@ -40,9 +42,9 @@ export async function notifyAvailability(env) {
   } catch {
     return { code: 2, report: { ok: false, reason: 'INVALID_CONFIGURATION' } };
   }
-  const result = await checkAvailability(env);
+  const result = await checkAvailability(env, fetcher);
   if (result.code === 2) return result;
-  const state = await readState(file, new URL(env.BOLT_MONITOR_ORIGIN).origin);
+  const state = await readState(file, new URL(env.BOLT_MONITOR_ORIGIN).origin, env.BOLT_MONITOR_PROFILE ?? 'public');
   const observed = result.report.ok ? 'up' : 'down';
   if (state.last !== observed) {
     if (observed === 'down' || state.last === 'down') {
@@ -56,7 +58,7 @@ export async function notifyAvailability(env) {
   while (state.pending.length) {
     const event = state.pending[0];
     try {
-      const response = await fetch(receiver, {
+      const response = await fetcher(receiver, {
         method: 'POST', redirect: 'error', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': event.id },
         body: JSON.stringify({ service: 'bolt-pets', ...event }),
@@ -73,7 +75,8 @@ export async function notifyAvailability(env) {
   return result;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// The server bundle also imports this module. Only the standalone file is a CLI.
+if (import.meta.url.endsWith('/notify-availability.mjs') && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const { code, report } = await notifyAvailability(process.env);
     console.log(JSON.stringify(report));

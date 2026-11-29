@@ -3,7 +3,7 @@ import type { GeocodingDirection, GeocodingOutcome } from './geocodingProvider';
 
 type Worker = 'dispatch' | 'customer_mail';
 type Area = 'auth' | 'checkout' | 'orders' | 'payments' | 'dispatch' | 'tracking' | 'admin' | 'catalog' | 'maps' | 'health' | 'other';
-type Signal = 'http_5xx' | 'http_429_burst' | 'worker_failure' | 'dispatch_incident' | 'dispatch_search_exhausted';
+type Signal = 'http_5xx' | 'http_429_burst' | 'auth_rejections_burst' | 'worker_failure' | 'dispatch_incident' | 'dispatch_search_exhausted';
 type Incident = {
   signal: Signal; area: Area | Worker; status?: number; method?: string; requestId?: string;
 };
@@ -22,10 +22,10 @@ const maxAttemptsPerHour = 12;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const methods = new Set(['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']);
 const latencyBucketsMs = [100, 500, 1000, 5000];
+const credentialRoutes = new Set(['/api/v1/auth/login', '/api/v1/auth/mfa/verify', '/api/v1/driver/auth/login']);
 
 // Paths, dynamic IDs, query parameters, exceptions and bodies must never become metric labels.
-function areaFor(originalUrl: string, method: string): Area {
-  const route = originalUrl.split('?',1)[0].toLowerCase().replace(/\/+$/, '');
+function areaFor(route: string, method: string): Area {
   if (/^\/api\/customer(?:-auth)?(?:\/|$)/.test(route) || /^\/api\/v1\/(?:driver\/)?auth(?:\/|$)/.test(route)) return 'auth';
   if (/^\/api\/v1\/admin\/orders\/[^/]+\/payments\/wompi$/.test(route)) return 'payments';
   if (route === '/api/v1/delivery/quote' || (route === '/api/v1/orders' && method === 'POST')) return 'checkout';
@@ -78,10 +78,11 @@ export function createServiceMonitoring(options: Options = {}) {
   }
   const total=counters(), byArea=new Map<Area,Counts>();
   const workerTotals:Record<Worker,number>={dispatch:0,customer_mail:0};
-  const windows=new Map<number,{http:Counts; workers:Record<Worker,number>; rateByArea:Partial<Record<Area,number>>}>();
+  const windows=new Map<number,{http:Counts; workers:Record<Worker,number>; rateByArea:Partial<Record<Area,number>>; authRejections:number}>();
   const lastLog=new Map<string,{at:number;silenced:number}>();
   const lastAlert=new Map<string,number>();
   const sentAt:number[]=[];
+  const securitySignals = { authRejectionBursts: 0 };
   const alerts={attempted:0,sent:0,failed:0,suppressed:0};
   let suppressedLogs=0, busy=false;
   let dispatchCursor: { length: number; lastId: string | undefined } | undefined;
@@ -90,7 +91,7 @@ export function createServiceMonitoring(options: Options = {}) {
   function minute(at:number) {
     const slot=Math.floor(at/minuteMs);
     for(const key of windows.keys()) if(key<=slot-windowMinutes || key>slot) windows.delete(key);
-    const value=windows.get(slot) ?? {http:counters(),workers:{dispatch:0,customer_mail:0},rateByArea:{}};
+    const value=windows.get(slot) ?? {http:counters(),workers:{dispatch:0,customer_mail:0},rateByArea:{}, authRejections:0};
     windows.set(slot,value);
     return value;
   }
@@ -123,7 +124,10 @@ export function createServiceMonitoring(options: Options = {}) {
   }
 
   const middleware:RequestHandler=(req,res,next)=>{
-    const started=elapsed(), method=methods.has(req.method)?req.method:'OTHER', area=areaFor(req.originalUrl,method);
+    const started=elapsed(), method=methods.has(req.method)?req.method:'OTHER';
+    const route = req.originalUrl.split('?', 1)[0].toLowerCase().replace(/\/+$/, '');
+    const area = areaFor(route, method);
+    const credentialAttempt = method === 'POST' && credentialRoutes.has(route);
     let observed=false;
     const complete=(abort:boolean)=>{
       if(observed) return; observed=true;
@@ -133,6 +137,10 @@ export function createServiceMonitoring(options: Options = {}) {
       byArea.set(area,counts);
       const ms=Math.max(0,Math.round(elapsed()-started));
       for(const count of [total,counts,bucket.http]) record(count,status,ms);
+      if (status === 401 && credentialAttempt && ++bucket.authRejections === 5) {
+        ++securitySignals.authRejectionBursts;
+        incident({ signal:'auth_rejections_burst', area:'auth' }, at);
+      }
       if(status===429) bucket.rateByArea[area]=(bucket.rateByArea[area]||0)+1;
       const signal=status!==null&&status>=500?'http_5xx':status===429 && bucket.rateByArea[area]!>=10?'http_429_burst':null;
       if(signal) {
@@ -175,7 +183,7 @@ export function createServiceMonitoring(options: Options = {}) {
       const at=now();minute(at);
       return structuredClone({startedAt:new Date(start).toISOString(),asOf:new Date(at).toISOString(),
         geocoding:{configured:!!env.GOOGLE_MAPS_SERVER_API_KEY?.trim(),...geocoding},
-        latencyBinsUpperMs:[...latencyBucketsMs,null],http:total,httpByArea:Object.fromEntries(byArea),workerFailures:workerTotals,dispatchSignals,
+        latencyBinsUpperMs:[...latencyBucketsMs,null],http:total,httpByArea:Object.fromEntries(byArea),workerFailures:workerTotals,dispatchSignals,securitySignals,
         recentMinutes:[...windows.entries()].sort(([a],[b])=>a-b).map(([slot,{http,workers}])=>({start:new Date(slot*minuteMs).toISOString(),http,workers})),
         alerts:{configured:!!target,cooldownSeconds,maxAttemptsPerHour,...alerts},suppressedLogs});
     },
