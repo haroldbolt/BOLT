@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="es-CO">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Aceptación de seguridad del piloto · BOLT</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; color: #15233e; background: #f5f7fa; font: 1rem/1.55 system-ui, sans-serif }
+    main { max-width: 45rem; margin: auto; padding: clamp(1rem, 4vw, 2rem) }
+    header, section, details { margin: 0 0 1rem }
+    section, details { background: white; border: 1px solid #d8dfe8; border-radius: 1rem; padding: clamp(1rem, 4vw, 1.5rem) }
+    h1 { font-size: clamp(1.8rem, 5vw, 2.4rem); line-height: 1.15; margin: .35rem 0 }
+    h2 { font-size: 1.2rem; line-height: 1.35; margin: 0 }
+    p { margin: .55rem 0 }
+    .brand, a { color: #a90019 } .brand, summary { font-weight: 700 }
+    ul { margin: .65rem 0 0; padding-left: 1.3rem } li + li { margin-top: .5rem }
+    .ref { display: inline-block; padding: .1rem .5rem; border-radius: .35rem; background: #f0f3f8; letter-spacing: .04em }
+    summary, a { padding-block: .3rem } summary { cursor: pointer }
+    a:focus-visible, summary:focus-visible { outline: 3px solid #274f9f; outline-offset: 2px }
+    .links { display: flex; flex-wrap: wrap; gap: .4rem 1rem }
+    .links a { display: inline-flex; align-items: center; min-height: 44px }
+    code { overflow-wrap: anywhere } .time { color: #485872 }
+  </style>
+</head>
+<body><main>
+  <header>
+    <span class="brand">BOLT · Demo</span>
+    <h1>Aceptación de seguridad del piloto</h1>
+    <p class="time">Revisión del 29 de noviembre de 2026 · Bogotá</p>
+  </header>
+  <section aria-labelledby="aviso">
+    <h2 id="aviso">Comprueba el aviso en tu Gmail</h2>
+    <p>Busca el asunto <strong>[PRUEBA BOLT] Aviso de caída simulada</strong> y compara la referencia del correo con <strong class="ref">B285BBDA</strong>.</p>
+    <p>Si coinciden, confirma la recepción con la ingeniera. El monitor generó este aviso el 29 de noviembre a la 1:15 a. m. en un ensayo aislado. Gmail se usa para el envío puntual de esa referencia. La recepción por parte de una persona se confirma por separado.</p>
+  </section>
+  <section aria-labelledby="pruebas">
+    <h2 id="pruebas">Qué pasó las pruebas</h2>
+    <ul>
+      <li><strong>Acceso.</strong> Pasaron las pruebas de cierre del alta administrativa, acceso a pedidos por titular y por conductor, verificación de identidad de Google, doble factor del personal y separación de sesiones.</li>
+      <li><strong>Pedidos por sede.</strong> Los seis recorridos de checkout en efectivo pasaron con datos aislados en Álamos, Kennedy y Suba, tanto en Turbo como en Programado. Se comprobó la reserva en su sede y el reintento sin duplicarla. El recaudo de prueba fue de $0. En el recorrido de Turbo con flota propia, el reloj arrancó al marcar el pedido como «Listo».</li>
+      <li><strong>Alertas.</strong> Se verificaron el estado inicial, el aviso de caída, el reintento sin duplicados, el aviso de recuperación y el aviso de seguridad. La sonda externa de la demo obtuvo un estado saludable y comprobó que el acceso público a los datos estaba cerrado.</li>
+    </ul>
+    <p class="links"><a href="/demo/r6">Ver las cinco comprobaciones</a></p>
+  </section>
+  <section aria-labelledby="pendientes">
+    <h2 id="pendientes">Qué falta antes de abrir el piloto</h2>
+    <ul>
+      <li>Harold designa a la primera persona que recibirá avisos, su suplente y el canal habitual.</li>
+      <li>La ingeniera y la persona de guardia confirman la recepción de caída y recuperación en ese canal y comprueban la alarma que debe avisar si el monitor deja de ejecutarse.</li>
+      <li>La ingeniera verifica la rotación de credenciales con sus titulares, la recuperación de los accesos administrativos y la continuidad de los pedidos hasta su entrega. Harold decide la apertura tras revisar la evidencia.</li>
+    </ul>
+    <p>El registro de clientes sigue cerrado durante la revisión jurídica de los tres documentos <code>2026-11-27-draft-2</code>.</p>
+    <nav class="links" aria-label="Documentos en revisión"><a href="/legal/terminos">Términos</a><a href="/legal/privacidad">Privacidad</a><a href="/legal/eliminacion">Eliminación</a></nav>
+  </section>
+  <details><summary>Evidencia para Muse y la ingeniera</summary>
+    <p>Base ensayada <code>b1a7ea8</code>, Node 22.22.0. Pasaron <code>npm run lint</code>, <code>npm run build</code>, <code>npm test</code>, <code>npm run test:bolt-admin</code> y las suites <code>test:r1</code> a <code>test:r6</code> en copias aisladas. Los proveedores de identidad y reparto de las pruebas usaron datos de ensayo.</p>
+    <p>La sonda de lectura del 29 de noviembre a la 1:13 a. m. (Bogotá) obtuvo HTTP 200 en salud y HTTP 401 en la consulta privada sin sesión. Es una observación puntual. La ficha conserva el resultado de esa revisión.</p>
+    <p>Después del piloto, Harold gestiona la evaluación de seguridad independiente y la repetición antes de Google Play. Muse e ingeniería planifican la migración gradual a PostgreSQL con pruebas de conciliación y restauración.</p>
+  </details>
+</main></body></html>
