@@ -106,6 +106,7 @@ if (reviewStaffFile) {
 if (process.env.BOLT_DEMO_EDIT_CATALOG === '1') childEnv.BOLT_DEMO_EDIT_CATALOG = '1';
 // Run the isolated rehearsal once. Reading its snapshot never starts a drill or creates a staff session.
 let r6Report;
+let acceptancePage;
 if (childEnv.BOLT_DEMO_R6_DRILL === '1') {
   try {
     const { runAvailabilityDrill } = await import('./availability-drill.mjs');
@@ -114,8 +115,13 @@ if (childEnv.BOLT_DEMO_R6_DRILL === '1') {
     r6Report = null;
     console.warn('No se pudo preparar el resultado del ensayo R6.');
   }
+  try {
+    acceptancePage = fs.readFileSync(new URL('../docs/aceptacion-seguridad-piloto.html', import.meta.url), 'utf8');
+  } catch {
+    console.warn('La ficha de aceptación del piloto no está disponible en esta demo.');
+  }
 }
-const gateway = createDemoGateway({ firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report });
+const gateway = createDemoGateway({ firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });
 // The compatible storage check above is the same check used by the normal launcher.
 // Own the actual server PID so graceful container restarts can release only its locks.

@@ -10,13 +10,15 @@ const SESSION_MS = 12 * 60 * 60 * 1000;
 const checkoutPreviewPath = '/demo/checkout';
 const customerOrderDemoPath = '/demo/pedido-suba';
 const cashReviewPath = '/demo/efectivo';
-const r6ReviewPath = '/demo/r6';
 const digest = value => crypto.createHash('sha256').update(value).digest();
 const equal = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 
-export function createDemoGateway({ origin, password, sessionKey, upstreamPort, allowLocalHttp = false, firstPartySessions = false, sessionScope = 'demo', customerAuth = { enabled: false, google: false, apple: false }, r6Report = undefined }) {
+export function createDemoGateway({ origin, password, sessionKey, upstreamPort, allowLocalHttp = false, firstPartySessions = false, sessionScope = 'demo', customerAuth = { enabled: false, google: false, apple: false }, r6Report = undefined, acceptancePage = '' }) {
   const publicUrl = new URL(origin);
-  const r6Page = r6Report === undefined ? null : renderR6Review(r6Report);
+  const reviewPages = new Map([
+    ['/demo/r6', r6Report === undefined ? null : renderR6Review(r6Report)],
+    ['/demo/aceptacion', r6Report === undefined ? null : acceptancePage],
+  ]);
   const local = allowLocalHttp && publicUrl.protocol === 'http:' && publicUrl.hostname === '127.0.0.1';
   if ((!local && publicUrl.protocol !== 'https:') || publicUrl.origin !== origin || publicUrl.username || publicUrl.password)
     throw Error('A canonical HTTPS public origin is required.');
@@ -48,7 +50,7 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
     try {
       const u = new URL(value, origin);
       if (u.origin !== origin) return null;
-      if (r6Page && u.pathname === r6ReviewPath) return r6ReviewPath;
+      if (reviewPages.get(u.pathname)) return u.pathname;
       const admin = adminEntry(u);
       if (admin) return admin;
       if ([cashReviewPath, '/demo/efectivo-suba'].includes(u.pathname)) return u.pathname;
@@ -161,14 +163,15 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       return sendGatePage(res, 200, form());
     }
     if (pathname === '/__demo') return sendGatePage(res, 200, `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOLT · Revisión</title><style>body{font:18px system-ui;color:#122039;max-width:760px;padding:24px;margin:auto}a,button{display:inline-block;margin:8px;padding:16px;border-radius:12px;border:1px solid #ed0018;color:#b90016;background:white;font:inherit}li{margin:12px 0}strong{color:#ed0018}</style><h1>BOLT · Demo de revisión</h1><p><strong>SIMULACIÓN</strong> · No se cobran pagos ni se solicitan entregas reales.</p><p>Prueba el checkout en efectivo de Álamos, Kennedy o Suba. Puedes elegir Turbo o Programado y consultar la reserva del mismo pedido en BOLT Admin.</p><p>${customerEnabled ? '<strong>Pruebas privadas de cuentas.</strong> Mi cuenta indica los métodos habilitados. Usa únicamente tu propio correo y datos mínimos para las pruebas autorizadas; los pedidos y repartos siguen siendo simulados.' : '<strong>Registro real pendiente de configuración.</strong> Puedes revisar la bienvenida, formularios y documentos legales. Google, Apple y correo están deshabilitados hasta configurar sus servicios.'} La clave de esta demo no es una cuenta de cliente.</p><nav><a href="${cashReviewPath}">Checkout en efectivo · tres sedes</a><a href="${customerOrderDemoPath}">Simulación anterior de Suba</a><a href="/">BOLT Cliente</a><a href="/cuenta">Mi cuenta</a><a href="${adminPreviewPath}">BOLT Admin</a><a href="/conductor">BOLT Conductor</a></nav><ol><li>Envía el pedido de prueba desde BOLT Cliente y guarda su número.</li><li>En BOLT Admin, elige la sede que usaste y el apartado Turbo o Programados, busca el mismo pedido y revisa la reserva en Inventario.</li><li>Vuelve a BOLT Cliente para consultar el seguimiento privado o elegir otra sede.</li></ol><p>Las cuentas del simulador permiten intervenir todos los datos de esta demo. No uses datos personales reales. La ubicación vence: actualiza los conductores libres desde el simulador si no aparecen disponibles.</p><p>La cámara y el GPS requieren permisos del navegador. No equivalen a seguimiento en segundo plano.</p><form method="post" action="/__demo/logout"><button>Salir de la demo</button></form></html>`);
-    if (pathname === r6ReviewPath) {
-      if (!r6Page) return send(res, 404, 'Vista no disponible.');
+    if (reviewPages.has(pathname)) {
+      const page = reviewPages.get(pathname);
+      if (!page) return send(res, 404, 'Vista no disponible.');
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
         return send(res, 405, 'Solo lectura.');
       }
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'");
-      return send(res, 200, req.method === 'HEAD' ? '' : r6Page);
+      return send(res, 200, req.method === 'HEAD' ? '' : page);
     }
     const headers = { ...req.headers, host: `127.0.0.1:${upstreamPort}` };
     if (headers.origin && !customerEnabled && !firstPartySessions) headers.origin = `http://127.0.0.1:${upstreamPort}`;
