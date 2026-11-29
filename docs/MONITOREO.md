@@ -14,6 +14,31 @@ La prueba `node --test deployment/notify-availability.test.mjs` usa Node 22, Ope
 
 El periodo máximo aceptado del timestamp de salud es de cinco minutos y admite hasta un minuto de adelanto del reloj. La consulta de sedes verifica que el backend entregue datos, incluso cuando una página intermedia devuelve HTTP 200. Verifique por separado, con una instalación aislada, el acceso autenticado y los recorridos de compra antes de habilitarlos.
 
+## Correos de disponibilidad de producción
+
+El monitor se ejecuta fuera de BOLT. Observa el servicio desde la red y envía dos correos por incidente al destinatario configurado, uno al detectar la caída y otro al detectar la recuperación. Ambos incluyen la misma referencia. La hora del aviso corresponde a la observación del programador en la zona de Bogotá.
+
+### Activación al publicar
+
+1. Obtén el origen HTTPS definitivo del backend que usa BOLT Cliente. Comprueba desde fuera del alojamiento que `node deployment/check-availability.mjs` devuelve `ok: true` usando ese origen y el perfil `public`.
+2. Prepara un programador independiente con un volumen privado y persistente. Desde la raíz del repositorio, construye la imagen con `docker build -f deployment/production-alert-monitor.Dockerfile -t bolt-monitor .`. La imagen corre como el usuario `node` (UID 1000). Configura el volumen en `/monitor-data` con permisos de escritura para ese usuario. Conserva el disco entre ejecuciones y despliegues.
+3. Configura las variables siguientes en el servicio del monitor. Para instalaciones en Railway, el nombre del entorno debe ser `production` y la ruta de montaje debe coincidir con `BOLT_MONITOR_STATE_DIR`.
+
+| Variable | Valor en el monitor |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `BOLT_MONITOR_ORIGIN` | Origen HTTPS público verificado en el primer paso. |
+| `BOLT_MONITOR_STATE_DIR` | Directorio absoluto del volumen dedicado. La imagen usa `/monitor-data`. |
+| `BOLT_MONITOR_TO` | Un único correo. Configura en privado el Gmail indicado por Harold. |
+| `BOLT_MONITOR_FROM` | Dirección autorizada en el dominio verificado de Resend. |
+| `BOLT_MONITOR_RESEND_KEY` | Clave de producción con permiso de envío, guardada como secreto del monitor. |
+| `BOLT_MONITOR_ENABLED` | `production` para habilitar la ejecución. |
+
+4. Ejecuta una vez el comando de la imagen y comprueba que alcanza el estado saludable. Si todavía no logra una primera lectura válida, queda a la espera. Programa después una ejecución cada cinco minutos. Usa una sola instancia con el mismo volumen. Supervisa la última ejecución desde el programador para detectar si el propio monitor deja de funcionar.
+5. Comprueba el estado del canal en los registros del monitor. Un acuse de Resend acredita la aceptación del correo por el proveedor. La recepción en Gmail se comprueba cuando ocurra una incidencia real. El botón **Avisos por correo** pertenece al despliegue de demo y sus pruebas usan el monitor de ese entorno.
+
+El monitor guarda la cola y las referencias para continuar tras un reinicio. Si un envío queda pendiente, vuelve a intentarlo con la misma clave de idempotencia. Ante un resultado ambiguo que ya requiere conciliación, consulta el historial privado del proveedor antes de volver a enviar. Para pausar, suspende el programador y conserva el volumen. Retoma con el mismo destino, versión y estado. [Idempotencia de envíos en Resend](https://resend.com/docs/dashboard/emails/idempotency-keys)
+
 ## Errores y notificaciones del servidor
 
 El backend emite incidentes JSON en `stderr` cuando observa una respuesta 5xx, una ráfaga de al menos diez respuestas 429 en un minuto para la misma área, o un fallo de los trabajadores de despacho o correo. Agrupa repeticiones por área y señal. El evento puede incluir un `requestId` generado por el servidor, método y estado HTTP. El nuevo registro omite cuerpos, parámetros de consulta, direcciones, identificadores de compra, PIN y credenciales.
