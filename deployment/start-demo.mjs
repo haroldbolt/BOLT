@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { createDemoGateway } from './demo-gateway.mjs';
+import { createRecoveryDrill, isRecoveryDemo } from './demo-coordination-recovery.mjs';
 import { prepareDemoStaffMfa } from './demo-staff-mfa.mjs';
 import { createDemoAlertDrill } from './demo-alert-drill.mjs';
 import { configureDemoSilenceWatch } from './demo-monitor-silence-mail.mjs';
@@ -140,7 +141,8 @@ if (process.env.BOLT_DEMO_EMAIL_ALERTS === '1') {
     console.warn('El ensayo por correo requiere una credencial de monitor de demo válida.');
   }
 }
-const gateway = createDemoGateway({ alertDrill, firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
+const recoveryDrill = isRecoveryDemo(process.env, origin) ? createRecoveryDrill() : undefined;
+const gateway = createDemoGateway({ recoveryDrill, alertDrill, firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });
 // The compatible storage check above is the same check used by the normal launcher.
 // Own the actual server PID so graceful container restarts can release only its locks.
