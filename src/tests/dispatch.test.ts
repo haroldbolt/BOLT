@@ -1,5 +1,7 @@
 /** Completely isolated fleet, orders, auth, vehicles and provider fixtures. No production writes. */
 import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { demoDriverPassword } from "../lib/demoDriverSession";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,6 +29,7 @@ function setup(
   options: {
     providers?: any[];
     simulation?: boolean;
+    sessionEnv?: NodeJS.ProcessEnv;
     ownFleetOnly?: boolean;
     routeEstimate?: any;
   } = {},
@@ -593,6 +596,85 @@ test("Physics still enforce 50kg base, light margin and vehicle capacity", async
   const ry = y.runs(y.order())[0];
   await y.service.search(ry.id);
   assert.equal(ry.offerId, undefined);
+});
+
+test("First-party driver migration clears legacy sessions, caps lifetime and preserves active custody through restart and reauthentication", async () => {
+  const x = setup();
+  const id = x.provision();
+  const order = x.order();
+  const [run] = x.runs(order);
+  await x.service.search(run.id);
+  x.service.respond(id, run.offerId!, "accept");
+  x.service.pickup(id, run.id, 1);
+  const credentials = [id + "@fixture.test", "Fixture-only-Password!"] as const;
+  const old = x.service.login(...credentials).token!;
+  x.repo.transaction(() => { x.repo.dispatchState.config.driverSessionHours = 36; });
+  const open = (r5: boolean) => new DispatchService({
+    repo: x.restart(), stores: () => INITIAL_STORES, products: () => [x.product], transport: () => x.config,
+    sessionEnv: r5 ? { BOLT_FIRST_PARTY_SESSIONS: '1', BOLT_SESSION_ENV:'trial' } : {}, now: x.now,
+  });
+  const active = open(true);
+  assert.equal(active.authenticate(old), null);
+  active.invalidateLegacyDriverSessions();
+  assert.equal(open(false).authenticate(old), null);
+  const first = active.login(...credentials);
+  assert.equal(first.profile?.activeDispatchId, run.id);
+  const replaced = active.login(...credentials, first.token);
+  assert.equal(active.authenticate(first.token), null);
+  assert.equal(active.authenticate(replaced.token), id);
+  assert.equal(open(false).authenticate(replaced.token), null);
+  const fresh = open(true);
+  x.advance(12 * 3_600_000 - 1);
+  assert.equal(fresh.authenticate(replaced.token), id);
+  x.advance(1);
+  assert.equal(fresh.authenticate(replaced.token), null);
+  const again = fresh.login(...credentials);
+  assert.equal(again.profile?.activeDispatchId, run.id);
+  assert.equal(fresh.driverAssignments(id).some(assignment => assignment.dispatchId === run.id), true);
+  fresh.logout(again.token!);
+  assert.equal(open(true).authenticate(again.token), null);
+  const saved = x.restart().dispatchState;
+  assert.equal(saved.runs[run.id].status, "PICKED_UP");
+  assert.equal(saved.runs[run.id].driverId, id);
+  assert.equal(saved.accounts[id].activeDispatchId, run.id);
+});
+
+test("An authenticated R5 simulation retires only the two previously displayed fixture passwords without changing custody or a newer credential", async () => {
+  const x = setup({ simulation:true, sessionEnv:{ BOLT_FIRST_PARTY_SESSIONS:'1' } });
+  const key = randomBytes(32).toString('base64');
+  const [first, second] = x.ids;
+  const before = randomUUID(), manual = randomUUID(), obsolete = randomUUID();
+  const fixture = (id:string, index:number, password:string) => ({
+    driver:x.repo.getDriverById(id)!, email:'conductor' + index + '@simulation.test', storeIds:['HUB_SUBA'], password,
+  });
+  const a = fixture(first, 1, before), b = fixture(second, 2, manual);
+  x.service.provision(a, 'review');
+  x.service.provision(b, 'review');
+  const firstSession = x.service.login(a.email, before).token!;
+  const secondSession = x.service.login(b.email, manual).token!;
+  x.service.shift(first, 'START');
+  x.service.location(first, { latitude:x.store.coordinates.lat, longitude:x.store.coordinates.lng, accuracy:5, timestamp:x.now() });
+  const [run] = x.runs(x.order());
+  await x.service.search(run.id);
+  x.service.respond(first, run.offerId!, 'accept');
+  x.service.pickup(first, run.id, 1);
+  assert.throws(() => x.service.rotateReviewDriver(first, a.email, before, undefined));
+  assert.equal(x.service.rotateReviewDriver(first, 'other@example.invalid', before, key), false);
+  assert.equal(x.service.rotateReviewDriver(first, a.email, before, key), true);
+  assert.equal(x.service.rotateReviewDriver(second, b.email, obsolete, key), false);
+  assert.equal(x.service.rotateReviewDriver(first, a.email, before, key), false);
+  assert.equal(x.service.authenticate(firstSession), null);
+  assert.equal(x.service.authenticate(secondSession), second);
+  assert.equal(x.service.login(a.email, before).status, 401);
+  const derived = demoDriverPassword(key, first, a.email);
+  assert.equal(x.service.login(a.email, derived).profile?.activeDispatchId, run.id);
+  assert.equal(x.service.login(b.email, manual).profile?.driverId, second);
+  const saved = x.restart().dispatchState;
+  assert.equal(saved.runs[run.id].driverId, first);
+  assert.equal(saved.runs[run.id].status, 'PICKED_UP');
+  assert.equal(saved.events.filter(event => event.type === 'DRIVER_REVIEW_CREDENTIAL_ROTATED').length, 1);
+  assert.ok(!JSON.stringify(saved).includes(derived));
+  assert.ok(!JSON.stringify(saved).includes(key));
 });
 
 test("HTTP routes authenticate real driver/admin sessions and deny cross-driver and visible-code access", async () => {

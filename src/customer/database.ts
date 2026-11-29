@@ -75,3 +75,36 @@ export function withCustomerScope<T>(db: CustomerDB, subject: string, run: (tx: 
     return run(tx);
   });
 }
+
+/** The SQL uniqueness constraint serializes a claim against existing and competing account links. */
+export function acquireOrderLink(db: CustomerDB, owner: string, orderId: string, publish: () => void) {
+  return withCustomerScope(db, owner, async tx => {
+    await tx.insertInto("customer_order_links")
+      .values({order_id:orderId, user_id:owner, evidence:"guest-capability"})
+      .onConflict(oc => oc.column("order_id").doNothing()).execute();
+    const owned = await tx.selectFrom("customer_order_links").select("order_id")
+      .where("order_id", "=", orderId).where("user_id", "=", owner).executeTakeFirst();
+    if (!owned) return false;
+    // Fulfillment is authoritative once this synchronous owner/revocation write returns.
+    // On a subsequent SQL failure the verified owner can retry to restore this index row.
+    publish();
+    return true;
+  });
+}
+
+/** Read historical links under their original account policy before activating guest exchange. */
+export async function readHistoricalOrderLinks(db: CustomerDB) {
+  const links: {order_id:string; user_id:string}[] = [];
+  let cursor = "";
+  for (;;) {
+    const accounts = await db.selectFrom("customer_user").select("id").where("id",">",cursor).orderBy("id").limit(250).execute();
+    for (const {id} of accounts) {
+      const rows = await withCustomerScope(db,id,tx=>tx.selectFrom("customer_order_links")
+        .select(["order_id","user_id"]).where("user_id","=",id).execute());
+      links.push(...rows);
+    }
+    if (accounts.length < 250) break;
+    cursor = accounts.at(-1)!.id;
+  }
+  return links;
+}

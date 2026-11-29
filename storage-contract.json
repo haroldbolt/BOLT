@@ -1,1 +1,1 @@
-{"format":"bolt-fulfillment","readVersions":[0,1,2],"writeVersion":2,"legacyFiles":"input-only; never authoritative after v2 publication","recovery":"Use this schema-2 revision or a tested compatible successor. Never run pre-schema-2 main against a transitioned installation."}
+{"format":"bolt-fulfillment","readVersions":[0,1,2,3],"writeVersion":3,"legacyFiles":"input-only after unified publication","recovery":"After guest-session activation, v3 requires a compatible reader and first-party mode; both revocations and subsequent orders remain authoritative."}

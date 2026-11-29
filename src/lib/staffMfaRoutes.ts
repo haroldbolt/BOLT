@@ -3,12 +3,12 @@ import type { Express, Request, Response } from 'express';
 import { AdminMfaError } from './adminMfa';
 import type { AdminAuthService } from './adminAuthService';
 import { RateWindow } from './apiRateLimit';
+import { actorToken, firstPartySessionsEnabled, staffSessionResponse } from './firstPartySession';
 
 type RecentProof = Pick<AdminAuthService, 'isMfaRequired' | 'hasRecentMfa' | 'verifyStaffSession'>;
 
 export function staffToken(req: Request) {
-  const auth = req.get('Authorization');
-  return auth?.startsWith('Bearer ') ? auth.slice(7).trim() : undefined;
+  return actorToken(req, 'staff');
 }
 
 function auditOnResponse(res: Response, operation: string, userId?: string) {
@@ -39,7 +39,7 @@ export function mountStaffMfa(app: Express, auth: AdminAuthService) {
   const base = '/api/v1/auth/mfa';
   const passwordAttempts = new RateWindow(50000, 300000);
   app.post('/api/v1/auth/login', (req, res, next) => {
-    if (auth.isMfaRequired() && typeof req.body?.email === 'string') {
+    if ((auth.isMfaRequired() || firstPartySessionsEnabled()) && typeof req.body?.email === 'string') {
       const email = req.body.email.trim().toLowerCase();
       if (email.length > 254) return res.status(400).json({ error: 'Indica un correo válido.' });
       const wait = passwordAttempts.take(createHash('sha256').update(email).digest('hex'), 15);
@@ -66,7 +66,7 @@ export function mountStaffMfa(app: Express, auth: AdminAuthService) {
     if (!validValue(challenge) || !validValue(code)) return res.status(400).json({ error: 'Completa el reto y el código de verificación.' });
     const result = auth.completeMfa(challenge, code);
     res.status(result.mfa ? 202 : 200).json(result.mfa ? { mfa: result.mfa } : {
-      token: result.token, user: result.user, ...(result.backupCodes && { backupCodes: result.backupCodes }),
+      ...staffSessionResponse(req, res, result.token!, old => auth.logout(old)), user: result.user, ...(result.backupCodes && { backupCodes: result.backupCodes }),
     });
   });
   app.post(base + '/step-up', (req, res) => {

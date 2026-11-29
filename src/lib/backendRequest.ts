@@ -1,3 +1,4 @@
+import { firstPartyOptions, firstPartySessions } from './browserSessionPolicy';
 import { checkAdminRecentVerification } from './adminRecentVerification';
 const splitAccountNotice = 'En esta versión de BOLT puedes comprar y consultar tus pedidos como invitado. El acceso por cuenta aún no está disponible.';
 
@@ -12,11 +13,11 @@ export function parseBoltApiOrigin(value?: string): string | undefined {
   return url.origin;
 }
 
-export function createBoltBackend(frontendOrigin: () => string, configuredOrigin?: string) {
+export function createBoltBackend(frontendOrigin: () => string, configuredOrigin?: string, useCookies = () => false) {
   const configured = parseBoltApiOrigin(configuredOrigin);
-  const split = () => !!configured && configured !== frontendOrigin();
+  const split = () => !useCookies() && !!configured && configured !== frontendOrigin();
   const url = (path: string | URL) => {
-    const origin = configured ?? frontendOrigin();
+    const origin = split() ? configured! : frontendOrigin();
     const target = new URL(path, origin);
     if (target.origin !== origin || target.username || target.password || target.hash ||
         !target.pathname.startsWith('/api/v1/')) {
@@ -29,6 +30,7 @@ export function createBoltBackend(frontendOrigin: () => string, configuredOrigin
     url,
     fetch(path: string | URL, options?: RequestInit) {
       const target = url(path);
+      if (useCookies()) return fetch(target.href, firstPartyOptions(target.pathname, options));
       return split()
         ? fetch(target.href, { ...options, credentials: 'omit', redirect: 'error' })
         : fetch(path, options);
@@ -43,14 +45,16 @@ export function createBoltBackend(frontendOrigin: () => string, configuredOrigin
 
 const browserBackend = createBoltBackend(
   () => typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
-  import.meta.env?.VITE_BOLT_API_ORIGIN,
+  import.meta.env?.VITE_BOLT_API_ORIGIN, firstPartySessions,
 );
 
 export const isBoltSplitDeployment = browserBackend.split;
 export const backendUrl = browserBackend.url;
 export async function backendFetch(path: string | URL, options?: RequestInit) {
   const response = await browserBackend.fetch(path, options);
-  await checkAdminRecentVerification(response, options);
+  const staff = firstPartySessions() && (/^\/api\/v1\/(?:auth|admin|bolt-admin|operations)\//.test(browserBackend.url(path).pathname) ||
+    new Headers(options?.headers).get('X-Bolt-Actor') === 'staff');
+  await checkAdminRecentVerification(response, options, staff);
   return response;
 }
 export const backendCatalogImage = browserBackend.catalogImage;
@@ -74,7 +78,7 @@ export function customerNavigationUrl(path: string, split = isBoltSplitDeploymen
 }
 export function customerNavigationPath(location: Pick<Location, 'pathname' | 'search'>) {
   const requested = new URLSearchParams(location.search).get('vista');
-  return isBoltSplitDeployment() && location.pathname === '/' && requested &&
+  return location.pathname === '/' && requested &&
     /^\/(pedido|confirmacion)\/[A-Za-z0-9_-]+\/?$/.test(requested)
       ? requested : location.pathname;
 }

@@ -1,3 +1,4 @@
+import { firstPartySessions } from '../lib/browserSessionPolicy';
 import { isBoltSplitDeployment, splitCustomerAccountNotice } from '../lib/backendRequest';
 import React, { useEffect, useState } from "react";
 import {
@@ -749,12 +750,13 @@ function AccountHome() {
                 Compra de invitado en este dispositivo:{" "}
                 {order.purchaseCode || order.id}
               </p>
+              {firstPartySessions() && <p>Al vincularla, necesitarás iniciar sesión en tu cuenta para consultarla. Se retirará el acceso de invitado a esta compra en todos los dispositivos.</p>}
               <button
                 disabled={busy}
                 className="text-red-700 underline min-h-11"
                 onClick={() =>
                   void action(async () => {
-                    await api.linkGuestOrder(order.id);
+                    await api.linkGuestOrder(order.id, user!.id);
                     setOrders(await customerRequest("/api/customer/orders"));
                     setNotice("Compra vinculada mediante su acceso privado.");
                   })

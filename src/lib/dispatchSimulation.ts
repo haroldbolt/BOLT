@@ -1,3 +1,4 @@
+import { firstPartySessionsEnabled } from "./firstPartySession";
 /** Isolated loopback-only demonstration harness. Never enables real provider integrations. */
 import fs from "node:fs";
 import path from "node:path";
@@ -167,9 +168,12 @@ export function mountDispatchSimulation(
   const config = JSON.parse(fs.readFileSync(marker, "utf8")),
     store = stores().find((x) => x.id === "HUB_SUBA")!;
   const fixtureIds: string[] = config.drivers.map((d: any) => d.driver.id);
-  for (const d of config.drivers)
-    if (!repo.dispatchState.accounts[d.driver.id])
-      s.provision(d, "simulation-setup");
+  for (const d of config.drivers) {
+    if (!repo.dispatchState.accounts[d.driver.id]) s.provision(d, "simulation-setup");
+    if (firstPartySessionsEnabled() && process.env.BOLT_DEMO_R4_STAFF === "1") {
+      s.rotateReviewDriver(d.driver.id, d.email, d.password, process.env.BOLT_DEMO_R5_DRIVER_KEY);
+    }
+  }
   if (!config.initialized) {
     s.updateConfig(
       { ...repo.dispatchState.config, offerSeconds: 120 },
@@ -178,16 +182,19 @@ export function mountDispatchSimulation(
     config.initialized = true;
     fs.writeFileSync(marker, JSON.stringify(config), { mode: 0o600 });
   }
-  function info() {
+  function simulationAccess() {
+    if (firstPartySessionsEnabled()) return { enabled: true, drivers: [] };
     return {
       enabled: true,
       ...(!staffMfaRequired() && { admin: config.admin }),
       drivers: config.drivers.map((d: any) => ({
-        id: d.driver.id,
-        name: d.driver.name,
-        email: d.email,
-        password: d.password,
+        id: d.driver.id, name: d.driver.name, email: d.email, password: d.password,
       })),
+    };
+  }
+  function info() {
+    return {
+      ...simulationAccess(),
       provider: provider.read(),
       orders: repo
         .getAllOrders()
@@ -196,7 +203,7 @@ export function mountDispatchSimulation(
           id: o.id,
           code: o.purchaseCode,
           status: o.fulfillmentStatus,
-          guestAccessToken: s.guestToken(o),
+          ...(!s.guestAccess.enabled && { guestAccessToken: s.guestToken(o) }),
         })),
     };
   }
@@ -220,16 +227,7 @@ export function mountDispatchSimulation(
   app.get("/api/v1/simulation", (_q, r) =>
     r
       .set("Cache-Control", "no-store")
-      .json({
-        enabled: true,
-        ...(!staffMfaRequired() && { admin: config.admin }),
-        drivers: config.drivers.map((d: any) => ({
-          id: d.driver.id,
-          name: d.driver.name,
-          email: d.email,
-          password: d.password,
-        })),
-      }),
+      .json(simulationAccess()),
   );
   app.use("/api/v1/admin/simulation", admin, (_q, r, n) => {
     r.set("Cache-Control", "no-store");
@@ -298,7 +296,7 @@ export function mountDispatchSimulation(
         .getAllOrders()
         .find((o) => o.id.startsWith("SIM-") && o.creationRequestId === key);
       if (previous)
-        return { order: staffOrderDetail(previous, store), guestAccessToken: s.guestToken(previous) };
+        return { order: staffOrderDetail(previous, store), ...(!s.guestAccess.enabled && { guestAccessToken: s.guestToken(previous) }) };
       const p = products().find((p) => p.id === "SIM-FOOD-20KG")!;
       if (!p) throw Error("Catálogo de pruebas no cargado");
       // Quote fixtures represent verified synthetic capacity. Assignment still uses real service availability.
@@ -404,7 +402,7 @@ export function mountDispatchSimulation(
       if (!result.success) throw Error(result.error);
       return {
         order: staffOrderDetail(result.order!, store),
-        guestAccessToken: s.guestToken(result.order!),
+        ...(!s.guestAccess.enabled && { guestAccessToken: s.guestToken(result.order!) }),
       };
     }),
   );

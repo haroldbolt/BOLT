@@ -128,6 +128,7 @@ export function createBoltAdminDemoOrder(input: {
   requestedMode?: BoltAdminDemoMode;
   origin?: 'customer';
   checkoutAttemptVerifier?: string;
+  guestSession?: string;
   catalog: Product[];
   store: Store | undefined;
   dispatch: Pick<DispatchService, 'createOrder'>;
@@ -166,7 +167,7 @@ export function createBoltAdminDemoOrder(input: {
     creationRequestFingerprint: customerCheckout ? customerFingerprint : fingerprints[requestedMode],
   });
   if (customerCheckout && order.deliveryReview) order.deliveryReview.reasonCode = 'DEMO_CONFIRMATION_REQUIRED';
-  const result = dispatch.createOrder(order, catalog.map(p => activateBoltAdminDemoProduct(order, p)), store);
+  const result = dispatch.createOrder(order, catalog.map(p => activateBoltAdminDemoProduct(order, p)), store, input.guestSession);
   if (!result.success || !result.order || !isBoltAdminDemoOrder(result.order)) {
     throw new DispatchError(409, result.code || 'SIMULATION_ORDER_FAILED', result.error || 'No se pudo registrar el pedido de prueba.');
   }

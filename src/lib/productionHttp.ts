@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import type { TLSSocket } from 'node:tls';
 import cors from 'cors';
+import { panelAllowsApi } from './panelSessionRoutes.mjs';
 import type { Express, Request } from 'express';
 
 function exactHttpsOrigin(value: string) {
@@ -40,6 +41,12 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
   const production = env.NODE_ENV === 'production' && !simulation;
   const configured = env.BOLT_PUBLIC_ORIGIN || env.BOLT_CUSTOMER_ORIGIN || env.RENDER_EXTERNAL_URL;
   const origin = production && configured ? exactHttpsOrigin(configured) : undefined;
+  const firstParty = env.BOLT_FIRST_PARTY_SESSIONS === '1';
+  const split = firstParty && production && Boolean(env.BOLT_STAFF_ORIGIN || env.BOLT_DRIVER_ORIGIN);
+  if (split && !origin) throw Error('Configura el origen principal de Cliente antes de separar los paneles.');
+  const staffOrigin = split && env.BOLT_STAFF_ORIGIN ? exactHttpsOrigin(env.BOLT_STAFF_ORIGIN) : origin;
+  const driverOrigin = split && env.BOLT_DRIVER_ORIGIN ? exactHttpsOrigin(env.BOLT_DRIVER_ORIGIN) : staffOrigin;
+  const publicHosts = [origin, staffOrigin, driverOrigin].filter((u): u is URL => Boolean(u));
   const allowed = (env.BOLT_PWA_ORIGINS || '').split(',').filter(Boolean).map(entry => exactHttpsOrigin(entry.trim()).origin);
   const proxies = production ? proxyRanges(env.BOLT_TRUSTED_PROXY_CIDRS) : [];
   app.set('trust proxy', proxies);
@@ -62,11 +69,12 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
     if (simulation) return next(); // The private gateway and acceptsDemoOrigin validate the forwarded browser origin.
     const requestOrigin = req.get('Origin');
     const host = req.get('Host')?.toLowerCase();
+    const requestUrl = publicHosts.find(url => host === url.host || (!url.port && host === url.host + ':443'));
     if (production) {
       const healthProbe = (req.method === 'GET' || req.method === 'HEAD') && req.path === '/api/v1/health';
       const peerTrusted = trusted(req.socket.remoteAddress || '', 0);
       const tls = Boolean((req.socket as TLSSocket).encrypted) || (peerTrusted && req.get('X-Forwarded-Proto') === 'https');
-      const correctHost = origin && (host === origin.host || (!origin.port && host === origin.host + ':443'));
+      const correctHost = Boolean(requestUrl);
       if (tls && correctHost) res.set('Strict-Transport-Security', 'max-age=31536000');
       if (healthProbe && !(tls && correctHost)) return next();
       if (!origin && !isLocalConnection(req)) {
@@ -86,17 +94,41 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
         if (client && isIP(client)) req.headers['x-forwarded-for'] = client;
       }
     }
+    if (split && /^\/api(?:\/|$)/i.test(req.path)) {
+      const panelUrls = { cliente: origin, staff: staffOrigin, driver: driverOrigin };
+      const ok = Object.entries(panelUrls).some(([panel, url]) => url && url.origin === requestUrl?.origin &&
+        panelAllowsApi(panel, req.path, req.get('X-Bolt-Actor') === 'staff'));
+      if (!ok) return res.status(404).json({error:'Ruta no disponible en este panel.'});
+    }
     res.vary('Origin');
     if (!requestOrigin) return next();
-    const sameOrigin = origin?.origin || req.protocol + '://' + host;
+    const sameOrigin = requestUrl?.origin || req.protocol + '://' + host;
     if (requestOrigin === sameOrigin) return next();
     // Apple sends form_post from its web origin. Better Auth still validates state and the identity token.
     if (requestOrigin === 'https://appleid.apple.com' && req.method === 'POST' &&
         req.path === '/api/customer-auth/callback/apple' && env.BOLT_APPLE_SERVICE_ID && env.BOLT_APPLE_CLIENT_SECRET) return next();
-    if (/^\/api\/v1(?:\/|$)/i.test(req.path) && allowed.includes(requestOrigin)) {
+    if (!firstParty && /^\/api\/v1(?:\/|$)/i.test(req.path) && allowed.includes(requestOrigin)) {
       res.locals.authorizedPwaOrigin = requestOrigin;
       return allowCors(req, res, next);
     }
     return res.status(403).json({ code: 'ORIGIN_NOT_ALLOWED', error: 'Origen de solicitud no autorizado.' });
   });
+  if (firstParty) {
+    app.use((req, res, next) => {
+      if (!/^\/api(?:\/v1|\/customer)(?:\/|$)/i.test(req.path) ||
+          ['GET','HEAD','OPTIONS'].includes(req.method)) return next();
+      // Better Auth's OAuth callback and provider state checks use their own protocol.
+      const canonical = simulation && env.BOLT_DEMO_PUBLIC_ORIGIN
+        ? env.BOLT_DEMO_PUBLIC_ORIGIN
+        : publicHosts.find(u => req.get('Host') === u.host || (!u.port && req.get('Host') === u.host + ':443'))?.origin;
+      const expected = canonical || (isLocalConnection(req) ? req.protocol + '://' + req.get('Host') : undefined);
+      if (!expected || req.get('Origin') !== expected || req.get('X-Bolt-CSRF') !== '1' ||
+          (req.get('Sec-Fetch-Site') && req.get('Sec-Fetch-Site') !== 'same-origin')) {
+        return res.status(403).json({ code:'FIRST_PARTY_ORIGIN_REQUIRED',error:'Vuelve a abrir este panel y confirma la operación.' });
+      }
+      next();
+    });
+  }
+  app.get('/api/v1/session-policy', (_req, res) => res.set('Cache-Control','no-store').json({firstPartySessions:firstParty}));
+
 }

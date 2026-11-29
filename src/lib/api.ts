@@ -1,3 +1,5 @@
+import { firstPartyOptions, firstPartySessions } from './browserSessionPolicy';
+import { exchangeLegacyOrder, firstPartyGuestOrders, legacyGuestTokens, saveLegacyOrderAccess } from './guestSessionClient';
 import { prepareCheckout, finishCheckout, CheckoutAttemptNeedsReview } from './checkoutAttemptClient';
 import { subscribeOrderChanges } from './orderUpdatesClient';
 import { AdminRequestError, adminSetupState, type AdminSetupState } from './adminAccessStatus';
@@ -30,33 +32,33 @@ export function bindPageAdminToken(token: string) {
 }
 
 
-const guestOrderKey='bolt_guest_order_access_v1';
-let guestOrderMemory:Record<string,string>={};
-function guestOrderTokens():Record<string,string>{try{return {...guestOrderMemory,...JSON.parse(localStorage.getItem(guestOrderKey)||'{}')}}catch{return guestOrderMemory}}
-function saveOrderAccess(id:string,token:string){guestOrderMemory={...guestOrderTokens(),[id]:token};try{localStorage.setItem(guestOrderKey,JSON.stringify(guestOrderMemory))}catch{}}
 function authorizedFetch(url: string | URL, init: RequestInit = {}, guestOnly = false) {
   const target = backendUrl(url);
   const headers = new Headers(init.headers);
+  if (firstPartySessions()) {
+    if (!guestOnly && /^\/api\/v1\/orders(?:\/|$)/.test(target.pathname)) headers.set('X-Bolt-Actor', 'staff');
+    return backendFetch(url, { ...init, headers });
+  }
   if (!guestOnly && !headers.has('Authorization')) {
     backendAuthorization(target, api.getStoredAdminToken(), target.origin)
       .forEach((value, name) => headers.set(name, value));
   }
   const orderPath = /^\/api\/v1\/orders\/([^/]+)(?:\/|$)/.exec(target.pathname);
   if (orderPath) {
-    const token = guestOrderTokens()[decodeURIComponent(orderPath[1])];
+    const token = legacyGuestTokens()[decodeURIComponent(orderPath[1])];
     if (token) headers.set('X-Order-Token', token);
   }
   return backendFetch(url, { ...init, headers });
 }
 
 export const api = {
-  saveOrderAccess,
+  saveOrderAccess: saveLegacyOrderAccess,
   subscribeOrderChanges(orderId: string, onChange: () => void) {
     return subscribeOrderChanges(signal => authorizedFetch(`${BASE_URL}/orders/${encodeURIComponent(orderId)}/events`, {
       headers: { Accept: 'text/event-stream' }, cache: 'no-store', redirect: 'error', signal,
     }, true), onChange);
   },
-  hasOrderAccess: (orderId: string) => !!guestOrderTokens()[orderId],
+  hasOrderAccess: (orderId: string) => !firstPartySessions() && !!legacyGuestTokens()[orderId],
   async uploadEntrancePhoto(orderId:string,photoId:string,blob:Blob,destinationKey:string) {
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
     try {
@@ -155,19 +157,23 @@ export const api = {
       throw new Error(err.error || 'No se pudo crear el pedido');
     }
     const created:Order=await res.json();
-    if(created.guestAccessToken)saveOrderAccess(created.id,created.guestAccessToken);
+    if(created.guestAccessToken)saveLegacyOrderAccess(created.id,created.guestAccessToken);
     finishCheckout(attempt['Idempotency-Key']);
     return created;
   },
 
   async getOrder(orderId: string, guestOnly=false): Promise<Order> {
+    if (guestOnly && firstPartySessions() && legacyGuestTokens()[orderId]) {
+      await exchangeLegacyOrder(orderId).catch(() => {});
+    }
     const res = await authorizedFetch(`${BASE_URL}/orders/${encodeURIComponent(orderId)}`,{cache:'no-store'},guestOnly);
     if (!res.ok) throw Object.assign(new Error('Pedido no encontrado'), {status:res.status});
     return await res.json();
   },
 
   async getGuestOrders():Promise<Order[]> {
-    const results=await Promise.allSettled(Object.keys(guestOrderTokens()).map(id=>api.getOrder(id,true)));
+    if (firstPartySessions()) return firstPartyGuestOrders();
+    const results=await Promise.allSettled(Object.keys(legacyGuestTokens()).map(id=>api.getOrder(id,true)));
     return results.filter((r):r is PromiseFulfilledResult<Order>=>r.status==='fulfilled').map(r=>r.value);
   },
   async getCustomerOrders(authenticated:boolean):Promise<Order[]> {
@@ -176,17 +182,20 @@ export const api = {
     const response=await fetch('/api/customer/orders',{credentials:'same-origin',cache:'no-store'});
     if(!response.ok)throw Error('No se pudieron consultar tus pedidos');return response.json();
   },
-  async linkGuestOrder(id:string) {
+  async linkGuestOrder(id:string, accountId:string) {
     if (isBoltSplitDeployment()) throw Error(splitCustomerAccountNotice);
-    const token=guestOrderTokens()[id];if(!token)throw Error('Recupera primero el acceso privado a esta compra.');
-    const me=await fetch('/api/customer/me',{credentials:'same-origin',cache:'no-store'}).then(r=>r.json());
-    if(!me.user?.id)throw Error('Inicia sesión antes de vincular la compra.');
-    const response=await fetch(`/api/customer/orders/${encodeURIComponent(id)}/link`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Order-Token':token,'X-Customer-Id':me.user.id},body:'{}'});
+    const token=firstPartySessions() ? undefined : legacyGuestTokens()[id];if(!firstPartySessions() && !token)throw Error('Recupera primero el acceso privado a esta compra.');
+    if(!accountId)throw Error('Inicia sesión antes de vincular la compra.');
+    const path = `/api/customer/orders/${encodeURIComponent(id)}/link`;
+    const options: RequestInit = { method: 'POST', credentials: 'same-origin', headers: {
+      'Content-Type': 'application/json', 'X-Customer-Id': accountId, ...(token && { 'X-Order-Token': token }),
+    }, body: '{}' };
+    const response = await fetch(path, firstPartySessions() ? firstPartyOptions(path, options) : options);
     const data=await response.json();if(!response.ok)throw Error(data.error||'No se pudo vincular la compra');
   },
 
   async getOrders(params?: { storeId?: string; status?: string }): Promise<Order[]> {
-    if(!api.getStoredAdminToken()){const results=await Promise.allSettled(Object.keys(guestOrderTokens()).map(id=>api.getOrder(id)));return results.filter((r):r is PromiseFulfilledResult<Order>=>r.status==='fulfilled').map(r=>r.value).filter(o=>(!params?.storeId||o.storeId===params.storeId)&&(!params?.status||o.fulfillmentStatus===params.status));}
+    if(!firstPartySessions() && !api.getStoredAdminToken()){const results=await Promise.allSettled(Object.keys(legacyGuestTokens()).map(id=>api.getOrder(id)));return results.filter((r):r is PromiseFulfilledResult<Order>=>r.status==='fulfilled').map(r=>r.value).filter(o=>(!params?.storeId||o.storeId===params.storeId)&&(!params?.status||o.fulfillmentStatus===params.status));}
     try {
       const url = backendUrl(`${BASE_URL}/orders`);
       if (params?.storeId) url.searchParams.append('storeId', params.storeId);
@@ -204,7 +213,7 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
-    });
+    }, true);
     if (!res.ok) throw new Error('Error al subir fórmula veterinaria');
     return await res.json();
   },
@@ -396,11 +405,13 @@ export const api = {
   // ==========================================
 
   getStoredAdminToken(): string | null {
+    if (firstPartySessions()) return null;
     if (pageAdminToken !== undefined) return pageAdminToken;
     try{return localStorage.getItem('bolt_admin_token') || sessionStorage.getItem('bolt_admin_token');}catch{return null;}
   },
 
   setStoredAdminToken(token: string | null): void {
+    if (firstPartySessions()) return;
     if (token) {
       localStorage.setItem('bolt_admin_token', token);
       sessionStorage.setItem('bolt_admin_token', token);
@@ -451,7 +462,7 @@ export const api = {
 
   async getAdminMe(): Promise<any> {
     const token = this.getStoredAdminToken();
-    if (!token) return null;
+    if (!firstPartySessions() && !token) return null;
     const res = await authorizedFetch(`${BASE_URL}/auth/me`, {
       headers: { 'Authorization': `Bearer ${token}` },
     });
@@ -464,11 +475,11 @@ export const api = {
 
   async logoutAdmin(): Promise<void> {
     const token = this.getStoredAdminToken();
-    if (token) {
-      await authorizedFetch(`${BASE_URL}/auth/logout`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
-      }).catch(() => {});
+    if (firstPartySessions() || token) {
+      const result = await authorizedFetch(`${BASE_URL}/auth/logout`, {
+        method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!result.ok && result.status !== 401) throw Error('No se pudo cerrar la sesión. Vuelve a intentarlo.');
     }
     this.setStoredAdminToken(null);
   },

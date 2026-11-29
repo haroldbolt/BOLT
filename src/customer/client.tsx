@@ -1,3 +1,4 @@
+import { firstPartyOptions, firstPartySessions } from '../lib/browserSessionPolicy';
 import { isBoltSplitDeployment, splitCustomerAccountNotice } from '../lib/backendRequest';
 import { pushService } from "../lib/notifications";
 import React, {
@@ -43,7 +44,7 @@ export async function customerRequest(
   )
     throw Error("Ruta de cuenta inválida");
   if (isBoltSplitDeployment()) throw Error(splitCustomerAccountNotice);
-  const response = await fetch(path, {
+  const options: RequestInit = {
     method,
     credentials: "same-origin",
     cache: "no-store",
@@ -52,7 +53,8 @@ export async function customerRequest(
       ...(expectedAccountId ? { "X-Customer-Id": expectedAccountId } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
+  };
+  const response = await fetch(path, firstPartySessions() ? firstPartyOptions(path, options) : options);
   const data = await response.json();
   if (!response.ok) {
     const error = new Error(

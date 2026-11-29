@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import express from 'express';
 import { apiRateConfig, mountApiRateLimit, RateWindow } from '../lib/apiRateLimit';
+import { readSessionCookie, sessionCookieName } from '../lib/firstPartySession';
 
 async function runtime(t: TestContext, options: { trust?: boolean; ip?: number; principal?: number; auth?: number; recovery?: number } = {}) {
   const app = express();
@@ -14,6 +15,7 @@ async function runtime(t: TestContext, options: { trust?: boolean; ip?: number; 
     staff: token => token === 'staff-a' || token === 'staff-b' ? 'staff-account' : undefined,
     driver: token => token === 'driver-a' ? 'driver-account' : null,
     customer: async req => req.get('Cookie') === 'bolt_customer.session_token=fixture' ? 'customer-account' : undefined,
+    guest: req => readSessionCookie(req, 'guest') === 'fixture' ? 'guest-session' : undefined,
   }, config, () => clock);
   app.use('/api', (_req, res) => res.json({ authenticatedLimit: Boolean(res.locals.rateLimitPrincipal) }));
   const server = app.listen(0, '127.0.0.1');
@@ -77,4 +79,23 @@ test('IPv6 prefixes share IP limits, and auth and recovery budgets are separate 
   assert.equal((await call('/api/customer-auth/request-password-reset')).status, 429);
   assert.equal((await call('/api/v1/orders/example/tracking')).status, 200);
   assert.equal((await call('/api/v1/tracking-recovery/status')).status, 200);
+});
+
+test('R5 quotas follow the selected verified cookie across IPs and session rotation on a shared phone', async t => {
+  const prior = process.env.BOLT_FIRST_PARTY_SESSIONS;
+  process.env.BOLT_FIRST_PARTY_SESSIONS = '1';
+  t.after(() => { if (prior === undefined) delete process.env.BOLT_FIRST_PARTY_SESSIONS; else process.env.BOLT_FIRST_PARTY_SESSIONS = prior; });
+  const { call } = await runtime(t, { trust:true, ip:20, principal:1 });
+  const cookies = (staff = 'staff-a') => [
+    sessionCookieName('staff') + '=' + staff, sessionCookieName('driver') + '=driver-a', sessionCookieName('guest') + '=fixture',
+  ].join('; ');
+  assert.equal((await call('/api/v1/bolt-admin/session', { Cookie:cookies() })).status, 200);
+  assert.equal((await call('/api/v1/bolt-admin/session', { Cookie:cookies('staff-b'), 'X-Forwarded-For':'192.0.2.4' })).status, 429);
+  assert.equal((await call('/api/v1/driver/profile', { Cookie:cookies() })).status, 200);
+  assert.equal((await call('/api/v1/driver/assignments', { Cookie:cookies() })).status, 429);
+  assert.equal((await call('/api/v1/guest/orders', { Cookie:cookies() })).status, 200);
+  assert.equal((await call('/api/v1/orders/fixture', { Cookie:cookies() })).status, 429);
+  assert.equal((await call('/api/v1/orders/fixture', { Cookie:cookies(), 'X-Bolt-Actor':'staff' })).status, 429);
+  assert.equal((await call('/api/v1/admin/dispatch', { Authorization:'Bearer staff-a' })).status, 401);
+  assert.deepEqual(await (await call('/api/v1/driver/profile', { Cookie:sessionCookieName('driver')+'=unverified' })).json(), { authenticatedLimit:false });
 });

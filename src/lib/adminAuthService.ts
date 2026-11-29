@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { atomicJson } from './fulfillmentStorage';
+import { firstPartySessionsEnabled, staffIdleMs, staffLifetimeMs } from './firstPartySession';
 import { AdminBootstrap, type AdminBinding } from './adminBootstrap';
 import { AdminMfaError, StaffMfa, type StaffFactor, type PublicMfaChallenge } from './adminMfa';
 
@@ -17,6 +18,7 @@ export interface AdminUser {
   createdAt: string;
   lastLoginAt?: string;
   mfa?: StaffFactor;
+  credentialRevision?: number;
 }
 
 export interface AdminSession {
@@ -28,6 +30,8 @@ export interface AdminSession {
   rotationRecommended?: boolean;
   createdAt: string;
   expiresAt: string;
+  verificationLevel?: 'password' | 'mfa';
+  lastActiveAt?: number;
   mfaVerifiedAt?: number;
   credentialRevision?: number;
 }
@@ -39,7 +43,7 @@ const RECOVERY = 'Almacenamiento de administración pendiente de recuperación. 
 const AUTH_FILE_PATH = path.join(process.cwd(), 'src', 'data', 'persisted-admin-auth.json');
 const SESSION_DURATION_HOURS = 24;
 
-type PublicAdmin = Omit<AdminUser, 'passwordHash' | 'salt' | 'mfa'>;
+type PublicAdmin = Omit<AdminUser, 'passwordHash' | 'salt' | 'mfa' | 'credentialRevision'>;
 
 export interface AdminLoginResult {
   success: boolean; user?: PublicAdmin; token?: string; error?: string; status?: number;
@@ -48,6 +52,10 @@ export interface AdminLoginResult {
 
 function auditMfa(action: string, actor: string, result: 'ok' | 'denied', extra?: object) {
   console.info(JSON.stringify({ event:'staff_mfa', at:new Date().toISOString(), action, actor, result, ...extra }));
+}
+
+function credentialRevision(user: AdminUser) {
+  return user.mfa?.revision ?? user.credentialRevision ?? 1;
 }
 
 function publicAdmin(user: AdminUser): PublicAdmin {
@@ -69,6 +77,7 @@ export function parseAdminAccounts(data: any): Map<string, AdminUser> {
         !(account.role === 'ADMINISTRADOR' || (account.role === 'OPERADOR_SEDE' && typeof account.storeId === 'string' && account.storeId.trim()))) {
       throw Error('Invalid account record');
     }
+    if (account.credentialRevision !== undefined && (!Number.isSafeInteger(account.credentialRevision) || account.credentialRevision < 1)) throw Error('Invalid credential revision');
     if (Object.hasOwn(account, 'mfa') && data.version !== '3.0.0') throw Error('Incompatible MFA storage');
     ids.add(account.id);
     accounts.set(account.email.toLowerCase(), account);
@@ -83,12 +92,14 @@ export class AdminAuthService {
   private storageAvailable = true;
   private factor!: StaffMfa;
   private readonly now: () => number;
+  private readonly firstParty: boolean;
 
   private control?: AdminBootstrap;
   private binding?: AdminBinding;
   private diskIdentity?: fs.Stats;
 
   constructor(private authFile = AUTH_FILE_PATH, private access: AuthMode = { mode: 'managed', env: process.env }) {
+    this.firstParty = firstPartySessionsEnabled(access.env ?? process.env);
     this.now = access.mode === 'isolated' && access.now ? access.now : Date.now;
     try {
       this.factor = new StaffMfa(access.env ?? process.env, this.now,
@@ -320,7 +331,11 @@ export class AdminAuthService {
   private createSession(admin: AdminUser, verifiedAt?: number): string {
     if (this.factor.required && verifiedAt === undefined) throw Error(RECOVERY);
     const token = `bolt_sec_${crypto.randomBytes(32).toString('hex')}`;
-    const expiresAt = new Date(this.now() + SESSION_DURATION_HOURS * 60 * 60 * 1000).toISOString();
+    const now = this.now();
+    const expiresAt = new Date(now + (this.firstParty ? staffLifetimeMs : SESSION_DURATION_HOURS * 3_600_000)).toISOString();
+    for (const [digest, session] of this.activeSessions) {
+      if (this.sessionExpired(session, now)) this.activeSessions.delete(digest);
+    }
 
     const session: AdminSession = {
       userId: admin.id,
@@ -329,9 +344,13 @@ export class AdminAuthService {
       role: admin.role,
       storeId: admin.storeId,
       ...(admin.rotationRecommended && { rotationRecommended: true }),
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now).toISOString(),
       expiresAt,
-      ...(verifiedAt !== undefined && { mfaVerifiedAt:verifiedAt, credentialRevision:admin.mfa!.revision }),
+      ...(this.firstParty && {
+        lastActiveAt: now, verificationLevel: verifiedAt === undefined ? 'password' : 'mfa',
+      }),
+      ...((this.firstParty || verifiedAt !== undefined) && { credentialRevision: credentialRevision(admin) }),
+      ...(verifiedAt !== undefined && { mfaVerifiedAt:verifiedAt }),
     };
 
     const digest = crypto.createHash('sha256').update(token).digest('hex');
@@ -339,13 +358,18 @@ export class AdminAuthService {
     return token;
   }
 
+  private sessionExpired(session: AdminSession, now: number) {
+    return Date.parse(session.expiresAt) <= now ||
+      (session.lastActiveAt !== undefined && now - session.lastActiveAt >= staffIdleMs);
+  }
+
   // Existing administrative routes only accept unrestricted coordination sessions.
-  public verifySession(token: string | undefined): AdminSession | null {
-    const session = this.verifyStaffSession(token);
+  public verifySession(token: string | undefined, activity = false): AdminSession | null {
+    const session = this.verifyStaffSession(token, activity);
     return session?.role === 'ADMINISTRADOR' ? session : null;
   }
 
-  public verifyStaffSession(token: string | undefined): AdminSession | null {
+  public verifyStaffSession(token: string | undefined, activity = false): AdminSession | null {
     if (!token || this.setupState() !== 'closed') return null;
     const digest = crypto.createHash('sha256').update(token).digest('hex');
     const session = this.activeSessions.get(digest);
@@ -353,12 +377,14 @@ export class AdminAuthService {
 
     // Comprobar expiración
     const owner = this.admins.get(session.email.toLowerCase());
-    if (!owner || Date.parse(session.expiresAt) <= this.now() || (this.factor.required &&
-        (session.mfaVerifiedAt === undefined || !owner.mfa?.factor || owner.mfa.revision !== session.credentialRevision))) {
+    if (!owner || this.sessionExpired(session, this.now()) ||
+        ((this.firstParty || this.factor.required) && session.credentialRevision !== credentialRevision(owner)) ||
+        (this.factor.required && (session.mfaVerifiedAt === undefined || !owner.mfa?.factor))) {
       this.activeSessions.delete(digest);
       return null;
     }
 
+    if (activity && this.firstParty) session.lastActiveAt = this.now();
     return session;
   }
 
@@ -424,6 +450,7 @@ export class AdminAuthService {
     if (!session) throw new AdminMfaError(401,'MFA_SESSION','Inicia sesión de nuevo.');
     this.factor.verifyCode(this.mfaOwner(session.email),code);
     session.mfaVerifiedAt = this.now();
+    if (this.firstParty) session.lastActiveAt = this.now();
     auditMfa('step-up',session.userId,'ok');
   }
 
@@ -454,6 +481,7 @@ export class AdminAuthService {
           this.hashPassword(password, user.salt) === user.passwordHash) throw Error('Se requiere una contraseña distinta de 16 a 256 caracteres, sin espacios exteriores.');
       updated.salt = crypto.randomBytes(16).toString('hex');
       updated.passwordHash = this.hashPassword(password, updated.salt);
+      if (this.firstParty) updated.credentialRevision = (updated.credentialRevision ?? 1) + 1;
       delete updated.rotationRecommended;
       if (this.factor.required) {
         const state = updated.mfa;

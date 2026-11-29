@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { boltAdmin, type AdminMfaChallenge, type StaffSignIn } from './adminClient';
-import { onAdminRecentVerification } from '../../lib/adminRecentVerification';
+import { firstPartySessions } from '../../lib/browserSessionPolicy';
+import { cookieStaffWorkspace, onAdminRecentVerification } from '../../lib/adminRecentVerification';
 
 function useMfaAction() {
   const pending = useRef<AbortController | null>(null);
@@ -87,7 +88,7 @@ export function AdminMfaLogin({ initial, finish, cancel }: {
       if ('mfa' in result) {
         setExpired(false); setChallenge(result.mfa);
       } else if (result.backupCodes?.length) {
-        unpublishedToken.current = result.token; setCompleted(result);
+        unpublishedToken.current = firstPartySessions() ? cookieStaffWorkspace : result.token ?? null; setCompleted(result);
       } else finish(result);
     });
   }

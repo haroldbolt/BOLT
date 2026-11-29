@@ -74,3 +74,27 @@ test('a failed administrative write closes active access until restart from dura
   assert.ok(restarted.login(master.email, master.password).success);
   assert.equal(restarted.verifySession(setup.token), null);
 });
+
+test('R5 staff session expires at 20 idle minutes or eight hours with activity; background checks never extend it', t => {
+  const { file } = fixture(t);
+  const env = { BOLT_FIRST_PARTY_SESSIONS:'1' };
+  let now = Date.UTC(2026, 10, 28);
+  const auth = new AdminAuthService(file, { mode:'isolated', env, now:() => now });
+  const first = auth.setupMasterAdmin(master).token!;
+  assert.equal(auth.verifyStaffSession(first)?.credentialRevision, 1);
+  assert.equal(auth.verifyStaffSession(first)?.verificationLevel, 'password');
+  now += 19 * 60_000;
+  assert.ok(auth.verifySession(first));
+  now += 60_000;
+  assert.equal(auth.verifySession(first, true), null);
+  const token = auth.login(master.email, master.password).token!;
+  const start = now;
+  while (now + 10 * 60_000 < start + 8 * 3_600_000) {
+    now += 10 * 60_000;
+    assert.ok(auth.verifyStaffSession(token, true));
+  }
+  now = start + 8 * 3_600_000 - 1;
+  assert.ok(auth.verifySession(token, true));
+  ++now;
+  assert.equal(auth.verifySession(token, true), null);
+});
