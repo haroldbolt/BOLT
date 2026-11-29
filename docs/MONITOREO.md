@@ -38,3 +38,30 @@ Con sesión del rol administrador, `GET /api/v1/admin/observability` devuelve in
 | Entregas y pruebas | Despachos pendientes, asignados, recogidos, entregados, cancelados, con incidencia o búsqueda agotada. Se informan compras parcialmente entregadas y resultados desconocidos del proveedor. Las pruebas identificadas tienen conteos separados y quedan fuera del importe real. |
 
 Para una incidencia, contraste hora, área, estado y `requestId` con el registro del hosting. Para diferencias de dinero, revise la compra y las evidencias del despacho mediante el panel con permisos. Este endpoint es de lectura. Su consulta no registra pagos, libera reservas ni solicita envíos. [Métricas operativas](../src/lib/operationalMetrics.ts)
+
+## R6 · Ensayo privado de alertas y recuperación
+
+En BOLT Admin, entra con **Coordinación**, abre **Inicio → Estado del servicio → Consultar** y pulsa **Probar alertas**. El resultado muestra la hora de Bogotá y las cinco comprobaciones. El botón requiere una instalación de simulación con sesiones de primera parte, personal con doble factor y la variable de demo `BOLT_DEMO_R6_DRILL=1`. Admite un ensayo a la vez y una nueva ejecución cada 30 segundos.
+
+La primera lectura comprueba el servicio de ensayo disponible. La segunda provoca una caída en ese servicio y registra el aviso en un receptor de ensayo. El receptor pierde el primer acuse: el monitor debe releer su estado en disco, reenviar el mismo evento y obtener un único aviso lógico. Al recuperarse, debe llegar un segundo evento distinto. La quinta comprobación registra un aviso agregado de rechazos de autenticación en un receptor de prueba. Cada ejecución utiliza un directorio temporal privado. Los pedidos, las cuentas y las alertas de guardia siguen su recorrido habitual.
+
+### Comprobación independiente de Railway
+
+Desde un equipo con Node 22 y acceso HTTPS, comprueba la demo desde fuera:
+
+```sh
+BOLT_MONITOR_PROFILE=private-demo \
+BOLT_MONITOR_ORIGIN=https://bolt-demo-demo.up.railway.app \
+node deployment/check-availability.mjs
+```
+
+Este perfil comprueba dos hechos: el gateway puede alcanzar el endpoint de salud del backend (`/__demo/health`, 200 y `ready: true`), y una consulta anónima a `/api/v1/stores` recibe el 401 de la puerta privada. El monitor puede ejecutarse sin credenciales. La disponibilidad de las tres sedes, la base de cuentas y los flujos autenticados se verifican por separado. El perfil público original conserva las comprobaciones completas de salud y sedes del piloto.
+
+Para ensayar una caída desde un proceso externo y recibir los avisos por HTTPS en otro proceso controlado, ejecuta `npm run test:r6` con Node 22 y OpenSSL. La suite inicia un servicio aislado, lo detiene y lo reinicia; comprueba el acuse perdido, el reintento y las recepciones de caída y recuperación. El botón en Admin también prueba el aviso de seguridad, con transporte local al proceso de ensayo. Una marca verde en el panel acredita ese ensayo. El equipo de guardia debe confirmar por separado la recepción en su propio canal.
+
+### Puesta en servicio y reversión
+
+- **Harold** designa la persona de guardia, su suplente, el canal autorizado, la frecuencia esperada y quién debe responder ante un aviso o ante silencio del monitor. Contrata y programa la evaluación de seguridad independiente y su repetición antes de Google Play.
+- **La ingeniera** configura el programador fuera de BOLT y su alarma de falta de ejecuciones. Guarda receptor y archivo de estado en el gestor privado, uno por entorno y perfil. El receptor conserva las claves de idempotencia entre reinicios. Ante una caída contrasta salud del alojamiento, acceso a las sedes y último despliegue, y deja constancia privada de la recepción y recuperación con hora, entorno y responsable. Ante un aviso de autenticación revisa los registros de acceso autorizados y el estado del factor. Consulta el procedimiento de recuperación de personal R4 si alguien pierde el acceso.
+- **Muse e ingeniería** planifican la migración de pedidos, reservas y auditoría a PostgreSQL y validan conciliación y restauración en copias aisladas. Este ensayo de disponibilidad cubre el reinicio del servicio de prueba. La recuperación desde una copia de los datos operativos requiere un ejercicio específico.
+- Para retirar el botón, desactiva `BOLT_DEMO_R6_DRILL` en la **demo** y redespliega conservando el volumen y R5. Si se retira el código, vuelve al despliegue compatible de R5. Un monitor que integre el perfil privado requiere una versión que lea su estado v2; conserva ese archivo y su cola hasta obtener el acuse de todos los avisos.

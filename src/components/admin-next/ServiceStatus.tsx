@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { formatCOP, formatDateBogota, formatTimeBogota } from '../../lib/formatters';
+import { ServiceAlertDrill } from './ServiceAlertDrill';
 import { AdminRequestError, boltAdmin, type ServiceReport } from './adminClient';
 
 type Geocoding = NonNullable<ServiceReport['service']['geocoding']>;
@@ -41,7 +42,7 @@ export function ServiceStatusDetails({ report }: {report: ServiceReport}) {
   </dl>;
 }
 
-export function ServiceStatus({ token }: {token: string}) {
+export function ServiceStatus({ token, demo = false }: {token: string; demo?: boolean}) {
   const current = useRef<AbortController | null>(null);
   const [view, setView] = useState<{owner: string; report?: ServiceReport; error?: string; loading?: boolean}>();
   const shown = view?.owner === token ? view : undefined;
@@ -71,5 +72,6 @@ export function ServiceStatus({ token }: {token: string}) {
       {shown?.error && <p className="ba-error" role="alert">{shown.error}</p>}
       {shown?.report && <ServiceStatusDetails report={shown.report} />}
     </div>
+    {demo && shown?.report?.demoDrillAvailable === true && <ServiceAlertDrill key={token} token={token} />}
   </section>;
 }

@@ -33,7 +33,7 @@ test('MFA de personal: ingreso real, sedes y actualización de precios con verif
   const bootstrap = adminBootstrapFixture(volume, staff.email);
   t.after(bootstrap.dispose);
   const env = {
-    PATH: process.env.PATH, ...bootstrap.env, BOLT_ADMIN_MFA_REQUIRED: '1',
+    PATH: process.env.PATH, ...bootstrap.env, BOLT_ADMIN_MFA_REQUIRED: '1', BOLT_DEMO_R6_DRILL:'1',
     ...(firstParty && { BOLT_FIRST_PARTY_SESSIONS:'1', BOLT_SESSION_ENV:'trial' }),
     BOLT_ADMIN_MFA_KEY: randomBytes(32).toString('base64'),
     BOLT_DATA_DIR: fulfillmentDir, BOLT_BIND_LOOPBACK_ONLY: '1', PORT: '0', NODE_ENV: 'production',
@@ -106,6 +106,11 @@ test('MFA de personal: ingreso real, sedes y actualización de precios con verif
   assert.equal(anonymous.data.actor, null);
   assert.equal((await request('/auth/status')).data.setupState, 'closed');
   const coord = await enroll(staff, coordTicket);
+  // An environment flag on a managed installation cannot enable the demo exercise.
+  const observability = await request('/admin/observability', 'GET', undefined, coord.token);
+  assert.equal(observability.status, 200);
+  assert.equal(observability.data.demoDrillAvailable, undefined);
+  assert.equal((await request('/admin/observability/drill', 'POST', {}, coord.token)).status, 404);
   const operatorSessions = [];
   for (const { storeId, credentials, ticket } of operators) {
     const ops = await enroll(credentials, ticket);

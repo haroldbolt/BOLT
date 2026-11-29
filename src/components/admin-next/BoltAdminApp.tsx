@@ -535,7 +535,9 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
               : orders ? <Empty icon={<ClipboardList size={23} />} title="Sin solicitudes pendientes" text="Cuando lleguen solicitudes a esta sede, aparecerán aquí." />
               : <Loading text="Consultando pedidos…" />}
           </section>
-          {!isDemo && actor.role === 'COORDINACION' && token && <ServiceStatus key={actor.id} token={token} />}
+          {actor.role === 'COORDINACION' && token && (!isDemo || (firstPartySessions() && session.mfaRequired)) && (
+            <ServiceStatus key={actor.id} token={token} demo={isDemo} />
+          )}
         </>}
 
         {orderView && <>
