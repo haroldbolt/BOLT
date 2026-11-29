@@ -26,3 +26,14 @@ Harold plantea la pérdida del teléfono a la ingeniera. Junto con Muse, recorre
 Para el acta bastan la fecha, participantes, referencia y resultado de cada escenario, responsables designados y pendientes. Registra el método de acreditación acordado. Mantén contraseñas, códigos de respaldo, firmas, autorizaciones, semillas, claves privadas y copias de documentos personales fuera del acta.
 
 Las referencias identifican estas ejecuciones de demostración. La aprobación de una recuperación operativa exige verificar la identidad del titular fuera de BOLT y que dos custodios autorizados firmen personalmente la solicitud cuando se hayan perdido todos los factores. La ficha de ensayo no emite autorizaciones para cuentas del personal.
+
+## Acta del 29 de noviembre de 2026
+
+Harold confirmó los resultados que revisó con Muse y la ingeniera en la demo actualizada tras la integración del [PR #56](https://github.com/haroldbolt/BOLT/pull/56). Ambos ensayos terminaron sin fallos reportados.
+
+| Escenario de recuperación | Comprobaciones verificadas | Referencia del ensayo |
+| --- | --- | --- |
+| Pérdida del iPhone con un código de respaldo disponible | 6 de 6 | `D8E01BFD` |
+| Pérdida del iPhone y de los códigos, con dos custodios de ensayo | 7 de 7 | `6A432159` |
+
+**Pendiente para producción.** Harold y la ingeniera deben designar a los dos custodios reales y acordar cómo verificarán la identidad del titular por un canal independiente del teléfono perdido y cómo autorizarán la recuperación. La activación en producción queda pendiente de esa decisión.
