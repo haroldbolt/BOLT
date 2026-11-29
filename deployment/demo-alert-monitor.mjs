@@ -34,11 +34,17 @@ async function saved(file, fallback) {
   catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
 }
 
+async function syncParent(file) {
+  const directory = await fs.open(path.dirname(file), 'r');
+  try { await directory.sync(); } finally { await directory.close(); }
+}
+
 async function save(file, value) {
   const temp = file + '.' + randomUUID();
   try {
     await fs.writeFile(temp, JSON.stringify(value), {flag:'wx', mode:0o600, flush:true});
     await fs.rename(temp, file);
+    await syncParent(file);
   } finally { await fs.rm(temp, {force:true}); }
 }
 
@@ -75,8 +81,13 @@ async function deliver(event, drillId, settings) {
   const {env, root, request, now} = settings;
   if (event.service !== 'bolt-pets' || !uuid.test(event.id) ||
       !['down','recovered'].includes(event.signal) || !Number.isFinite(Date.parse(event.timestamp))) throw Error('INVALID_EVENT');
-  const file = path.join(root, 'delivery-' + event.id + '.json');
-  const body = mailBody(event, drillId, env);
+  return sendDemoEmailOnce(event.id, mailBody(event, drillId, env), {env, root, request, now});
+}
+
+// Both demo processes persist the first attempt before contacting the same provider.
+export async function sendDemoEmailOnce(id, body, {env, root, request, now}) {
+  if (!uuid.test(id)) throw Error('INVALID_EVENT');
+  const file = path.join(root, 'delivery-' + id + '.json');
   const fingerprint = createHash('sha256').update(body).digest('hex');
   let attempt = await saved(file, null);
   if (!attempt) {
@@ -91,9 +102,10 @@ async function deliver(event, drillId, settings) {
   // Resend retains keys for 24h; leave a minute of margin including the HTTP timeout.
   const age = now() - attempt.firstAttempt;
   if (age < 0 || age >= retainMs - 60_000) throw Error('RECONCILE');
+  await syncParent(file);
   const answer = await request(resend, {method:'POST', redirect:'error', credentials:'omit',
     headers:{Authorization:'Bearer ' + env.BOLT_MONITOR_RESEND_KEY, 'Content-Type':'application/json',
-      'Idempotency-Key':'bolt-demo-' + event.id},
+      'Idempotency-Key':'bolt-demo-' + id},
     body, signal:AbortSignal.timeout(10_000)});
   const receipt = await smallJson(answer);
   if (!providerUuid.test(receipt?.id)) throw Error('INVALID_RECEIPT');

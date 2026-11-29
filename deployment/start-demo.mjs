@@ -7,6 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createDemoGateway } from './demo-gateway.mjs';
 import { prepareDemoStaffMfa } from './demo-staff-mfa.mjs';
 import { createDemoAlertDrill } from './demo-alert-drill.mjs';
+import { configureDemoSilenceWatch } from './demo-monitor-silence-mail.mjs';
 import { demoCustomerEnvironment } from './customer-environment.mjs';
 
 const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -123,9 +124,18 @@ if (childEnv.BOLT_DEMO_R6_DRILL === '1') {
   }
 }
 let alertDrill;
+let silenceWatch;
+let silenceTimer;
 if (process.env.BOLT_DEMO_EMAIL_ALERTS === '1') {
   try {
-    alertDrill = createDemoAlertDrill({ file: path.join(runtime, '.bolt-private', 'demo-email-alert-drill.json'), token: process.env.BOLT_DEMO_MONITOR_TOKEN });
+    const privateDir = path.join(runtime, '.bolt-private');
+    try {
+      silenceWatch = configureDemoSilenceWatch(process.env, {origin, privateDir});
+    } catch {
+      console.warn('No se pudo configurar la vigilancia del monitor en la demo.');
+    }
+    alertDrill = createDemoAlertDrill({file:path.join(privateDir, 'demo-email-alert-drill.json'),
+      token:process.env.BOLT_DEMO_MONITOR_TOKEN, silenceWatch});
   } catch {
     console.warn('El ensayo por correo requiere una credencial de monitor de demo válida.');
   }
@@ -136,7 +146,7 @@ Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(ups
 // Own the actual server PID so graceful container restarts can release only its locks.
 const child = spawn(process.execPath, [path.join(runtime, 'server.js')], { cwd: runtime, env: childEnv, stdio: ['ignore', 'inherit', 'inherit'] });
 let stopping = false;
-function stop() { if (stopping) return; stopping = true; gateway.close(); child.kill('SIGTERM'); }
+function stop() { if (stopping) return; stopping = true; clearInterval(silenceTimer); gateway.close(); child.kill('SIGTERM'); }
 process.on('SIGINT', stop); process.on('SIGTERM', stop);
 child.on('error', () => { console.error('Demo process could not start.'); stop(); process.exitCode = 1; });
 child.on('exit', code => {
@@ -144,6 +154,14 @@ child.on('exit', code => {
     const lock = path.join(directory, '.bolt-private/catalog-writer.lock');
     if (fs.existsSync(lock) && fs.readFileSync(lock, 'utf8') === String(child.pid)) fs.unlinkSync(lock);
   }
-  gateway.close(); process.exitCode = stopping ? 0 : code || 1;
+  clearInterval(silenceTimer); gateway.close(); process.exitCode = stopping ? 0 : code || 1;
 });
-gateway.listen(port, localTest ? '127.0.0.1' : '0.0.0.0', () => console.log('Private BOLT demo gateway started. Waiting for backend health.'));
+gateway.listen(port, localTest ? '127.0.0.1' : '0.0.0.0', () => {
+  console.log('Private BOLT demo gateway started. Waiting for backend health.');
+  if (alertDrill && silenceWatch) {
+    const check = () => silenceWatch.tick().catch(() => console.warn('La vigilancia del monitor de demo requiere revisión.'));
+    silenceTimer = setInterval(check, 30_000);
+    silenceTimer.unref();
+    check();
+  }
+});
