@@ -19,6 +19,12 @@ jobs:
         run: |
           node --test scripts/check-repository-secrets.test.mjs
           node scripts/check-repository-secrets.mjs --pr "$BOLT_PR_BASE" "$BOLT_PR_HEAD"
+      - name: Probar el monitor de correo de producción sin conexión a proveedores
+        run: |
+          docker build -f deployment/production-alert-monitor.Dockerfile -t bolt-monitor-ci .
+          docker run --rm --network none \
+            -v "$PWD/deployment/production-alert-monitor.test.mjs:/opt/bolt-monitor/production-alert-monitor.test.mjs:ro" \
+            bolt-monitor-ci node --test production-alert-monitor.test.mjs
       - name: Construir la imagen y comprobar el arranque aislado
         run: bash deployment/check-container.sh
       - name: Preparar las dependencias e interfaces compiladas del contenedor para el navegador
