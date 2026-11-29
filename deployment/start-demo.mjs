@@ -71,6 +71,7 @@ if (reviewStaffFile) {
   childEnv.BOLT_DEMO_R4_STAFF = '1';
   childEnv.BOLT_ADMIN_MFA_REQUIRED = '1';
   childEnv.BOLT_ADMIN_MFA_KEY = process.env.BOLT_ADMIN_MFA_KEY;
+  if (firstPartySessions && process.env.BOLT_DEMO_R6_DRILL === '1') childEnv.BOLT_DEMO_R6_DRILL = '1';
   if (firstPartySessions && process.env.BOLT_DEMO_R5_DRIVER_KEY) childEnv.BOLT_DEMO_R5_DRIVER_KEY = process.env.BOLT_DEMO_R5_DRIVER_KEY;
 }
 if (process.env.BOLT_DEMO_EDIT_CATALOG === '1') childEnv.BOLT_DEMO_EDIT_CATALOG = '1';

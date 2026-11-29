@@ -275,3 +275,12 @@
 .ba-service-facts > div { padding-top: 9px; border-top: 1px solid var(--ba-border); }
 .ba-service-facts dt, .ba-service-facts small { display: block; color: var(--ba-dim); font-size: 12px; }
 .ba-service-facts dd { margin: 3px 0; color: var(--ba-text); font-size: 15px; font-weight: 680; font-variant-numeric: tabular-nums; }
+
+.ba-drill { border-top: 1px solid var(--ba-border); }
+.ba-drill .ba-panel-head h3 { margin: 0; font-size: 15px; }
+.ba-drill .ba-panel-head p { max-width: 52ch; }
+.ba-drill-result, .ba-drill .ba-error { margin: 0 16px 16px; font-size: 13px; }
+.ba-drill-result time { color: var(--ba-dim); }
+.ba-drill-result dl { margin: 8px 0 0; max-width: 52ch; }
+.ba-drill-result dl > div { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--ba-border); }
+.ba-drill-result dd { margin: 0; font-weight: 600; }

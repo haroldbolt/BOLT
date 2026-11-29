@@ -9,9 +9,9 @@ const requestId = 'd8dcce9b-d214-40a4-b217-20090cb7c35c';
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function simulate(monitor: ReturnType<typeof createServiceMonitoring>, status: number, options: {
-  route?: string; id?: string; abort?: boolean; elapsed?: () => void;
+  route?: string; method?: string; id?: string; abort?: boolean; elapsed?: () => void;
 } = {}) {
-  const req = { method: 'GET', originalUrl: options.route || '/api/v1/orders/internal-order-1/tracking?access=secret-query',
+  const req = { method: options.method || 'GET', originalUrl: options.route || '/api/v1/orders/internal-order-1/tracking?access=secret-query',
     headers: { authorization: 'secret-header' }, body: { pin:'SECRET-PIN' } } as unknown as Request;
   const res = Object.assign(new EventEmitter(), {
     statusCode: status, locals: { requestId: options.id ?? requestId }, writableFinished: !options.abort,
@@ -155,4 +155,34 @@ test('el diagnóstico de direcciones parte sin consultas y separa ambos sentidos
     reverse:{outcome:'NO_RESULTS',at:new Date(now).toISOString()}});
   assert.doesNotMatch(JSON.stringify(monitor.snapshot()), /fixture-key-not-for-logs/);
   assert.equal(createServiceMonitoring({env:{}}).snapshot().geocoding.configured,false);
+});
+
+test('La ráfaga de rechazos de credenciales agrupa solo POST de acceso y avisa una vez por minuto', async () => {
+  let now = start;
+  const logs: string[] = [];
+  const notices: unknown[] = [];
+  const monitor = createServiceMonitoring({
+    env: { BOLT_ALERT_WEBHOOK_URL: 'https://receiver.invalid' }, clock: () => now, log: line => logs.push(line),
+    request: async (_url, init) => {
+      notices.push(JSON.parse(String(init?.body)));
+      return new globalThis.Response(null, { status: 204 });
+    },
+  });
+  const post = (route: string, status = 401) => simulate(monitor, status, { route: route + '?private=query', method:'POST' });
+  for (let i = 0; i < 6; i++) {
+    simulate(monitor, 401, {route:'/api/v1/auth/login'}); // Lectura de la ruta, sin intento de acceso.
+    post('/api/v1/driver/profile');
+    post('/api/v1/auth/login', 400);
+  }
+  for (let i = 0; i < 4; i++) post('/api/v1/auth/mfa/verify');
+  assert.equal(logs.length, 0);
+  now += 60000;
+  post('/api/v1/driver/auth/login');
+  assert.equal(logs.length, 0);
+  for (let i = 0; i < 8; i++) post('/api/v1/auth/login');
+  await tick();
+  const event = { service:'bolt-pets', timestamp:new Date(now).toISOString(), signal:'auth_rejections_burst', area:'auth' };
+  assert.deepEqual(notices, [event]);
+  assert.deepEqual(logs.map(line => JSON.parse(line)), [{...event, suppressedSinceLast:0}]);
+  assert.equal(monitor.snapshot().securitySignals.authRejectionBursts, 1);
 });

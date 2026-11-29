@@ -85,3 +85,30 @@ test('configuración incorrecta produce salida 2 sin peticiones ni impresión de
   assert.deepEqual(JSON.parse(run.stdout), { ok: false, reason: 'INVALID_CONFIGURATION' });
   assert.equal(run.stderr, '');
 });
+
+test('demo privada requiere disponibilidad y puerta cerrada sin usar credenciales', async () => {
+  const profile = { ...env, BOLT_MONITOR_PROFILE: 'private-demo' };
+  const ready = () => Response.json({ ready: true });
+  const gate = () => Response.json({ error: 'Acceso privado de demo requerido' }, { status: 401 });
+  const seen = [];
+  const result = await check((path, options) => {
+    seen.push(path);
+    assert.equal(options.credentials, 'omit');
+    assert.deepEqual(options.headers, { Accept: 'application/json' });
+    return path === '/__demo/health' ? ready() : gate();
+  }, profile);
+  assert.equal(result.code, 0);
+  assert.deepEqual(seen.sort(), ['/__demo/health', '/api/v1/stores']);
+  assert.deepEqual(result.report.checks.map(row => row.status), [200, 401]);
+  for (const [readiness, privateApi] of [
+    [() => Response.json({ ready: false }), gate],
+    [ready, () => Response.json(stores)],
+    [ready, () => Response.json({ error: 'private-content' }, { status: 401 })],
+    [ready, () => Response.redirect('https://example.invalid/login', 302)],
+  ]) {
+    const rejected = await check(path => path === '/__demo/health' ? readiness() : privateApi(), profile);
+    assert.equal(rejected.code, 1);
+    assert.doesNotMatch(JSON.stringify(rejected.report), /private-content|Sede de prueba/);
+  }
+  assert.equal((await check(() => assert.fail(), { ...env, BOLT_MONITOR_PROFILE: 'unknown' })).code, 2);
+});
