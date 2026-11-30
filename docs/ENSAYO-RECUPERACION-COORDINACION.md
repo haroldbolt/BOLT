@@ -6,7 +6,7 @@ El titular, Muse y la ingeniera pueden probar dos formas de recuperar el acceso 
 
 - El titular puede abrir la ficha en Safari desde su iPhone y compartir pantalla. La prueba simula la pérdida del dispositivo. Puede probarse también desde otro teléfono o un computador.
 - La ingeniera contrasta los resultados con el [procedimiento de segundo factor](SEGUNDO-FACTOR-PERSONAL.md#enrolamiento-y-recuperación-en-instalaciones-gestionadas). En una recuperación real, dos personas designadas deben controlar claves privadas distintas.
-- Muse puede registrar los resultados y los pendientes. Antes de operar, la empresa debe designar a los custodios y acordar cómo comprobar la identidad por un canal previamente verificado. La participación en la reunión no otorga permisos.
+- Muse puede registrar los resultados y los pendientes. Los custodios designados y el canal de verificación de identidad constan en el [acta del 29 de noviembre de 2026](#acta-del-29-de-noviembre-de-2026). La participación en la reunión no otorga permisos.
 
 ## Probar ambos recorridos
 
@@ -36,4 +36,10 @@ Harold confirmó los resultados que revisó con Muse y la ingeniera en la demo a
 | Pérdida del iPhone con un código de respaldo disponible | 6 de 6 | `D8E01BFD` |
 | Pérdida del iPhone y de los códigos, con dos custodios de ensayo | 7 de 7 | `6A432159` |
 
-**Pendiente para producción.** Harold y la ingeniera deben designar a los dos custodios reales y acordar cómo verificarán la identidad del titular por un canal independiente del teléfono perdido y cómo autorizarán la recuperación. La activación en producción queda pendiente de esa decisión.
+### Decisión sobre la recuperación asistida de Coordinación
+
+Los custodios designados son **Juan David Herrera** y **Marisol Jaramillo**. Para verificar la identidad del titular, los tres se comunican por correo electrónico a través de direcciones previamente verificadas.
+
+La recuperación asistida requiere que cada custodio firme la misma solicitud con su propia clave. Si falta cualquiera de las dos firmas, la solicitud queda pendiente hasta reunir ambas, sin excepciones.
+
+**Estado de producción.** La activación del procedimiento sigue pendiente.
