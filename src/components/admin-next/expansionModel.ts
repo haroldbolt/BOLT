@@ -140,3 +140,17 @@ export function evaluate(cells:Cell[],hubs:Hub[],s:Scenario) {
   });
   return {points,load,covered,total:cells.length,percent:cells.length?100*covered/cells.length:0,locality};
 }
+
+/** Slice the citywide allocation, rather than independently assigning each locality.
+ * Hubs physically in a locality and hubs serving it across borders are distinct. */
+export function localityAllocation(result: ReturnType<typeof evaluate>, hubs:Candidate[], name:string) {
+  const points=result.points.filter(p=>p.locality===name);
+  const load:Record<string,number>={};
+  for(const p of points) if(p.hub&&p.minutes<=SLA) load[p.hub]=(load[p.hub]||0)+1;
+  const covered=Object.values(load).reduce((sum,n)=>sum+n,0);
+  const inside=hubs.filter(h=>h.actualLocality===name);
+  const serving=hubs.filter(h=>!!load[h.id]);
+  const external=serving.filter(h=>h.actualLocality!==name);
+  const relevant=hubs.filter(h=>h.actualLocality===name||!!load[h.id]);
+  return {points,load,covered,total:points.length,percent:points.length?100*covered/points.length:0,inside,serving,external,relevant};
+}
