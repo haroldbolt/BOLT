@@ -88,7 +88,11 @@ export function geography(localities: Territory[], urban: Territory[]) {
   const l=prepare(localities), u=prepare(urban);
   const locate=(p:Position)=>u.some(a=>contains(a,p))?l.find(a=>contains(a,p))?.name:undefined;
   const cells: Cell[]=[];
-  for(let lat=BOUNDS.minLat+STEP/2;lat<BOUNDS.maxLat;lat+=STEP)for(let lng=BOUNDS.minLng+STEP/2;lng<BOUNDS.maxLng;lng+=STEP){
+  // Derive the sampling extent from the complete urban snapshot, not locality quotas.
+  const outer=u.flatMap(a=>a.polygons.map(p=>p[0]).filter(Boolean));
+  const bounds={minLat:Math.min(...outer.map(r=>r.minY)),maxLat:Math.max(...outer.map(r=>r.maxY)),minLng:Math.min(...outer.map(r=>r.minX)),maxLng:Math.max(...outer.map(r=>r.maxX))};
+  if(!outer.length||!Object.values(bounds).every(Number.isFinite)||bounds.maxLat-bounds.minLat>1.5||bounds.maxLng-bounds.minLng>1.5)throw new Error('Unexpected urban extent');
+  for(let lat=Math.floor(bounds.minLat/STEP)*STEP+STEP/2;lat<bounds.maxLat;lat+=STEP)for(let lng=Math.floor(bounds.minLng/STEP)*STEP+STEP/2;lng<bounds.maxLng;lng+=STEP){
     const locality=locate({lat,lng});
     if(locality&&!excluded(locality))cells.push({lat,lng,locality});
   }
@@ -116,6 +120,7 @@ export function network(cells:Cell[], candidates:Candidate[],s:Scenario,retainKe
       const improvement=cells.reduce((sum,c,j)=>sum+Math.max(0,cost(best[j])-cost(eta(distance(c,h),s))),0);
       if(improvement>gain){gain=improvement;ix=i;}
     });
+    if(gain<=0)break;
     const h=remaining.splice(ix,1)[0];selected.push(h);
     cells.forEach((c,j)=>{best[j]=Math.min(best[j],eta(distance(c,h),s));});
   }
