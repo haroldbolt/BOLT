@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { DEFAULT_SCENARIO, HUBS, YEARS, directRadius, eta, evaluate, excluded, geography, network, territories, type FeatureCollection } from '../components/admin-next/expansionModel';
+import { DEFAULT_SCENARIO, HUBS, YEARS, directRadius, eta, evaluate, excluded, geography, localityAllocation, network, territories, type FeatureCollection } from '../components/admin-next/expansionModel';
 import { WAREHOUSES } from '../data/warehouseConfig';
 
 test('planning scenario uses total delivery time and conservatively reduces the direct radius',()=>{
@@ -42,4 +42,27 @@ test('official urban polygons, candidate eligibility, successive phases and no o
   assert.ok(!relocate.some(h=>h.id==='K01'));
   assert.equal(JSON.stringify(WAREHOUSES),before);
   console.log('Planning model only; simulated phase coverage:',YEARS.map(y=>({year:y.year,sites:seq.slice(0,y.limit).map(h=>h.id),percent:evaluate(cells,seq.slice(0,y.limit),DEFAULT_SCENARIO).percent})));
+});
+
+test('locality map preserves citywide assignments and counts neighboring hubs separately',()=>{
+  const hubs=[
+    {...HUBS[0],actualLocality:'Kennedy'},
+    {...HUBS[1],actualLocality:'Engativá'},
+  ];
+  const cells=[
+    {lat:hubs[0].lat,lng:hubs[0].lng,locality:'Kennedy'},
+    {lat:hubs[1].lat,lng:hubs[1].lng,locality:'Kennedy'},
+    {lat:4.50,lng:-74.05,locality:'Kennedy'},
+    {lat:hubs[1].lat,lng:hubs[1].lng,locality:'Engativá'},
+  ];
+  const result=evaluate(cells,hubs,DEFAULT_SCENARIO);
+  const a=localityAllocation(result,hubs,'Kennedy');
+  assert.equal(a.total,3);
+  assert.equal(a.covered,2);
+  assert.deepEqual(a.inside.map(h=>h.id),[hubs[0].id]);
+  assert.deepEqual(a.external.map(h=>h.id),[hubs[1].id]);
+  assert.deepEqual(a.load,{[hubs[0].id]:1,[hubs[1].id]:1});
+  assert.equal(a.points[2].minutes>25,true);
+  assert.equal(localityAllocation(result,hubs,'Usme').total,0);
+  assert.equal(result.load[hubs[1].id],2);
 });
