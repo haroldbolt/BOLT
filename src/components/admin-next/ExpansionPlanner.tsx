@@ -7,7 +7,7 @@ type Data = ReturnType<typeof geography> & { localities:Territory[]; urban:Terri
 type Result = ReturnType<typeof evaluate>;
 type View = 'map'|'locality'|'sites'|'plan';
 type Allocation = ReturnType<typeof localityAllocation>;
-const HUB_COLORS=['#0d9488','#2563eb','#9333ea','#d97706','#db2777','#4f46e5','#0891b2','#65a30d','#be123c','#64748b'];
+const HUB_COLORS=['#0d9488','#2563eb','#9333ea','#a16207','#db2777','#4f46e5','#0891b2','#65a30d','#475569','#7c3aed'];
 const fmt=(n:number,digits=0)=>n.toLocaleString('es-CO',{maximumFractionDigits:digits,minimumFractionDigits:digits});
 const yearLimit=(year:number,retain:boolean)=>year===2026&&!retain?2:YEARS.find(x=>x.year===year)!.limit;
 const color=(minutes:number)=>minutes<=25?'#39b987':minutes<=30?'#f4ba57':'#e66b6b';
@@ -81,8 +81,8 @@ function Map3D({data,hubs,result,selected,setSelected,locality,allocation}:{data
         return <g key={h.id} tabIndex={0} role="button" aria-label={h.name+' · '+(h.existing?'registrada':'propuesta')} aria-pressed={active}
           onClick={()=>setSelected(h.id)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setSelected(h.id);}}} style={{cursor:'pointer'}}>
           <title>{h.name} · {h.address}</title>
-          {corners.map((_,i)=><polygon key={i} points={poly([base[i],base[(i+1)%4],top[(i+1)%4],top[i]])} fill={i%2===0?fill:h.existing?'#1e40af':'#115e59'} stroke={active?'#f59e0b':'#ffffff'} strokeWidth={active?2:.6}/>)}
-          <polygon points={poly(top)} fill={h.existing?'#60a5fa':'#5eead4'} stroke={active?'#f59e0b':'white'} strokeWidth={active?2:1}/>
+          {corners.map((_,i)=><polygon key={i} points={poly([base[i],base[(i+1)%4],top[(i+1)%4],top[i]])} fill={allocationLayer?fill:i%2===0?fill:h.existing?'#1e40af':'#115e59'} stroke={active?'#f59e0b':'#ffffff'} strokeWidth={active?2:.6}/>)}
+          <polygon points={poly(top)} fill={allocationLayer?fill:h.existing?'#60a5fa':'#5eead4'} stroke={active?'#f59e0b':'white'} strokeWidth={active?2:1}/>
           <circle cx={cx} cy={cy} r="12" fill={active?'#f59e0b':fill} stroke="white" strokeWidth="1.5"/>
           <text x={cx} y={cy+3} textAnchor="middle" fontSize="8.5" fontWeight="700" fill="white">{h.id}</text>
         </g>;
@@ -90,7 +90,7 @@ function Map3D({data,hubs,result,selected,setSelected,locality,allocation}:{data
       <g transform="translate(65 65)"><circle r="31" fill="white" opacity=".9"/><line x1="0" y1="0" x2={dx/norm*23} y2={dy/norm*23} stroke="#334155" strokeWidth="3"/><text x={dx/norm*38} y={dy/norm*38+4} fontSize="13" textAnchor="middle" fontWeight="bold" fill="#334155">N</text></g>
       <text x="22" y="625" fontSize="12" fill="#475569">{locality||'Bogotá'} · suelo urbano oficial · extrusión por celdas asignadas</text>
     </svg>
-    <div className="exp-legend"><span><i style={{background:'#2563eb'}}/> Sede registrada</span><span><i style={{background:'#0f766e'}}/> Candidata</span><span><i style={{background:'#39b987'}}/> ≤25 min</span><span><i style={{background:'#f4ba57'}}/> 25–30 min</span><span><i style={{background:'#e66b6b'}}/> &gt;30 min</span><span><i style={{background:'#c9a5ad'}}/> Usme excluido (Sumapaz fuera del área urbana visible)</span></div>
+    <div className="exp-legend">{!allocationLayer&&<><span><i style={{background:'#2563eb'}}/> Sede registrada</span><span><i style={{background:'#0f766e'}}/> Candidata</span><span><i style={{background:'#39b987'}}/> ≤25 min</span></>}<span><i style={{background:'#f4ba57'}}/> 25–30 min</span><span><i style={{background:'#e66b6b'}}/> &gt;30 min</span><span><i style={{background:'#c9a5ad'}}/> Usme excluido (Sumapaz fuera del área urbana visible)</span></div>
     {allocationLayer&&<div className="exp-legend exp-assignment-legend">{mapHubs.map(h=><span key={h.id}><i style={{background:hubColor(h.id)}}/>{h.id} · {h.name}</span>)}<span><i style={{background:'#e66b6b'}}/> &gt;30 min</span><span><i style={{background:'#f4ba57'}}/> 25–30 min</span></div>}
     <p className="exp-small">Cartografía Catastro Distrital / IDECA y SDP, snapshots de BOLT del 6 de noviembre de 2026. Malla de ~670 m; cobertura por punto central, no isócronas viales. Las alturas representan celdas asignadas dentro del SLA, no densidad de clientes ni elevación real.</p>
   </section>;
@@ -108,6 +108,7 @@ export function ExpansionPlanner() {
       const localities=territories(l.default as unknown as FeatureCollection),urban=territories(u.default as unknown as FeatureCollection);
       const g=geography(localities,urban);
       if(localities.length!==20||!g.cells.length)throw new Error('Cartografía incompleta.');
+      setLocality(localities.find(l=>l.name.trim().toLowerCase()==='kennedy')?.name||localities.find(l=>!excluded(l.name))!.name);
       setData({...g,localities,urban});
     }).catch(()=>{if(!canceled)setError('No fue posible cargar la cartografía oficial. No se estimará cobertura sin ella.');});
     return()=>{canceled=true;};
