@@ -14,6 +14,31 @@ La prueba `node --test deployment/notify-availability.test.mjs` usa Node 22, Ope
 
 El periodo máximo aceptado del timestamp de salud es de cinco minutos y admite hasta un minuto de adelanto del reloj. La consulta de sedes verifica que el backend entregue datos, incluso cuando una página intermedia devuelve HTTP 200. Verifique por separado, con una instalación aislada, el acceso autenticado y los recorridos de compra antes de habilitarlos.
 
+## Correos de disponibilidad de producción
+
+El monitor se ejecuta fuera de BOLT. Observa el servicio desde la red y envía dos correos por incidente al destinatario configurado, uno al detectar la caída y otro al detectar la recuperación. Ambos incluyen la misma referencia. La hora del aviso corresponde a la observación del programador en la zona de Bogotá.
+
+### Activación al publicar
+
+1. Obtén el origen HTTPS definitivo del backend que usa BOLT Cliente. Comprueba desde fuera del alojamiento que `node deployment/check-availability.mjs` devuelve `ok: true` usando ese origen y el perfil `public`.
+2. Prepara un programador independiente con un volumen privado y persistente. Desde la raíz del repositorio, construye la imagen con `docker build -f deployment/production-alert-monitor.Dockerfile -t bolt-monitor .`. La imagen corre como el usuario `node` (UID 1000). Configura el volumen en `/monitor-data` con permisos de escritura para ese usuario. Conserva el disco entre ejecuciones y despliegues.
+3. Configura las variables siguientes en el servicio del monitor. Para instalaciones en Railway, el nombre del entorno debe ser `production` y la ruta de montaje debe coincidir con `BOLT_MONITOR_STATE_DIR`.
+
+| Variable | Valor en el monitor |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `BOLT_MONITOR_ORIGIN` | Origen HTTPS público verificado en el primer paso. |
+| `BOLT_MONITOR_STATE_DIR` | Directorio absoluto del volumen dedicado. La imagen usa `/monitor-data`. |
+| `BOLT_MONITOR_TO` | Un único correo. Configura en privado el Gmail indicado por Harold. |
+| `BOLT_MONITOR_FROM` | Dirección autorizada en el dominio verificado de Resend. |
+| `BOLT_MONITOR_RESEND_KEY` | Clave de producción con permiso de envío, guardada como secreto del monitor. |
+| `BOLT_MONITOR_ENABLED` | `production` para habilitar la ejecución. |
+
+4. Ejecuta una vez el comando de la imagen y comprueba que alcanza el estado saludable. Si todavía no logra una primera lectura válida, queda a la espera. Programa después una ejecución cada cinco minutos. Usa una sola instancia con el mismo volumen. Supervisa la última ejecución desde el programador para detectar si el propio monitor deja de funcionar.
+5. Comprueba el estado del canal en los registros del monitor. Un acuse de Resend acredita la aceptación del correo por el proveedor. La recepción en Gmail se comprueba cuando ocurra una incidencia real. El botón **Avisos por correo** pertenece al despliegue de demo y sus pruebas usan el monitor de ese entorno.
+
+El monitor guarda la cola y las referencias para continuar tras un reinicio. Si un envío queda pendiente, vuelve a intentarlo con la misma clave de idempotencia. Ante un resultado ambiguo que ya requiere conciliación, consulta el historial privado del proveedor antes de volver a enviar. Para pausar, suspende el programador y conserva el volumen. Retoma con el mismo destino, versión y estado. [Idempotencia de envíos en Resend](https://resend.com/docs/dashboard/emails/idempotency-keys)
+
 ## Errores y notificaciones del servidor
 
 El backend emite incidentes JSON en `stderr` cuando observa una respuesta 5xx, una ráfaga de al menos diez respuestas 429 en un minuto para la misma área, o un fallo de los trabajadores de despacho o correo. Agrupa repeticiones por área y señal. El evento puede incluir un `requestId` generado por el servidor, método y estado HTTP. El nuevo registro omite cuerpos, parámetros de consulta, direcciones, identificadores de compra, PIN y credenciales.
@@ -61,7 +86,37 @@ Para ensayar una caída desde un proceso externo y recibir los avisos por HTTPS 
 
 ### Puesta en servicio y reversión
 
+#### Recepción automática en la demo privada
+
+Abre `/demo/avisos` en Safari con la clave de la reunión. Pulsa **Enviar los dos avisos de prueba**. La próxima ejecución del monitor ensaya una caída y una recuperación con datos aislados. Ambos correos llevan el prefijo **[PRUEBA BOLT DEMO]** y la referencia que se muestra en la página. Actualiza el estado para ver si el proveedor aceptó ambos. La recepción en el teléfono se confirma en Gmail. Volver a cargar la página conserva la solicitud y se puede iniciar otra diez minutos después de la anterior si ya fue atendida.
+
+El servicio `monitor-avisos-demo` de Railway comprueba la demo cada cinco minutos desde un proceso separado y termina tras cada ejecución. Los avisos automáticos por cambios reales de la sonda llevan **[BOLT DEMO]**. Una caída completa del proyecto o de su región también puede detener este monitor. La web de la demo vigila la señal del monitor como se describe más abajo. Para detectar una caída de toda la región se necesita un observador alojado fuera de ella.
+
+| Configuración de la demo | Valor o procedencia |
+| --- | --- |
+| Servicio web | `BOLT_DEMO_EMAIL_ALERTS=1` y `BOLT_DEMO_MONITOR_TOKEN` privado. El token autoriza únicamente consultar la solicitud del ensayo y acusar su envío. |
+| Servicio del monitor | Mismo entorno de demo. Dockerfile `deployment/monitor/Dockerfile`, comando `node demo-alert-monitor.mjs`, cron UTC `*/5 * * * *`, política de reinicio `NEVER`. Una réplica, sin dominio público. |
+| Origen y persistencia | `BOLT_MONITOR_ENABLED=demo`, `BOLT_MONITOR_ORIGIN` con el origen HTTPS exacto de la demo y `BOLT_MONITOR_STATE_DIR=/monitor-data` en volumen propio. |
+| Correo | `BOLT_MONITOR_TO` contiene un único destinatario autorizado. `BOLT_MONITOR_FROM`, `BOLT_MONITOR_RESEND_KEY` y `BOLT_DEMO_MONITOR_TOKEN` usan referencias privadas al remitente, credencial de envío y token respectivos de la demo. |
+
+El monitor guarda la cola y el acuse del proveedor en el volumen. Cada reintento usa el mismo identificador y cuerpo de correo. Si el resultado queda incierto hasta agotar la ventana de idempotencia, aparece `RECONCILE` en el registro del monitor. La ingeniera debe cotejar el envío con Resend y conservar el estado antes de intervenir. Los errores de consulta de la página del ensayo se registran por separado de la disponibilidad de BOLT.
+
+Para pausar los avisos, desactiva el cron del monitor y el indicador de correo de prueba del servicio web en la demo. Conserva el volumen hasta resolver envíos pendientes. El ensayo se verifica con `npm run test:r6` usando transportes aislados. [Programación en Railway](https://docs.railway.com/cron-jobs) · [Ventana de idempotencia de Resend](https://resend.com/docs/dashboard/emails/idempotency-keys)
+
 - **Harold** designa la persona de guardia, su suplente, el canal autorizado, la frecuencia esperada y quién debe responder ante un aviso o ante silencio del monitor. Contrata y programa la evaluación de seguridad independiente y su repetición antes de Google Play.
 - **La ingeniera** configura el programador fuera de BOLT y su alarma de falta de ejecuciones. Guarda receptor y archivo de estado en el gestor privado, uno por entorno y perfil. El receptor conserva las claves de idempotencia entre reinicios. Ante una caída contrasta salud del alojamiento, acceso a las sedes y último despliegue, y deja constancia privada de la recepción y recuperación con hora, entorno y responsable. Ante un aviso de autenticación revisa los registros de acceso autorizados y el estado del factor. Consulta el procedimiento de recuperación de personal R4 si alguien pierde el acceso.
 - **Muse e ingeniería** planifican la migración de pedidos, reservas y auditoría a PostgreSQL y validan conciliación y restauración en copias aisladas. Este ensayo de disponibilidad cubre el reinicio del servicio de prueba. La recuperación desde una copia de los datos operativos requiere un ejercicio específico.
 - Para retirar el botón, desactiva `BOLT_DEMO_R6_DRILL` en la **demo** y redespliega conservando el volumen y R5. Si se retira el código, vuelve al despliegue compatible de R5. Un monitor que integre el perfil privado requiere una versión que lea su estado v2; conserva ese archivo y su cola hasta obtener el acuse de todos los avisos.
+
+
+### Ensayar el silencio del monitor con Muse y la ingeniera
+
+Abre [Silencio del monitor](https://bolt-demo-demo.up.railway.app/demo/avisos#silencio) con la clave de la demo. Pulsa **Probar silencio del monitor** una vez y conserva la referencia que aparece. Puedes cerrar Safari. Tras 12 minutos de silencio en el canal de ensayo, la web comprueba el plazo en su siguiente revisión, cada 30 segundos. Busca el asunto **[PRUEBA BOLT DEMO] Monitor sin señal** en el Gmail configurado y compara la referencia con la pantalla. El tiempo de entrega en Gmail depende del proveedor. Consultar el resultado es de solo lectura.
+
+La señal real es la consulta autenticada que hace el proceso programado después de comprobar BOLT. La web guarda la hora de recepción en su volumen y evalúa los intervalos incluso sin navegadores conectados. El botón se habilita tras una primera señal reciente. El ensayo cuenta el tiempo desde su inicio en un canal separado. Las consultas reales del monitor siguen llegando durante esos 12 minutos. Un intervalo de 12 minutos sin señal real produce su propio aviso **[BOLT DEMO] Monitor sin señal**. Una señal recibida con retraso también deja constancia del intervalo.
+
+La aceptación del correo se guarda con su referencia para deduplicar reintentos. Si el resultado del proveedor continúa siendo incierto tras la ventana de reintento, la pantalla solicita revisión. Conserva el volumen, contrasta el historial privado de Resend y comprueba la recepción en Gmail antes de intervenir. El montaje es exclusivo de un escritor.
+
+La vigilancia se habilita en el servicio web de la demo mediante `BOLT_DEMO_SILENCE_TO`, con un único destinatario privado. Utiliza el remitente y la credencial de correo que ya tiene ese servicio. Comprueba la identidad del proyecto, del entorno, del servicio y del volumen de la demo. Para pausarla, retira esa variable y redespliega únicamente la web conservando el volumen. El monitor de la tienda, su programación y el ensayo anterior continúan funcionando.
+
+La web y el monitor son procesos independientes alojados en la misma región. Si ambos están caídos, el correo tendrá que esperar a que vuelva la web y pueda evaluar el último dato persistido. Antes de abrir producción, prueba por separado un observador fuera de ese dominio de fallo.

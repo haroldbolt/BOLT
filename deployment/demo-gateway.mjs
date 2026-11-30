@@ -4,6 +4,9 @@ import { guestCookieRoute, orderApi, privateActorRoute, scopedSessionCookieName 
 import crypto from 'node:crypto';
 import { adminEntry, adminEntryPath as adminPreviewPath } from './admin-entry.mjs';
 import { renderR6Review } from './r6-review-page.mjs';
+import { alertPagePath, alertWorkerPath } from './demo-alert-drill.mjs';
+
+import { recoveryPath } from './demo-coordination-recovery.mjs';
 
 const COOKIE = '__Host-bolt_demo';
 const SESSION_MS = 12 * 60 * 60 * 1000;
@@ -13,7 +16,7 @@ const cashReviewPath = '/demo/efectivo';
 const digest = value => crypto.createHash('sha256').update(value).digest();
 const equal = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 
-export function createDemoGateway({ origin, password, sessionKey, upstreamPort, allowLocalHttp = false, firstPartySessions = false, sessionScope = 'demo', customerAuth = { enabled: false, google: false, apple: false }, r6Report = undefined, acceptancePage = '' }) {
+export function createDemoGateway({ origin, password, sessionKey, upstreamPort, allowLocalHttp = false, firstPartySessions = false, sessionScope = 'demo', customerAuth = { enabled: false, google: false, apple: false }, r6Report = undefined, acceptancePage = '', alertDrill = undefined, recoveryDrill = undefined }) {
   const publicUrl = new URL(origin);
   const reviewPages = new Map([
     ['/demo/r6', r6Report === undefined ? null : renderR6Review(r6Report)],
@@ -50,7 +53,8 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
     try {
       const u = new URL(value, origin);
       if (u.origin !== origin) return null;
-      if (reviewPages.get(u.pathname)) return u.pathname;
+      if (recoveryDrill && u.pathname === recoveryPath) return recoveryPath;
+      if (reviewPages.get(u.pathname) || (alertDrill && u.pathname === alertPagePath)) return u.pathname;
       const admin = adminEntry(u);
       if (admin) return admin;
       if ([cashReviewPath, '/demo/efectivo-suba'].includes(u.pathname)) return u.pathname;
@@ -126,6 +130,10 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       } catch { return send(res, 503, '{"ready":false}', 'application/json'); }
     }
     if (req.headers.host !== publicUrl.host) return send(res, 421, 'Origen no autorizado.');
+    if (pathname === alertWorkerPath) {
+      if (!alertDrill) return send(res, 404, '{"error":"No disponible"}', 'application/json');
+      return alertDrill(req, res, true);
+    }
     // Only configured OAuth callbacks may arrive without the private demo cookie.
     // Better Auth still verifies the state cookie, one-use DB state, PKCE and provider response.
     const applePost = customerEnabled && customerAuth.apple && pathname === '/api/customer-auth/callback/apple' && req.method === 'POST' && req.headers.origin === 'https://appleid.apple.com';
@@ -162,7 +170,15 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       if (pathname.startsWith('/api/')) return send(res, 401, '{"error":"Acceso privado de demo requerido"}', 'application/json');
       return sendGatePage(res, 200, form());
     }
-    if (pathname === '/__demo') return sendGatePage(res, 200, `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOLT · Revisión</title><style>body{font:18px system-ui;color:#122039;max-width:760px;padding:24px;margin:auto}a,button{display:inline-block;margin:8px;padding:16px;border-radius:12px;border:1px solid #ed0018;color:#b90016;background:white;font:inherit}li{margin:12px 0}strong{color:#ed0018}</style><h1>BOLT · Demo de revisión</h1><p><strong>SIMULACIÓN</strong> · No se cobran pagos ni se solicitan entregas reales.</p><p>Prueba el checkout en efectivo de Álamos, Kennedy o Suba. Puedes elegir Turbo o Programado y consultar la reserva del mismo pedido en BOLT Admin.</p><p>${customerEnabled ? '<strong>Pruebas privadas de cuentas.</strong> Mi cuenta indica los métodos habilitados. Usa únicamente tu propio correo y datos mínimos para las pruebas autorizadas; los pedidos y repartos siguen siendo simulados.' : '<strong>Registro real pendiente de configuración.</strong> Puedes revisar la bienvenida, formularios y documentos legales. Google, Apple y correo están deshabilitados hasta configurar sus servicios.'} La clave de esta demo no es una cuenta de cliente.</p><nav><a href="${cashReviewPath}">Checkout en efectivo · tres sedes</a><a href="${customerOrderDemoPath}">Simulación anterior de Suba</a><a href="/">BOLT Cliente</a><a href="/cuenta">Mi cuenta</a><a href="${adminPreviewPath}">BOLT Admin</a><a href="/conductor">BOLT Conductor</a></nav><ol><li>Envía el pedido de prueba desde BOLT Cliente y guarda su número.</li><li>En BOLT Admin, elige la sede que usaste y el apartado Turbo o Programados, busca el mismo pedido y revisa la reserva en Inventario.</li><li>Vuelve a BOLT Cliente para consultar el seguimiento privado o elegir otra sede.</li></ol><p>Las cuentas del simulador permiten intervenir todos los datos de esta demo. No uses datos personales reales. La ubicación vence: actualiza los conductores libres desde el simulador si no aparecen disponibles.</p><p>La cámara y el GPS requieren permisos del navegador. No equivalen a seguimiento en segundo plano.</p><form method="post" action="/__demo/logout"><button>Salir de la demo</button></form></html>`);
+    if (pathname === recoveryPath) {
+      if (!recoveryDrill) return send(res, 404, 'Vista no disponible.');
+      return recoveryDrill(req, res);
+    }
+    if (pathname === alertPagePath) {
+      if (!alertDrill) return send(res, 404, 'Vista no disponible.');
+      return alertDrill(req, res, false);
+    }
+    if (pathname === '/__demo') return sendGatePage(res, 200, `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOLT · Revisión</title><style>body{font:18px system-ui;color:#122039;max-width:760px;padding:24px;margin:auto}a,button{display:inline-block;margin:8px;padding:16px;border-radius:12px;border:1px solid #ed0018;color:#b90016;background:white;font:inherit}li{margin:12px 0}strong{color:#ed0018}</style><h1>BOLT · Demo de revisión</h1><p><strong>SIMULACIÓN</strong> · No se cobran pagos ni se solicitan entregas reales.</p><p>Prueba el checkout en efectivo de Álamos, Kennedy o Suba. Puedes elegir Turbo o Programado y consultar la reserva del mismo pedido en BOLT Admin.</p><p>${customerEnabled ? '<strong>Pruebas privadas de cuentas.</strong> Mi cuenta indica los métodos habilitados. Usa únicamente tu propio correo y datos mínimos para las pruebas autorizadas; los pedidos y repartos siguen siendo simulados.' : '<strong>Registro real pendiente de configuración.</strong> Puedes revisar la bienvenida, formularios y documentos legales. Google, Apple y correo están deshabilitados hasta configurar sus servicios.'} La clave de esta demo no es una cuenta de cliente.</p><nav>${recoveryDrill ? `<a href="${recoveryPath}">Recuperar acceso a Coordinación</a>` : ''}${alertDrill ? `<a href="${alertPagePath}">Probar avisos por correo</a>` : ''}<a href="${cashReviewPath}">Checkout en efectivo · tres sedes</a><a href="${customerOrderDemoPath}">Simulación anterior de Suba</a><a href="/">BOLT Cliente</a><a href="/cuenta">Mi cuenta</a><a href="${adminPreviewPath}">BOLT Admin</a><a href="/conductor">BOLT Conductor</a></nav><ol><li>Envía el pedido de prueba desde BOLT Cliente y guarda su número.</li><li>En BOLT Admin, elige la sede que usaste y el apartado Turbo o Programados, busca el mismo pedido y revisa la reserva en Inventario.</li><li>Vuelve a BOLT Cliente para consultar el seguimiento privado o elegir otra sede.</li></ol><p>Las cuentas del simulador permiten intervenir todos los datos de esta demo. No uses datos personales reales. La ubicación vence: actualiza los conductores libres desde el simulador si no aparecen disponibles.</p><p>La cámara y el GPS requieren permisos del navegador. No equivalen a seguimiento en segundo plano.</p><form method="post" action="/__demo/logout"><button>Salir de la demo</button></form></html>`);
     if (reviewPages.has(pathname)) {
       const page = reviewPages.get(pathname);
       if (!page) return send(res, 404, 'Vista no disponible.');
