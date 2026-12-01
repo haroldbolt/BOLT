@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-yyhGPFNUJJibNfUWwbRnxvNmrxvi9fyrc5tGzdBhLtE='; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<title>Clave de custodia de BOLT</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6f8;color:#241f2b;font:16px/1.5 system-ui,sans-serif}main{max-width:650px;margin:auto;padding:24px 16px 60px}header,section,details{background:white;border:1px solid #dfdfe5;border-radius:18px;padding:20px;margin-bottom:16px}header{border-top:5px solid #bc153b}h1,h2,p{margin:0 0 12px}h1{font-size:1.65rem}h2,summary{font-size:1.2rem;font-weight:700}summary{cursor:pointer}details[open] summary{margin-bottom:16px}label{display:block;margin:14px 0 4px;font-weight:650}input,select,button{width:100%;font:inherit;border:1px solid #767482;border-radius:8px;padding:10px;background:#fff;color:inherit}input[type=checkbox]{width:auto}button{background:#b31639;color:white;border:0;font-weight:bold;margin:16px 0 0;min-height:46px}button:disabled{background:#6d6770}a{color:#97102f;font-weight:bold;overflow-wrap:anywhere}a.download{display:block;padding:10px 0}output{display:block;margin-top:12px;font-weight:600;overflow-wrap:anywhere}code,dd{overflow-wrap:anywhere}dd{margin:0 0 8px}dt{font-weight:650}small{display:block}a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #0d61b4;outline-offset:2px}
+</style>
+<main>
+<header><h1>Clave de custodia de BOLT</h1><p>Cada custodio crea aquí su clave para futuras recuperaciones de Coordinación en la demo. Para la primera vinculación del iPhone, el titular utiliza la autorización de alta que le entrega BOLT.</p><p>La parte privada se guarda en un archivo cifrado que solo tú debes conservar. La ingeniera recibe la parte pública.</p></header>
+<p id="compat" role="status"></p>
+<section aria-labelledby="crear"><h2 id="crear">Crear mi clave</h2>
+<p>Hazlo una sola vez. Una clave nueva requiere verificar y registrar otra vez su parte pública.</p>
+<label for="who">Soy</label><select id="who"><option value="">Elige tu nombre</option><option value="juan-david-herrera">Juan David Herrera</option><option value="marisol-jaramillo">Marisol Jaramillo</option></select>
+<label for="pass">Contraseña para proteger mi archivo</label><input type="password" id="pass" autocomplete="new-password" minlength="12"><small>Usa una frase de al menos 12 caracteres que puedas guardar de forma segura.</small>
+<label for="pass2">Repetir contraseña</label><input type="password" id="pass2" autocomplete="new-password">
+<button type="button" id="make">Crear mi clave</button><output id="created" role="status"></output>
+<div id="downloads" hidden><a id="private" class="download">Guardar mi clave privada cifrada</a><a id="pub" class="download">Guardar clave pública para la ingeniera</a><p>Guarda ambos archivos. En iPhone, Safari puede pedirte confirmar la descarga. Comprueba después que el archivo privado está en Archivos.</p><p>Compara con la ingeniera esta huella de la clave pública por el canal verificado.</p><code id="createdFp"></code></div>
+</section>
+<details><summary>Firmar una solicitud de Coordinación</summary><p>Usa esta sección cuando la ingeniera haya emitido la solicitud oficial y hayan verificado la identidad del titular.</p>
+<label for="request">Archivo original de la solicitud de la demo</label><input type="file" id="request">
+<button type="button" id="review">Revisar solicitud</button><output id="reviewed" role="status"></output>
+<div id="signing" hidden><dl id="facts"></dl>
+<label for="expectedInstallation">Identificador de instalación confirmado con la ingeniera</label><input id="expectedInstallation" autocomplete="off" spellcheck="false"><small>Verifica el identificador por el canal acordado antes de firmar.</small>
+<label for="keyfile">Mi archivo de clave privada cifrada</label><input type="file" id="keyfile">
+<label for="unlock">Contraseña de mi archivo</label><input type="password" id="unlock" autocomplete="off">
+<label><input type="checkbox" id="identified"> Verifiqué al titular por el correo acordado y revisé los datos de esta solicitud.</label>
+<button type="button" id="sign">Firmar con mi clave</button><output id="signed" role="status"></output><a id="sig" hidden>Guardar mi firma para la ingeniera</a></div>
+</details></main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const names = {'juan-david-herrera':'Juan David Herrera','marisol-jaramillo':'Marisol Jaramillo'};
+const utf8 = new TextEncoder();
+const decode = new TextDecoder('utf-8',{fatal:true});
+const account = 'coordinacion@bolt-demo.invalid';
+const iterations = 600000;
+const format = 'BOLT-DEMO-CUSTODIO-V1';
+const urls = new Map();
+let reviewed = null;
+function requireCondition(test, message) { if (!test) throw Error(message); }
+function failure(error, fallback) { return error instanceof Error && error.name === 'Error' && error.message ? error.message : fallback; }
+function bytesTo64(data) { return btoa(String.fromCharCode(...new Uint8Array(data))); }
+function from64(value, maxSize) {
+  requireCondition(typeof value === 'string' && value.length <= maxSize * 2 && /^[A-Za-z0-9+/]*={0,2}$/.test(value), 'Archivo de clave inválido.');
+  const raw = Uint8Array.from(atob(value), char => char.charCodeAt(0));
+  requireCondition(raw.length <= maxSize && bytesTo64(raw) === value, 'Archivo de clave inválido.');
+  return raw;
+}
+async function fingerprint(data) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)), byte => byte.toString(16).padStart(2,'0')).join('');
+}
+function aad(person, spki) { return utf8.encode(JSON.stringify([format,person,spki])); }
+async function wrappingKey(password,salt) {
+  const material = await crypto.subtle.importKey('raw',utf8.encode(password),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations},material,{name:'AES-GCM',length:256},false,['wrapKey','unwrapKey']);
+}
+async function makeKey(person,password) {
+  requireCondition(Object.hasOwn(names,person), 'Elige tu nombre.');
+  requireCondition(password.length>=12, 'Usa una contraseña de al menos 12 caracteres.');
+  const pair = await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
+  const publicBytes = new Uint8Array(await crypto.subtle.exportKey('spki',pair.publicKey));
+  const spki = bytesTo64(publicBytes);
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const wrapping = await wrappingKey(password,salt);
+  const encrypted = await crypto.subtle.wrapKey('pkcs8',pair.privateKey,wrapping,{name:'AES-GCM',iv,additionalData:aad(person,spki)});
+  const envelope = {format,person,spki,iterations,salt:bytesTo64(salt),iv:bytesTo64(iv),encrypted:bytesTo64(encrypted)};
+  const pem = '-----BEGIN PUBLIC KEY-----\n'+spki.match(/.{1,64}/g).join('\n')+'\n-----END PUBLIC KEY-----\n';
+  return {envelope,pem,fingerprint:await fingerprint(publicBytes)};
+}
+function parseRequest(bytes,now=Date.now()) {
+  requireCondition(bytes.byteLength>0 && bytes.byteLength<8192,'El archivo de solicitud debe medir menos de 8 KB.');
+  const text = decode.decode(bytes); const data = JSON.parse(text);
+  const keys = ['operation','installation','userId','email','revision','nonce','expires'];
+  requireCondition(data && Object.keys(data).length===keys.length && keys.every(k=>Object.hasOwn(data,k)) &&
+    JSON.stringify(data)+'\n'===text && bytes.byteLength===utf8.encode(text).byteLength, 'Usa el archivo original que emitió BOLT, sin editar.');
+  requireCondition(data.operation==='BOLT-R4-reset-v1' && data.email===account,'Esta herramienta solo firma solicitudes de Coordinación de la demo.');
+  requireCondition(typeof data.installation==='string' && /^[\w.:-]{1,128}$/.test(data.installation) &&
+    typeof data.userId==='string' && /^[\w.:-]{1,128}$/.test(data.userId) &&
+    Number.isSafeInteger(data.revision) && data.revision>=1 && typeof data.nonce==='string' &&
+    /^[\w-]{43}$/.test(data.nonce) && Number.isSafeInteger(data.expires),'Datos de solicitud inválidos.');
+  requireCondition(data.expires>now && data.expires<=now+24*3600*1000+120000,'La solicitud venció o la hora del dispositivo es incorrecta.');
+  return data;
+}
+async function signRequest(bytes,expectedInstallation,envelope,password) {
+  const request = parseRequest(bytes);
+  requireCondition(expectedInstallation===request.installation,'El identificador de instalación debe coincidir con el confirmado por la ingeniera.');
+  requireCondition(envelope?.format===format && Object.hasOwn(names,envelope.person) && envelope.iterations===iterations,'Selecciona el archivo privado creado en esta herramienta.');
+  const salt=from64(envelope.salt,16), iv=from64(envelope.iv,12), spki=from64(envelope.spki,100), encrypted=from64(envelope.encrypted,512);
+  requireCondition(salt.length===16 && iv.length===12,'Archivo de clave inválido.');
+  const wrapping = await wrappingKey(password,salt);
+  const key=await crypto.subtle.unwrapKey('pkcs8',encrypted,wrapping,{name:'AES-GCM',iv,additionalData:aad(envelope.person,envelope.spki)}, {name:'Ed25519'},false,['sign']);
+  const pub=await crypto.subtle.importKey('spki',spki,{name:'Ed25519'},false,['verify']);
+  const sig=await crypto.subtle.sign('Ed25519',key,bytes);
+  requireCondition(await crypto.subtle.verify('Ed25519',pub,sig,bytes),'La clave y la firma no coinciden.');
+  return {[envelope.person]:bytesTo64(sig)};
+}
+function resetLink(id) {
+  if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
+  urls.delete(id); el(id).removeAttribute('href'); el(id).hidden=true;
+}
+function makeDownload(id,filename,body) {
+  resetLink(id);
+  const link=el(id), url=URL.createObjectURL(new Blob([body],{type:'application/octet-stream'}));
+  urls.set(id,url); link.href=url; link.download=filename; link.hidden=false;
+}
+async function fileBytes(id,limit=8192) {
+  const file=el(id).files[0]; requireCondition(file && file.size>0 && file.size<limit,'Elige el archivo correcto antes de continuar.');
+  return new Uint8Array(await file.arrayBuffer());
+}
+function forgetSignature() { resetLink('sig'); el('signed').textContent=''; }
+function forgetReview() {
+  reviewed=null; el('signing').hidden=true; el('identified').checked=false;
+  el('expectedInstallation').value=''; el('unlock').value=''; el('reviewed').textContent=''; forgetSignature();
+}
+function addFact(title,value) {
+  const dt=document.createElement('dt'),dd=document.createElement('dd'); dt.textContent=title; dd.textContent=value; el('facts').append(dt,dd);
+}
+async function onCreate() {
+  el('make').disabled=true; el('created').textContent='Creando clave…';
+  try {
+    requireCondition(el('pass').value===el('pass2').value,'Las contraseñas deben coincidir.');
+    const person=el('who').value;
+    const result=await makeKey(person,el('pass').value);
+    makeDownload('private','bolt-demo-'+person+'-PRIVADA-cifrada.json',JSON.stringify(result.envelope)+'\n');
+    makeDownload('pub','bolt-demo-'+person+'-PUBLICA.pem',result.pem);
+    el('downloads').hidden=false; el('createdFp').textContent=result.fingerprint;
+    el('created').textContent='Clave creada para '+names[person]+'. Guarda primero la clave privada cifrada.';
+    el('pass').value=''; el('pass2').value=''; el('who').disabled=true;
+    el('make').hidden=true;
+  } catch (e) { el('created').textContent=failure(e,'El navegador no pudo crear la clave. Prueba en Safari, Chrome o Edge actualizado.'); }
+  finally { el('make').disabled=false; }
+}
+async function onReview() {
+  forgetReview();
+  try {
+    const bytes=await fileBytes('request'), data=parseRequest(bytes), digest=await fingerprint(bytes);
+    reviewed=bytes; el('facts').replaceChildren(); addFact('Entorno previsto','BOLT Admin · Demo'); addFact('Cuenta',data.email);
+    addFact('Instalación que debe confirmar la ingeniera',data.installation); addFact('Identificador de cuenta',data.userId);
+    addFact('Vigencia hasta (Bogotá)',new Intl.DateTimeFormat('es-CO',{timeZone:'America/Bogota',dateStyle:'medium',timeStyle:'medium'}).format(data.expires));
+    addFact('Huella SHA-256 del archivo',digest); el('signing').hidden=false; el('reviewed').textContent='Comprueba estos datos con la ingeniera.';
+  } catch (e) { el('reviewed').textContent=failure(e,'No se pudo leer la solicitud. Elige el archivo original de BOLT.'); }
+}
+async function onSign() {
+  forgetSignature(); el('sign').disabled=true;
+  try {
+    requireCondition(reviewed && el('identified').checked,'Confirma la identidad del titular y revisa los datos primero.');
+    const bytes=reviewed, expected=el('expectedInstallation').value.trim();
+    const envelope=JSON.parse(decode.decode(await fileBytes('keyfile')));
+    const signature=await signRequest(bytes,expected,envelope,el('unlock').value);
+    requireCondition(reviewed===bytes && el('identified').checked,'La solicitud cambió. Revísala otra vez.');
+    makeDownload('sig','bolt-demo-'+envelope.person+'-firma.json',JSON.stringify(signature)+'\n'); el('unlock').value='';
+    el('signed').textContent='Firma de '+names[envelope.person]+' verificada. Entrega el archivo de firma a la ingeniera.';
+  } catch (e) { el('signed').textContent=failure(e,'No se pudo firmar. Revisa la contraseña y los archivos.'); }
+  finally { el('sign').disabled=false; }
+}
+el('make').addEventListener('click',onCreate); el('review').addEventListener('click',onReview); el('request').addEventListener('change',forgetReview); el('sign').addEventListener('click',onSign);
+for (const id of ['keyfile','identified','expectedInstallation']) el(id).addEventListener('input',forgetSignature);
+if (!globalThis.crypto?.subtle || !globalThis.isSecureContext) {
+  el('make').disabled=true; el('review').disabled=true; el('compat').textContent='Abre esta página en Safari, Chrome o Edge actualizado usando el enlace HTTPS de la demo o un archivo local en tu computador.';
+}
+</script>
+</html>

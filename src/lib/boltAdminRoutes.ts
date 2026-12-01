@@ -36,6 +36,7 @@ type Actor = {
   id: string;
   name: string;
   email: string;
+  mfaMethod?: 'email';
   role: 'COORDINACION' | 'SEDE';
   storeIds: string[];
   canConfirm: boolean;
@@ -90,7 +91,7 @@ type Options = {
   };
 };
 
-function sessionActor({ email: _email, ...actor }: Actor) {
+function sessionActor({ email: _email, mfaMethod: _mfaMethod, ...actor }: Actor) {
   return actor;
 }
 
@@ -268,6 +269,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     if (!coordinator && !stores.length) return null;
     return {
       id: staff.userId, name: staff.name, email: staff.email, role: coordinator ? 'COORDINACION' : 'SEDE',
+      ...(staff.mfaMethod && { mfaMethod: staff.mfaMethod }),
       ...(staff.rotationRecommended && { rotationRecommended: true }),
       storeIds: stores.map(store => store.id), canConfirm: true, canAdjustInventory: coordinator, canAdjustPrices: coordinator,
     };
@@ -346,6 +348,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
       stores: stores.map(({ id, name }) => ({ id, name })),
       profiles: options.demo && demoProfilesEnabled() ? demoProfiles : [],
       mfaRequired: options.adminAuth.isMfaRequired(),
+      ...(actor?.mfaMethod && {mfaMethod:actor.mfaMethod}),
     });
   });
 

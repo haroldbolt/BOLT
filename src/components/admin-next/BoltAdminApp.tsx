@@ -473,7 +473,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   });
 
   return <div className="bolt-admin ba-shell">
-    {token && <AdminMfaStepUp token={token} onVerified={() => setNotice('Identidad verificada. Puedes volver a guardar el cambio.')} />}
+    {token && <AdminMfaStepUp token={token} method={session.mfaMethod} onVerified={() => setNotice('Identidad verificada. Puedes volver a guardar el cambio.')} />}
     <aside className="ba-sidebar">
       <Brand />
       <nav aria-label="BOLT Admin">
@@ -698,7 +698,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
             </dl>
             <button type="button" className="ba-btn ba-btn-secondary" disabled={busy} onClick={signOut}><LogOut size={16} /> Cerrar sesión</button>
           </section>
-          {session.mfaRequired && token && <div className="ba-panel ba-permissions"><AdminMfaMaintenance token={token} /></div>}
+          {session.mfaRequired && session.mfaMethod !== 'email' && token && <div className="ba-panel ba-permissions"><AdminMfaMaintenance token={token} /></div>}
           {isDemo && session.profiles.length > 0 && <section className="ba-panel ba-permissions"><div className="ba-panel-head"><div><h2>Perfiles de prueba</h2><p>Cambia de perfil para verificar qué puede consultar y hacer cada sede.</p></div></div>
             <div className="ba-profiles">{session.profiles.map(profile => <button type="button" key={profile.id} className="ba-profile" disabled={busy} onClick={() => switchProfile(profile.id)}>
               <span className="ba-symbol">{profile.role === 'COORDINACION' ? <ShieldCheck size={17} /> : <Building2 size={17} />}</span><span><strong>{profile.name}</strong><small>{profile.role === 'COORDINACION' ? 'Todas las sedes' : 'Acceso de sede'}</small></span><ArrowRight size={16} />

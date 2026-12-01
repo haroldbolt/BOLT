@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Express, Request, Response } from 'express';
+import type { Express, Request, Response, NextFunction } from 'express';
 import { AdminMfaError } from './adminMfa';
 import type { AdminAuthService } from './adminAuthService';
 import { RateWindow } from './apiRateLimit';
@@ -29,10 +29,15 @@ export function authorizeRecentMfa(auth: RecentProof, req: Request, res: Respons
     return false;
   }
   if (!auth.hasRecentMfa(token)) {
-    res.status(403).json({ code: 'MFA_RECENT_REQUIRED', error: 'Vuelve a verificar tu autenticador para realizar esta operación.' });
+    res.status(403).json({ code: 'MFA_RECENT_REQUIRED', error: actor.mfaMethod === 'email'
+      ? 'Vuelve a verificar tu correo para realizar esta operación.' : 'Vuelve a verificar tu autenticador para realizar esta operación.' });
     return false;
   }
   return true;
+}
+
+function asynchronous(handler: (req: Request, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response, next: NextFunction) => { void handler(req, res).catch(next); };
 }
 
 export function mountStaffMfa(app: Express, auth: AdminAuthService) {
@@ -60,15 +65,38 @@ export function mountStaffMfa(app: Express, auth: AdminAuthService) {
       return res.status(400).json({ error: 'Completa el reto y la autorización de enrolamiento.' });
     res.json(auth.beginMfaEnrollment(challenge, ticket ?? ''));
   });
-  app.post(base + '/verify', (req, res) => {
+  app.post(base + '/verify', asynchronous(async (req, res) => {
     const { challenge, code } = req.body ?? {};
     auditOnResponse(res, 'verify_challenge');
     if (!validValue(challenge) || !validValue(code)) return res.status(400).json({ error: 'Completa el reto y el código de verificación.' });
-    const result = auth.completeMfa(challenge, code);
+    const result = await auth.verifyForRequest(challenge, code, req.ip || req.socket.remoteAddress || 'unknown');
     res.status(result.mfa ? 202 : 200).json(result.mfa ? { mfa: result.mfa } : {
       ...staffSessionResponse(req, res, result.token!, old => auth.logout(old)), user: result.user, ...(result.backupCodes && { backupCodes: result.backupCodes }),
     });
-  });
+  }));
+  if (auth.demoEmailEnabled()) {
+    app.post(base + '/email/resend', asynchronous(async (req, res) => {
+      if (!validValue(req.body?.challenge)) return res.status(400).json({error:'Indica el reto de verificación.'});
+      const mfa = await auth.resendEmail(req.body.challenge, req.ip || req.socket.remoteAddress || 'unknown', staffToken(req));
+      res.status(202).json({mfa});
+    }));
+    app.post(base + '/email/verify', (req, res) => {
+      const {challenge, code} = req.body ?? {};
+      if (!validValue(challenge) || !validValue(code)) return res.status(400).json({error:'Indica el reto y el código del correo.'});
+      const result = auth.verifyEmailLogin(challenge, code);
+      res.json({...staffSessionResponse(req, res, result.token!, old => auth.logout(old)), user:result.user});
+    });
+    app.post(base + '/email/step-up/start', asynchronous(async (req, res) => {
+      const mfa = await auth.startEmailStepUp(staffToken(req) ?? '', req.ip || req.socket.remoteAddress || 'unknown');
+      res.status(202).json({mfa});
+    }));
+    app.post(base + '/email/step-up/verify', (req, res) => {
+      const {challenge, code} = req.body ?? {};
+      if (!validValue(challenge) || !validValue(code)) return res.status(400).json({error:'Indica el reto y el código del correo.'});
+      auth.verifyEmailStepUp(staffToken(req) ?? '', challenge, code);
+      res.status(204).end();
+    });
+  }
   app.post(base + '/step-up', (req, res) => {
     const token = staffToken(req);
     const actor = auth.verifyStaffSession(token);
