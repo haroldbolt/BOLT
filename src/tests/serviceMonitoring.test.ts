@@ -179,7 +179,9 @@ test('La ráfaga de rechazos de credenciales agrupa solo POST de acceso y avisa 
   now += 60000;
   post('/api/v1/driver/auth/login');
   assert.equal(logs.length, 0);
-  for (let i = 0; i < 8; i++) post('/api/v1/auth/login');
+  post('/api/v1/auth/mfa/email/verify');
+  post('/api/v1/auth/mfa/email/step-up/verify');
+  for (let i = 0; i < 2; i++) post('/api/v1/auth/login');
   await tick();
   const event = { service:'bolt-pets', timestamp:new Date(now).toISOString(), signal:'auth_rejections_burst', area:'auth' };
   assert.deepEqual(notices, [event]);

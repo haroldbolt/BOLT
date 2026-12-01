@@ -103,6 +103,14 @@ if (reviewStaffFile) {
   childEnv.BOLT_DEMO_R4_STAFF = '1';
   childEnv.BOLT_ADMIN_MFA_REQUIRED = '1';
   childEnv.BOLT_ADMIN_MFA_KEY = process.env.BOLT_ADMIN_MFA_KEY;
+  if (process.env.BOLT_DEMO_COORD_EMAIL_LOGIN === '1') {
+    if (!firstPartySessions) throw Error('El ingreso de Coordinación por correo requiere sesiones privadas de la demo.');
+    childEnv.BOLT_DEMO_COORD_EMAIL_LOGIN = '1';
+    for (const name of ['BOLT_DEMO_COORDINATION_EMAIL_TO', 'BOLT_RESEND_API_KEY', 'BOLT_CUSTOMER_MAIL_FROM']) {
+      if (!process.env[name]) throw Error('Completa el destinatario y el remitente de Coordinación en la demo.');
+      childEnv[name] = process.env[name];
+    }
+  }
   if (firstPartySessions && process.env.BOLT_DEMO_R6_DRILL === '1') childEnv.BOLT_DEMO_R6_DRILL = '1';
   if (firstPartySessions && process.env.BOLT_DEMO_R5_DRIVER_KEY) childEnv.BOLT_DEMO_R5_DRIVER_KEY = process.env.BOLT_DEMO_R5_DRIVER_KEY;
 }

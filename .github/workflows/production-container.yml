@@ -58,6 +58,7 @@ jobs:
           export BOLT_TEST_SCREENSHOTS="$RUNNER_TEMP/bolt-capturas"
           node src/tests/adminBootstrapScreens.browser.mjs
           node src/tests/adminMfaScreens.browser.mjs
+          node src/tests/adminEmailCodeScreens.browser.mjs
           node src/tests/firstPartyScreens.browser.mjs
           node src/tests/adminAlertDrill.browser.mjs
           node --import tsx src/tests/threeStoreCashBrowser.mjs
