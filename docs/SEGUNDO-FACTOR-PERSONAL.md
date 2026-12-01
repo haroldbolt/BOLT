@@ -13,6 +13,14 @@ Abre **BOLT Admin** en `/admin/nuevo/`. Entra con la clave de la reunión cuando
 
 El QR se genera en el navegador. La semilla, los respaldos y las autorizaciones de vinculación son personales. Entrega la autorización al titular por un canal independiente después de acreditar su identidad.
 
+### Ingreso por correo de Coordinación en la demo
+
+El responsable de la demo puede habilitar este método para su cuenta de Coordinación. En Railway, configura `BOLT_DEMO_COORD_EMAIL_LOGIN=1` y `BOLT_DEMO_COORDINATION_EMAIL_TO` con el buzón previamente acreditado. La demo usa su remitente verificado `BOLT_CUSTOMER_MAIL_FROM` y su credencial de servidor `BOLT_RESEND_API_KEY`. Se requieren el volumen marcado de la demo, las cuentas R4 y las sesiones de primera parte.
+
+El titular entra con su usuario y contraseña y escribe los seis dígitos recibidos en el mismo intento de ingreso. El código vence a los cinco minutos. Reenviarlo sustituye al anterior. Hay una espera mínima de treinta segundos entre envíos y límites de envíos e intentos. Si la cuenta ya vinculó un autenticador, en la primera transición BOLT pide ese factor antes de enviar el código por correo. En caso de pérdida del factor se utiliza el procedimiento de recuperación autorizado. Las operaciones que exigen verificación reciente también solicitan un código, a petición del titular.
+
+Tras la primera verificación de correo, el fichero de personal adopta la versión 3.1.0 y vincula el método al buzón configurado. Antes de esa adopción se puede volver al arranque anterior con el almacén 3.0.0. Después, una reversión debe mantener un lector compatible con 3.1.0 y el buzón vinculado. Cambiar el destinatario en Railway no transfiere la titularidad. Conserva el volumen actual y sus movimientos. La configuración de producción y las cuentas de operadores usan sus procedimientos habituales.
+
 ## Activación por instalación
 
 La rama admite despliegue progresivo. Para exigir MFA configura `BOLT_ADMIN_MFA_REQUIRED=1` y una clave exclusiva de 32 bytes aleatorios, en Base64, en `BOLT_ADMIN_MFA_KEY` en el gestor de secretos del servidor. Conserva la clave fuera de Git y separada de la copia recuperable del volumen. El lector reconoce las versiones anteriores del almacén de personal. La primera activación conserva usuarios y sedes en el formato 3 e invalida las sesiones del proceso anterior. Un almacén activado exige la misma clave después de reiniciar, aunque se quite la bandera.

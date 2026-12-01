@@ -22,7 +22,10 @@ const maxAttemptsPerHour = 12;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const methods = new Set(['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']);
 const latencyBucketsMs = [100, 500, 1000, 5000];
-const credentialRoutes = new Set(['/api/v1/auth/login', '/api/v1/auth/mfa/verify', '/api/v1/driver/auth/login']);
+const credentialRoutes = new Set([
+  '/api/v1/auth/login', '/api/v1/auth/mfa/verify', '/api/v1/driver/auth/login',
+  '/api/v1/auth/mfa/email/verify', '/api/v1/auth/mfa/email/step-up/verify',
+]);
 
 // Paths, dynamic IDs, query parameters, exceptions and bodies must never become metric labels.
 function areaFor(route: string, method: string): Area {

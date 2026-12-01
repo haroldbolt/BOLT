@@ -64,6 +64,7 @@ import { providerRouteLimit } from './src/lib/providerQuota';
 import { mountWompiLookup } from './src/lib/wompiLookup';
 import { ordersRepository } from './src/lib/ordersRepository';
 import { AdminAuthService } from './src/lib/adminAuthService';
+import { createDemoCoordinationEmail } from './src/lib/demoCoordinationEmail';
 import { authorizeRecentMfa, mountStaffMfa, sendStaffMfaError, staffToken } from './src/lib/staffMfaRoutes';
 import { clearSessionCookie, firstPartySessionsEnabled, selectedStaffOrder, staffSessionResponse } from './src/lib/firstPartySession';
 import { catalogRepository } from './src/lib/catalogRepository';
@@ -219,8 +220,18 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     ? path.join(process.cwd(), '.bolt-private', 'r4-staff', 'persisted-admin-auth.json') : undefined;
   if (reviewStaffFile && (!fs.lstatSync(reviewStaffFile).isFile() || process.env.BOLT_ADMIN_MFA_REQUIRED !== '1'))
     throw Error('El acceso del personal de prueba requiere recuperar su almacén privado.');
+  let demoEmail;
+  if (reviewStaffFile && process.env.BOLT_DEMO_COORD_EMAIL_LOGIN === '1') {
+    const marker = (name: string) => JSON.parse(fs.readFileSync(path.join(process.cwd(), '.bolt-private', name), 'utf8'));
+    const hosted = marker('hosted-demo.json'), staff = marker('r4-staff-required.json');
+    const keyId = crypto.createHash('sha256').update(Buffer.from(process.env.BOLT_ADMIN_MFA_KEY || '', 'base64')).digest('hex');
+    if (!firstPartySessionsEnabled() || process.env.BOLT_SESSION_ENV !== 'demo' ||
+        hosted.kind !== 'BOLT_MEETING_DEMO' || hosted.version !== 1 || staff.kind !== 'BOLT_R4_STAFF_REVIEW' ||
+        staff.version !== 1 || staff.keyId !== keyId) throw Error('No se pudo verificar la instalación de ensayo de Coordinación.');
+    demoEmail = {recipient:process.env.BOLT_DEMO_COORDINATION_EMAIL_TO ?? '', service:() => createDemoCoordinationEmail(process.env)};
+  }
   const adminAuthService = new AdminAuthService(reviewStaffFile, isDispatchSimulation
-    ? { mode: 'isolated' } : { mode: 'managed', env: process.env });
+    ? { mode: 'isolated', demoEmail } : { mode: 'managed', env: process.env });
   if(isDispatchSimulation && adminAuthService.isSetupRequired()) {const fixture=JSON.parse(fs.readFileSync(path.join(process.cwd(),'.bolt-private','dispatch-simulation.json'),'utf8'));adminAuthService.setupMasterAdmin({...fixture.admin,name:'Administración simulada'});}
   catalogOperations.initializeOrderTracking();
   // Register newly introduced demo variants on startup, before any read-only quote can reach them.
@@ -1524,7 +1535,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     });
   });
 
-  app.post('/api/v1/auth/login', (req: Request, res: Response) => {
+  app.post('/api/v1/auth/login', async (req: Request, res: Response, next: NextFunction) => {
     const { email, password } = req.body || {};
     if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password.trim()) {
       return res.status(400).json({ error: 'Proporciona correo y contraseña.' });
@@ -1532,7 +1543,10 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if (adminAuthService.setupState() === 'recovery-required') {
       return res.status(503).json({ code: 'ADMIN_RECOVERY_REQUIRED', error: 'La instalación administrativa requiere recuperación autorizada.' });
     }
-    const result = adminAuthService.login(email, password);
+    let result;
+    try {
+      result = await adminAuthService.loginForRequest(email, password, req.ip || req.socket.remoteAddress || 'unknown');
+    } catch (error) { return next(error); }
     if (!result.success) {
       return res.status(result.status ?? 401).json({ error: result.error });
     }

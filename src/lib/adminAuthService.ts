@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { atomicJson } from './fulfillmentStorage';
 import { firstPartySessionsEnabled, staffIdleMs, staffLifetimeMs } from './firstPartySession';
 import { AdminBootstrap, type AdminBinding } from './adminBootstrap';
+import type { DemoCoordinationEmail } from './demoCoordinationEmail';
 import { AdminMfaError, StaffMfa, type StaffFactor, type PublicMfaChallenge } from './adminMfa';
 
 export interface AdminUser {
@@ -19,6 +20,7 @@ export interface AdminUser {
   lastLoginAt?: string;
   mfa?: StaffFactor;
   credentialRevision?: number;
+  demoEmailBinding?: string;
 }
 
 export interface AdminSession {
@@ -30,24 +32,27 @@ export interface AdminSession {
   rotationRecommended?: boolean;
   createdAt: string;
   expiresAt: string;
+  mfaMethod?: 'email';
   verificationLevel?: 'password' | 'mfa';
   lastActiveAt?: number;
   mfaVerifiedAt?: number;
   credentialRevision?: number;
 }
 
-type AuthMode = { mode: 'managed'; env: NodeJS.ProcessEnv; offlineBootstrap?: true } | { mode: 'isolated'; env?: NodeJS.ProcessEnv; now?: () => number };
+const DEMO_COORDINATOR = 'coordinacion@bolt-demo.invalid';
+type EmailConfig = { service: DemoCoordinationEmail | (() => DemoCoordinationEmail); recipient: string };
+type AuthMode = { mode: 'managed'; env: NodeJS.ProcessEnv; offlineBootstrap?: true } | { mode: 'isolated'; env?: NodeJS.ProcessEnv; now?: () => number; demoEmail?: EmailConfig };
 type SetupState = 'open' | 'closed' | 'recovery-required';
 const RECOVERY = 'Almacenamiento de administración pendiente de recuperación. Recupera la copia autorizada antes de iniciar.';
 
 const AUTH_FILE_PATH = path.join(process.cwd(), 'src', 'data', 'persisted-admin-auth.json');
 const SESSION_DURATION_HOURS = 24;
 
-type PublicAdmin = Omit<AdminUser, 'passwordHash' | 'salt' | 'mfa' | 'credentialRevision'>;
+type PublicAdmin = Omit<AdminUser, 'passwordHash' | 'salt' | 'mfa' | 'credentialRevision' | 'demoEmailBinding'>;
 
 export interface AdminLoginResult {
   success: boolean; user?: PublicAdmin; token?: string; error?: string; status?: number;
-  mfa?: PublicMfaChallenge; backupCodes?: string[];
+  mfa?: PublicMfaChallenge | Awaited<ReturnType<DemoCoordinationEmail['start']>>; backupCodes?: string[];
 }
 
 function auditMfa(action: string, actor: string, result: 'ok' | 'denied', extra?: object) {
@@ -64,8 +69,9 @@ function publicAdmin(user: AdminUser): PublicAdmin {
 }
 
 export function parseAdminAccounts(data: any): Map<string, AdminUser> {
-  if (!['1.0.0','2.0.0','3.0.0'].includes(data?.version) || !Array.isArray(data.admins) || !data.admins.length) throw Error('Invalid account list');
-  if (data.version === '3.0.0' && (data.mfaRequired !== true || !/^[a-f0-9]{64}$/.test(data.mfaKeyId))) throw Error('Invalid MFA storage');
+  if (!['1.0.0','2.0.0','3.0.0','3.1.0'].includes(data?.version) || !Array.isArray(data.admins) || !data.admins.length) throw Error('Invalid account list');
+  const mfaStore = data.version === '3.0.0' || data.version === '3.1.0';
+  if (mfaStore && (data.mfaRequired !== true || !/^[a-f0-9]{64}$/.test(data.mfaKeyId))) throw Error('Invalid MFA storage');
   const accounts = new Map<string, AdminUser>();
   const ids = new Set<string>();
   for (const account of data.admins) {
@@ -78,11 +84,16 @@ export function parseAdminAccounts(data: any): Map<string, AdminUser> {
       throw Error('Invalid account record');
     }
     if (account.credentialRevision !== undefined && (!Number.isSafeInteger(account.credentialRevision) || account.credentialRevision < 1)) throw Error('Invalid credential revision');
-    if (Object.hasOwn(account, 'mfa') && data.version !== '3.0.0') throw Error('Incompatible MFA storage');
+    if (Object.hasOwn(account, 'demoEmailBinding') && (data.version !== '3.1.0' || data.bootstrap ||
+        account.email !== DEMO_COORDINATOR || account.role !== 'ADMINISTRADOR' || account.storeId ||
+        typeof account.demoEmailBinding !== 'string' || !/^[a-f0-9]{64}$/.test(account.demoEmailBinding) ||
+        !account.mfa || Object.keys(account.mfa).some(key => key !== 'revision'))) throw Error('Invalid demo email factor');
+    if (Object.hasOwn(account, 'mfa') && !mfaStore) throw Error('Incompatible MFA storage');
     ids.add(account.id);
     accounts.set(account.email.toLowerCase(), account);
   }
   if (!data.admins.some((account: AdminUser) => account.role === 'ADMINISTRADOR')) throw Error('Missing coordinator');
+  if (data.version === '3.1.0' && !accounts.get(DEMO_COORDINATOR)?.demoEmailBinding) throw Error('Missing demo email factor');
   return accounts;
 }
 
@@ -93,6 +104,8 @@ export class AdminAuthService {
   private factor!: StaffMfa;
   private readonly now: () => number;
   private readonly firstParty: boolean;
+  private mailService?: DemoCoordinationEmail;
+  private readonly mailboxIdentity?: string;
 
   private control?: AdminBootstrap;
   private binding?: AdminBinding;
@@ -101,6 +114,10 @@ export class AdminAuthService {
   constructor(private authFile = AUTH_FILE_PATH, private access: AuthMode = { mode: 'managed', env: process.env }) {
     this.firstParty = firstPartySessionsEnabled(access.env ?? process.env);
     this.now = access.mode === 'isolated' && access.now ? access.now : Date.now;
+    if (access.mode === 'isolated' && access.demoEmail) {
+      this.mailboxIdentity = crypto.createHash('sha256').update('bolt-demo-coordinacion\0')
+        .update(access.demoEmail.recipient.trim().toLowerCase()).digest('hex');
+    }
     try {
       this.factor = new StaffMfa(access.env ?? process.env, this.now,
         email => this.admins.get(email.toLowerCase()), (email, mfa, loginCompleted) => {
@@ -132,7 +149,8 @@ export class AdminAuthService {
     const raw = fs.readFileSync(this.authFile, 'utf8');
     const data = JSON.parse(raw);
     const accounts = parseAdminAccounts(data);
-    if (data.version === '3.0.0') {
+    const mfaStore = data.version === '3.0.0' || data.version === '3.1.0';
+    if (mfaStore) {
       this.factor.resume(data.mfaKeyId);
       for (const owner of accounts.values()) this.factor.inspect(owner);
     }
@@ -151,11 +169,11 @@ export class AdminAuthService {
       if (!owner) throw Error(RECOVERY);
       if (data.version === '1.0.0') this.saveToDisk(accounts);
       this.control.complete(binding, owner.email);
-    } else if (data.version !== '1.0.0' && (data.version !== '3.0.0' || data.bootstrap)) {
+    } else if (data.version !== '1.0.0' && (!mfaStore || data.bootstrap)) {
       throw Error(RECOVERY);
     }
     this.admins = accounts;
-    if (this.factor.required && data.version !== '3.0.0') this.saveToDisk(accounts);
+    if (this.factor.required && !mfaStore) this.saveToDisk(accounts);
   }
 
   private matchesDisk() {
@@ -194,7 +212,7 @@ export class AdminAuthService {
     try {
       if (!this.matchesDisk()) throw Error(RECOVERY);
       atomicJson(this.authFile, this.factor.required
-        ? {...data, version:'3.0.0', mfaRequired:true, mfaKeyId:this.factor.keyId} : data);
+        ? {...data, version:accounts.get(DEMO_COORDINATOR)?.demoEmailBinding ? '3.1.0' : '3.0.0', mfaRequired:true, mfaKeyId:this.factor.keyId} : data);
       this.diskIdentity = fs.lstatSync(this.authFile);
     } catch {
       // A failure after rename can leave a committed file. Reload on restart before granting access.
@@ -304,27 +322,68 @@ export class AdminAuthService {
     return {success:true, user:publicAdmin(newAdmin), token:this.createSession(newAdmin)};
   }
 
-  public login(email: string, password: string): AdminLoginResult {
+  private passwordOwner(email: string, password: string): AdminUser | undefined {
     this.requireStorage();
 
     const normalizedEmail = email.trim().toLowerCase();
     const admin = this.admins.get(normalizedEmail);
 
-    if (!admin) {
-      return { success: false, error: 'Credenciales inválidas. Verifica tu correo y contraseña.' };
-    }
+    if (!admin) return undefined;
 
     const computedHash = this.hashPassword(password.trim(), admin.salt);
     const hashBuffer = Buffer.from(computedHash, 'hex');
     const storedBuffer = Buffer.from(admin.passwordHash, 'hex');
 
-    if (hashBuffer.length !== storedBuffer.length || !crypto.timingSafeEqual(hashBuffer, storedBuffer)) {
-      return { success: false, error: 'Credenciales inválidas. Verifica tu correo y contraseña.' };
-    }
+    return hashBuffer.length === storedBuffer.length && crypto.timingSafeEqual(hashBuffer, storedBuffer) ? admin : undefined;
+  }
 
+  private emailService(): DemoCoordinationEmail {
+    if (this.access.mode !== 'isolated' || !this.access.demoEmail)
+      throw new AdminMfaError(404, 'MFA_EMAIL_DISABLED', 'El acceso por correo no está habilitado.');
+    const source = this.access.demoEmail.service;
+    return this.mailService ??= typeof source === 'function' ? source() : source;
+  }
+
+  private emailCandidate(owner: AdminUser) {
+    return this.mailboxIdentity && this.factor.required && owner.email === DEMO_COORDINATOR &&
+      owner.role === 'ADMINISTRADOR' && !owner.storeId;
+  }
+
+  private firstEmailEnrollment(owner: AdminUser) {
+    return this.emailCandidate(owner) && !owner.mfa?.factor && !!owner.mfa?.enrollment && !owner.mfa.reset && !owner.lastLoginAt;
+  }
+
+  private usesEmail(owner: AdminUser) {
+    return this.emailCandidate(owner) && !!owner.demoEmailBinding && owner.demoEmailBinding === this.mailboxIdentity;
+  }
+
+  private revisionForEmail(owner: AdminUser) {
+    // Scope the proof to the account, password version, MFA state and the selected mailbox.
+    return crypto.createHash('sha256').update(JSON.stringify([owner.id, owner.salt, owner.passwordHash,
+      credentialRevision(owner), owner.demoEmailBinding, this.mailboxIdentity])).digest('hex');
+  }
+
+  public async loginForRequest(email: string, password: string, ip: string): Promise<AdminLoginResult> {
+    const admin = this.passwordOwner(email, password);
+    if (admin && (this.firstEmailEnrollment(admin) || this.usesEmail(admin))) {
+      this.mfaOwner(admin.email);
+      const mfa = await this.emailService().start({email:admin.email, revision:this.revisionForEmail(admin), purpose:'login'}, ip);
+      return { success:true, mfa };
+    }
+    return this.afterPassword(admin);
+  }
+
+  public login(email: string, password: string): AdminLoginResult {
+    return this.afterPassword(this.passwordOwner(email, password));
+  }
+
+  private afterPassword(admin: AdminUser | undefined): AdminLoginResult {
+    if (!admin) return { success:false, error:'Credenciales inválidas. Verifica tu correo y contraseña.' };
+    if (admin.demoEmailBinding || this.firstEmailEnrollment(admin))
+      throw new AdminMfaError(503,'DEMO_EMAIL_UNAVAILABLE','El acceso por correo de Coordinación requiere atención.');
     if (this.factor.required) return { success:true, mfa:this.factor.start(admin) };
     const updated = { ...admin, lastLoginAt: new Date(this.now()).toISOString() };
-    this.saveToDisk(new Map(this.admins).set(normalizedEmail, updated));
+    this.saveToDisk(new Map(this.admins).set(admin.email.toLowerCase(), updated));
     return { success: true, token: this.createSession(updated), user: publicAdmin(updated) };
   }
 
@@ -339,6 +398,7 @@ export class AdminAuthService {
 
     const session: AdminSession = {
       userId: admin.id,
+      ...(this.usesEmail(admin) && {mfaMethod:'email' as const}),
       email: admin.email,
       name: admin.name,
       role: admin.role,
@@ -379,7 +439,7 @@ export class AdminAuthService {
     const owner = this.admins.get(session.email.toLowerCase());
     if (!owner || this.sessionExpired(session, this.now()) ||
         ((this.firstParty || this.factor.required) && session.credentialRevision !== credentialRevision(owner)) ||
-        (this.factor.required && (session.mfaVerifiedAt === undefined || !owner.mfa?.factor))) {
+        (this.factor.required && (session.mfaVerifiedAt === undefined || (session.mfaMethod === 'email' ? !this.usesEmail(owner) : !owner.mfa?.factor)))) {
       this.activeSessions.delete(digest);
       return null;
     }
@@ -387,6 +447,8 @@ export class AdminAuthService {
     if (activity && this.firstParty) session.lastActiveAt = this.now();
     return session;
   }
+
+  public demoEmailEnabled() { return this.access.mode === 'isolated' && !!this.access.demoEmail && this.factor.required; }
 
   public isMfaRequired() { return !this.storageAvailable || this.factor.required; }
 
@@ -400,6 +462,7 @@ export class AdminAuthService {
   /** These three operations are offline-only. The runtime exposes no issuance/reset endpoint. */
   public issueMfaEnrollment(email: string) {
     const owner = this.mfaOwner(email);
+    if (owner.demoEmailBinding) throw new AdminMfaError(409,'MFA_ALREADY_LINKED','La cuenta ya tiene un factor vinculado.');
     const ticket = this.factor.issue(owner);
     auditMfa('enrollment-ticket',owner.id,'ok');
     return ticket;
@@ -426,10 +489,32 @@ export class AdminAuthService {
     return this.factor.begin(challenge,ticket);
   }
 
-  public completeMfa(challenge: string, code: string): AdminLoginResult {
+  private verifyLegacyFactor(challenge: string, code: string) {
     if (this.setupState() !== 'closed') throw Error(RECOVERY);
-    const result = this.factor.complete(challenge,code);
-    const owner = this.mfaOwner(result.email);
+    return this.factor.complete(challenge, code, owner => !this.emailCandidate(this.mfaOwner(owner.email)));
+  }
+
+  public async verifyForRequest(challenge: string, code: string, ip: string): Promise<AdminLoginResult> {
+    const proof = this.verifyLegacyFactor(challenge,code);
+    const owner = this.mfaOwner(proof.email);
+    if (this.emailCandidate(owner) && owner.mfa?.factor) {
+      if (proof.mfa) auditMfa('backup-redeemed',owner.id,'ok');
+      // The previous factor remains in place until the mailbox proof is also accepted.
+      const mfa = await this.emailService().start({email:owner.email, revision:this.revisionForEmail(owner), purpose:'login'}, ip);
+      return {success:true, mfa};
+    }
+    return this.afterLegacyProof(proof, owner);
+  }
+
+  public completeMfa(challenge: string, code: string): AdminLoginResult {
+    const proof = this.verifyLegacyFactor(challenge,code);
+    const owner = this.mfaOwner(proof.email);
+    if (this.emailCandidate(owner))
+      throw new AdminMfaError(403,'MFA_EMAIL_REQUIRED','Completa también la verificación por correo.');
+    return this.afterLegacyProof(proof, owner);
+  }
+
+  private afterLegacyProof(result: ReturnType<StaffMfa['complete']>, owner: AdminUser): AdminLoginResult {
     if (result.mfa) {
       auditMfa('backup-redeemed',owner.id,'ok');
       return {success:true,mfa:result.mfa};
@@ -437,6 +522,56 @@ export class AdminAuthService {
     auditMfa(result.backupCodes ? 'enrolled' : 'verified',owner.id,'ok');
     return { success:true, user:publicAdmin(owner), token:this.createSession(owner,this.now()),
       ...(result.backupCodes && {backupCodes:result.backupCodes}) };
+  }
+
+  private boundEmailOwner(challenge: string, token?: string, purpose?: 'login' | 'step-up') {
+    const binding = this.emailService().bindingFor(challenge);
+    const owner = this.mfaOwner(binding.email);
+    if (!this.emailCandidate(owner) || (purpose && binding.purpose !== purpose) ||
+        this.revisionForEmail(owner) !== binding.revision)
+      throw new AdminMfaError(401,'MFA_EMAIL_INVALID','Vuelve a iniciar la verificación.');
+    if (binding.purpose === 'step-up') {
+      const session = this.verifyStaffSession(token);
+      if (!token || session?.mfaMethod !== 'email' || session.userId !== owner.id ||
+          binding.sessionBinding !== crypto.createHash('sha256').update(token).digest('hex'))
+        throw new AdminMfaError(401,'MFA_SESSION','Inicia sesión de nuevo.');
+    }
+    return owner;
+  }
+
+  public resendEmail(challenge: string, ip: string, token?: string) {
+    this.boundEmailOwner(challenge, token);
+    return this.emailService().resend(challenge, ip);
+  }
+
+  public verifyEmailLogin(challenge: string, code: string): AdminLoginResult {
+    const owner = this.boundEmailOwner(challenge, undefined, 'login');
+    this.emailService().verify(challenge, code);
+    const enrolling = !owner.demoEmailBinding;
+    const updated = { ...owner, demoEmailBinding:this.mailboxIdentity,
+      mfa:enrolling ? {revision:credentialRevision(owner)+1} : owner.mfa,
+      lastLoginAt:new Date(this.now()).toISOString() };
+    this.saveToDisk(new Map(this.admins).set(owner.email, updated));
+    auditMfa(enrolling ? 'demo-email-linked' : 'demo-email-verified',owner.id,'ok');
+    return {success:true, user:publicAdmin(updated), token:this.createSession(updated,this.now())};
+  }
+
+  public startEmailStepUp(token: string, ip: string) {
+    const session = this.verifyStaffSession(token);
+    if (session?.mfaMethod !== 'email') throw new AdminMfaError(401,'MFA_SESSION','Inicia sesión de nuevo.');
+    const owner = this.mfaOwner(session.email);
+    return this.emailService().start({email:owner.email, revision:this.revisionForEmail(owner), purpose:'step-up',
+      sessionBinding:crypto.createHash('sha256').update(token).digest('hex')}, ip);
+  }
+
+  public verifyEmailStepUp(token: string, challenge: string, code: string) {
+    const owner = this.boundEmailOwner(challenge, token, 'step-up');
+    const session = this.verifyStaffSession(token);
+    if (!session) throw new AdminMfaError(401,'MFA_SESSION','Inicia sesión de nuevo.');
+    this.emailService().verify(challenge, code);
+    session.mfaVerifiedAt = this.now();
+    if (this.firstParty) session.lastActiveAt = this.now();
+    auditMfa('demo-email-step-up',owner.id,'ok');
   }
 
   public hasRecentMfa(token: string | undefined) {
@@ -458,6 +593,7 @@ export class AdminAuthService {
     if (!this.hasRecentMfa(token)) throw new AdminMfaError(403,'MFA_RECENT_REQUIRED','Verifica tu autenticador de nuevo.');
     const session = this.verifyStaffSession(token)!;
     const owner = this.mfaOwner(session.email);
+    if (owner.demoEmailBinding) throw new AdminMfaError(409,'MFA_EMAIL_METHOD','Coordinación utiliza verificación por correo.');
     const codes = this.factor.renewBackups(owner);
     session.credentialRevision = this.mfaOwner(owner.email).mfa!.revision;
     auditMfa('replace-backups',owner.id,'ok');

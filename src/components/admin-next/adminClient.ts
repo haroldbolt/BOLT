@@ -30,7 +30,7 @@ export interface AdminActor {
 
 export interface AdminMfaChallenge {
   challenge: string;
-  stage: 'enroll' | 'verify';
+  stage: 'enroll' | 'verify' | 'email';
   ticketRequired: boolean;
   expiresAt: string;
 }
@@ -45,6 +45,7 @@ export type StaffSignInResult = StaffSignIn | { mfa: AdminMfaChallenge };
 
 export interface AdminSession {
   mfaRequired?: boolean;
+  mfaMethod?: 'email';
   mode: 'demo' | 'live';
   actor: AdminActor | null;
   stores: { id: string; name: string }[];
@@ -191,6 +192,14 @@ export const boltAdmin = {
     request<{ secret: string; otpauthUri: string }>(`${apiBase}/auth/mfa/enroll`, null, { body: { challenge, ticket }, signal }),
   verifyMfa: (challenge: string, code: string, signal: AbortSignal) =>
     request<StaffSignInResult>(`${apiBase}/auth/mfa/verify`, null, { body: { challenge, code }, signal }),
+  verifyEmailCode: (challenge: string, code: string, signal: AbortSignal) =>
+    request<StaffSignIn>(`${apiBase}/auth/mfa/email/verify`, null, { body: { challenge, code }, signal }),
+  resendEmailCode: (token: string | null, challenge: string, signal: AbortSignal) =>
+    request<{ mfa: AdminMfaChallenge }>(`${apiBase}/auth/mfa/email/resend`, token, { body: { challenge }, signal }),
+  startEmailStepUp: (token: string, signal: AbortSignal) =>
+    request<{ mfa: AdminMfaChallenge }>(`${apiBase}/auth/mfa/email/step-up/start`, token, { body: {}, signal }),
+  verifyEmailStepUp: (token: string, challenge: string, code: string, signal: AbortSignal) =>
+    request<void>(`${apiBase}/auth/mfa/email/step-up/verify`, token, { body: { challenge, code }, signal }),
   stepUp: (token: string, code: string, signal: AbortSignal) =>
     request<void>(`${apiBase}/auth/mfa/step-up`, token, { body: { code }, signal }),
   regenerateBackupCodes: (token: string, signal: AbortSignal) =>
