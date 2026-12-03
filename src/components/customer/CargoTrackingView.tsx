@@ -89,7 +89,7 @@ export function CargoTrackingView({ status, cargoLocation, locationMaxAgeSeconds
     </p>}
     {hasReading && <p className="mt-2 text-sm text-slate-700">
       {fresh ? 'Ubicación actualizada' : 'Última posición registrada'} a las{' '}
-      <time dateTime={new Date(timestamp).toISOString()}>{formatTimeBogota(timestamp)}</time>.
+      <time dateTime={new Date(timestamp).toISOString()}>{formatTimeBogota(timestamp)}</time>
     </p>}
     {typeof eta === 'number' && Number.isFinite(eta) && eta >= 0 && <p className="mt-1 text-sm font-semibold text-slate-900">
       Llegada estimada en {eta < 1 ? 'menos de un minuto' : `${Math.ceil(eta)} ${Math.ceil(eta) === 1 ? 'minuto' : 'minutos'}`}.
