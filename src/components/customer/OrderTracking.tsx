@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Bike, Check, CircleHelp, KeyRound, MapPin, MessageCircle, Phone, RefreshCw } from 'lucide-react';
 import type { FulfillmentStatus, Order } from '../../types';
 import type { CustomerTracking, TrackingStage } from '../../types/customerTracking';
@@ -341,13 +341,13 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
           : tracking.cargoLocation ? <CargoTrackingView key={child?.shipmentId ?? order.id} status={status} cargoLocation={tracking.cargoLocation}
             locationMaxAgeSeconds={tracking.locationMaxAgeSeconds} serverTime={tracking.timing.serverTime} offline={offline}
             origin={tracking.origin} destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking.destination.coordinates }} />
-          : <Suspense fallback={<p className="min-h-44 p-4 text-sm">Cargando mapa de entrega…</p>}><DeliveryMap key={child?.shipmentId ?? order.id}
+          : <DeliveryMap key={child?.shipmentId ?? order.id}
             origin={tracking.origin}
             destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking.destination.coordinates }}
             route={fresh ? tracking?.trail : undefined}
             inTransit={status === 'EN_CAMINO'}
             courier={fresh ? { coordinates: { lat: telemetry.latitude, lng: telemetry.longitude }, updatedAt: telemetry.timestamp, freshness: 'live' }
-              : stale ? { updatedAt: locationAt, freshness: 'stale' } : null} /></Suspense>}
+              : stale ? { updatedAt: locationAt, freshness: 'stale' } : null} />}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="flex items-start gap-1.5 text-sm text-slate-600"><MapPin className="mt-0.5 size-4 shrink-0" aria-hidden="true" />{order.deliveryAddress.address}</p>
             <button type="button" onClick={() => void load()} className="inline-flex min-h-11 items-center gap-2 px-1 text-sm font-bold text-red-800">
