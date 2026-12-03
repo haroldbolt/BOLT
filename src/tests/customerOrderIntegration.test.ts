@@ -26,7 +26,6 @@ let logs = "";
 child.stdout.on("data", (b) => (logs += b));
 child.stderr.on("data", (b) => (logs += b));
 const jar = new Map<string, string>();
-let accountId = "";
 async function request(
   route: string,
   body?: any,
@@ -57,6 +56,20 @@ async function request(
     data: await response.json().catch(() => null),
   };
 }
+
+async function signInNewCustomer(email: string) {
+  const password = crypto.randomUUID();
+  const signup = await request("/api/customer-auth/sign-up/email", {
+    email, password, name: "Fixture cuenta pedido", callbackURL: "/cuenta",
+    legalConsent: {version:"2026-11-27-draft-2", terms:true, privacy:true, marketing:false},
+  });
+  assert.equal(signup.status, 200);
+  const mailbox = JSON.parse(fs.readFileSync(path.join(root, ".bolt-private/customer-mail.json"), "utf8"));
+  const url = new URL(mailbox.find((message: {to:string}) => message.to === email).url);
+  assert.equal((await request(url.pathname + url.search)).status, 302);
+  assert.equal((await request("/api/customer-auth/sign-in/email", {email,password})).status, 200);
+}
+
 try {
   for (let i = 0; i < 200; i++) {
     if (child.exitCode !== null)
@@ -80,39 +93,8 @@ try {
     ).status,
     200,
   );
-  const email = "order-fixture@example.invalid",
-    password = "Isolated-Order-Fixture-2026!";
-  assert.equal(
-    (
-      await request("/api/customer-auth/sign-up/email", {
-        email,
-        password,
-        name: "Fixture cuenta pedido",
-        legalConsent: {
-          version: "2026-11-27-draft-2",
-          terms: true,
-          privacy: true,
-          marketing: false,
-        },
-        callbackURL: "/cuenta",
-      })
-    ).status,
-    200,
-  );
-  const mail = JSON.parse(
-    fs.readFileSync(
-      path.join(root, ".bolt-private/customer-mail.json"),
-      "utf8",
-    ),
-  ).find((m: any) => m.to === email);
-  const url = new URL(mail.url);
-  assert.equal((await request(url.pathname + url.search)).status, 302);
-  assert.equal(
-    (await request("/api/customer-auth/sign-in/email", { email, password }))
-      .status,
-    200,
-  );
-  accountId = (await request("/api/customer/me")).data.user.id;
+  const email = "order-fixture@example.invalid";
+  await signInNewCustomer(email);
   const destination = {
     address: "Carrera 107 #143-31, Bogotá — prueba aislada",
     municipality: "Bogotá",
@@ -216,6 +198,30 @@ try {
     assert.equal((await request("/api/customer/me")).data.user, null);
     console.log("PASS sign-out closes the existing order subscription while the order is idle");
   } finally { await reader.cancel().catch(() => {}); }
+  jar.clear();
+  const otherEmail = "segundo-cliente@example.invalid";
+  await signInNewCustomer(otherEmail);
+  const quotePath = "/api/v1/delivery/quote";
+  const scheduled = {destination, items, requestedMode:"PROGRAMADO"};
+  const slots = (await request(quotePath, scheduled)).data.scheduledSlots;
+  const scheduledWindow = slots.find((slot: {cutoffPassed:boolean;availableCapacity:number}) =>
+    !slot.cutoffPassed && slot.availableCapacity > 0);
+  assert.ok(scheduledWindow);
+  const otherQuote = await request(quotePath, {...scheduled, scheduledWindow});
+  assert.ok(otherQuote.data.confirmationToken);
+  const otherOrder = await request("/api/v1/orders", {
+    ...payload, deliveryMode:"PROGRAMADO", scheduledWindow, confirmationToken:otherQuote.data.confirmationToken,
+    customer:{...payload.customer,email:otherEmail},
+  }, {"Idempotency-Key":crypto.randomUUID()});
+  assert.equal(otherOrder.status, 201, otherOrder.data?.code || otherOrder.data?.error);
+  assert.equal(otherOrder.data.storeId, first.data.storeId);
+  assert.equal((await request("/api/v1/orders/" + otherOrder.data.id + "/tracking")).status, 200);
+  for (const suffix of ["", "?shipmentId=ajeno"]) {
+    const denied = await request("/api/v1/orders/" + first.data.id + "/tracking" + suffix);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(Object.keys(denied.data).sort(), ["code","error"]);
+  }
+  console.log("PASS cuentas verificadas con compras distintas de la misma sede reciben únicamente su propio seguimiento");
 } finally {
   child.kill("SIGTERM");
   if (child.exitCode === null) await new Promise((r) => child.once("exit", r));

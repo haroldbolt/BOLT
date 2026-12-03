@@ -234,3 +234,33 @@ test('split-order selection does not expose a sibling GPS or PIN; hidden warehou
   assert.equal(wrongChild.origin?.address, undefined);
   assert.equal(wrongChild.secretDeliveryCode, sibling.secretDeliveryCode);
 });
+
+test('external GPS is read from the selected Cargo shipment only and never projected as fleet telemetry', () => {
+  const externalRun: DispatchRun = {...run, shipmentId:'cargo-child', driverId:undefined, providerId:'rappi-cargo',
+    external:{key:run.id,reference:run.id,providerId:'rappi-cargo',status:'ASSIGNED',simulation:false,
+      quoteId:'private-quote',startedAt:started,updatedAt:now,costCOP:0,driver:{id:'private-id',name:'private-name'}}};
+  const child: ChildShipment = {...fixtureOrder, parentOrderId:fixtureOrder.id, shipmentId:'cargo-child', shipmentIndex:1,
+    shipmentCount:2,weightKg:1,weightGrams:1000,subtotal:0,cashToCollect:0,secretDeliveryCode:'fixture-only'};
+  const sibling = {...child,shipmentId:'sibling',shipmentIndex:2,assignmentId:'own-assignment'};
+  const order: Order = {...fixtureOrder,deliveryMode:'TURBO_DIVIDIDO',isSplitOrder:true,childShipments:[child,sibling]};
+  const reads: (string | undefined)[][] = [];
+  const location = {status:'LIVE' as const,measuredAt:now,coordinates:{lat:4.71,lng:-74.06},etaMinutes:8};
+  const getCargoLocation = (orderId: string, shipmentId?: string) => {
+    reads.push([orderId, shipmentId]);
+    return location;
+  };
+  const evidence = {...fixture,order,child,run:externalRun,getCargoLocation};
+  const result = buildCustomerTracking(evidence);
+  assert.deepEqual(result.cargoLocation, location);
+  assert.equal(result.telemetry, null);
+  assert.equal(result.driver, null);
+  assert.doesNotMatch(JSON.stringify(result), /private-id|private-name|private-quote/);
+  for (const changes of [
+    {child:undefined}, {child:sibling}, {run}, {run:{...externalRun,orderId:'other-order'}},
+    {child:{...child,parentOrderId:'other-order'}}, {child:{...child,fulfillmentStatus:'ENTREGADO' as const}},
+    {order:{...order,deliveryMode:'PROGRAMADO' as const}},
+  ]) {
+    assert.equal(buildCustomerTracking({...evidence,...changes}).cargoLocation, undefined);
+  }
+  assert.deepEqual(reads, [[order.id, child.shipmentId]]);
+});

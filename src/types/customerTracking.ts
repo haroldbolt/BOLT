@@ -1,5 +1,6 @@
 import type { DeliveryMode, FulfillmentStatus, Order, ScheduledDeliveryWindow } from './index';
 import type { DispatchService } from '../lib/dispatchService';
+import type { CargoLocationView } from '../lib/cargoLocation';
 
 export type CustomerTrackingCoordinates = { lat: number; lng: number };
 
@@ -42,6 +43,7 @@ export interface CustomerTracking {
   locationMaxAgeSeconds: number;
   simulation: boolean;
   telemetry: CustomerTrackingTelemetry | null;
+  cargoLocation?: CargoLocationView;
   trail?: { coordinates: CustomerTrackingCoordinates[]; source: 'RECORDED_GPS' };
   origin: { name: string; address?: string; coordinates: CustomerTrackingCoordinates | null } | null;
   destination: { address: string; coordinates: CustomerTrackingCoordinates | null };
