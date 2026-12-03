@@ -1,11 +1,29 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type ComponentProps } from 'react';
 import { ChevronDown, MapPin } from 'lucide-react';
 import type { CargoLocationView } from '../../lib/cargoLocation';
 import { formatTimeBogota } from '../../lib/formatters';
 import type { FulfillmentStatus } from '../../types';
 import type { CustomerTrackingCoordinates as Coordinates } from '../../types/customerTracking';
 
-export const DeliveryMap = lazy(() => import('./LiveDeliveryMap').then(module => ({ default: module.LiveDeliveryMap })));
+type MapModule = typeof import('./LiveDeliveryMap');
+
+export function DeliveryMap(props: ComponentProps<MapModule['LiveDeliveryMap']>) {
+  const [loaded, setLoaded] = useState<MapModule>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    import('./LiveDeliveryMap').then(module => { if (mounted) setLoaded(module); },
+      () => { if (mounted) setFailed(true); });
+    return () => { mounted = false; };
+  }, [attempt]);
+  if (loaded) return <loaded.LiveDeliveryMap {...props} />;
+  return <div className="grid min-h-64 content-center gap-1 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center text-sm text-slate-700">
+    <p role="status">{failed ? 'No se pudo cargar el mapa de entrega.' : 'Cargando mapa de entrega…'}</p>
+    {failed && <button type="button" className="min-h-11 font-bold text-red-800 underline"
+      onClick={() => { setFailed(false); setAttempt(value => value + 1); }}>Reintentar cargar el mapa</button>}
+  </div>;
+}
 
 interface Props {
   status: FulfillmentStatus;
@@ -81,11 +99,9 @@ export function CargoTrackingView({ status, cargoLocation, locationMaxAgeSeconds
       {mapVisible ? 'Ocultar mapa' : 'Ver mapa'} <ChevronDown className={`size-4 ${mapVisible ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>}
     <div id={mapId} hidden={!mapVisible}>{mapVisible && <div className="mt-3 min-h-64">
-      <Suspense fallback={<p role="status" className="p-4 text-sm">Cargando mapa de entrega…</p>}>
-        <DeliveryMap origin={origin} destination={destination}
-          schematic={schematicOnly || offline ? 'always' : 'fallback'}
-          courier={fresh ? { coordinates: point, updatedAt: timestamp, freshness: 'live' } : null} />
-      </Suspense>
+      <DeliveryMap origin={origin} destination={destination}
+        schematic={schematicOnly || offline ? 'always' : 'fallback'}
+        courier={fresh ? { coordinates: point, updatedAt: timestamp, freshness: 'live' } : null} />
     </div>}</div>
   </section>;
 }
