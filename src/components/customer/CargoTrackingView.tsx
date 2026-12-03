@@ -85,7 +85,7 @@ export function CargoTrackingView({ status, cargoLocation, locationMaxAgeSeconds
     <h2 className="mt-1 text-xl font-bold"><span role="status">{statusMessage}</span></h2>
     {inTransit && !fresh && <p className="mt-2 text-sm text-slate-700">
       Último estado confirmado: en camino{Number.isFinite(Date.parse(serverTime)) && <>{' · '}
-        <time dateTime={serverTime}>{formatTimeBogota(serverTime)}</time></>}.
+        <time dateTime={serverTime}>{formatTimeBogota(serverTime)}</time></>}
     </p>}
     {hasReading && <p className="mt-2 text-sm text-slate-700">
       {fresh ? 'Ubicación actualizada' : 'Última posición registrada'} a las{' '}
