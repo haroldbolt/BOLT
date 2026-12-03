@@ -29,6 +29,7 @@ import type {
   ProviderShipmentContext,
 } from "./dispatchProviders";
 import { DISABLED_LIVE_PROVIDERS } from "./dispatchProviders";
+import { CargoLocationCache, type CargoCustody, type CargoLocationView } from "./cargoLocation";
 import { DispatchError } from "./dispatchError";
 export { DispatchError } from "./dispatchError";
 const fail = (code: string, message: string, status = 409): never => {
@@ -86,7 +87,8 @@ export class DispatchService {
   private inFlight = new Set<string>();
   private externalCancellations = new Set<string>();
   private providerPolls = new Set<string>();
-  private nextProviderPoll = new Map<string, number>();
+  private nextProviderPoll = new Map<string, {nextAt: number; delayMs: number}>();
+  private readonly cargoLocations = new CargoLocationCache();
   private async bounded<T>(promise: Promise<T>): Promise<T> {
     let timer: ReturnType<typeof setTimeout>;
     try {
@@ -1202,6 +1204,49 @@ export class DispatchService {
       }
     });
   }
+  private cargoMapEnabled() {
+    if ((this.deps.sessionEnv ?? process.env).BOLT_CARGO_TRACKING_MAP_ENABLED === '1') return true;
+    this.cargoLocations.clear();
+    return false;
+  }
+
+  private cargoCustody(run?: DispatchRun, order = run && this.repo.getOrderById(run.orderId)): CargoCustody | undefined {
+    const external = run?.external;
+    if (!run || !order || !external || run.orderId !== order.id || run.driverId || run.transfer ||
+        terminal(order.fulfillmentStatus) || order.deliveryReview?.status === 'PENDING' ||
+        (order.deliveryMode !== 'TURBO' && order.deliveryMode !== 'TURBO_DIVIDIDO') ||
+        run.status !== 'PICKED_UP' || !run.pickedUpAt || !external.driver?.id ||
+        external.status !== 'ASSIGNED' || external.cancellationPending ||
+        (external.providerStage && external.providerStage !== 'PICKED_UP') ||
+        external.simulation !== !!this.deps.simulation || run.providerId !== external.providerId ||
+        external.providerId !== (external.simulation ? 'rappi-cargo-simulated' : 'rappi-cargo') ||
+        !external.reference || external.reference !== external.key) return;
+    const split = !!(order.isSplitOrder || order.childShipments?.length);
+    const shipment = run.shipmentId ? order.childShipments?.find(child => child.shipmentId === run.shipmentId) : !split && order;
+    if (!shipment || shipment.fulfillmentStatus !== 'EN_CAMINO' || shipment.assignmentId !== run.id) return;
+    return {
+      runId: run.id, orderId: run.orderId, shipmentId: run.shipmentId, providerId: external.providerId,
+      simulation: external.simulation, reference: external.reference, bookingStartedAt: external.startedAt,
+      courierId: external.driver.id, custodyStartedAt: run.pickedUpAt,
+    };
+  }
+
+  /** Local projection only. Caller has already authorized the purchase and the selected shipment. */
+  getCargoLocation(orderId: string, shipmentId?: string): CargoLocationView | undefined {
+    if (!this.cargoMapEnabled()) return;
+    const order = this.repo.getOrderById(orderId);
+    if (!order) return;
+    const assignment = shipmentId ? order.childShipments?.find(child => child.shipmentId === shipmentId)?.assignmentId : order.assignmentId;
+    const run = assignment && Object.hasOwn(this.state.runs, assignment) ? this.state.runs[assignment] : undefined;
+    if (!run || run.orderId !== orderId || run.shipmentId !== shipmentId) return;
+    const custody = this.cargoCustody(run, order);
+    if (!custody) {
+      this.cargoLocations.remove(run.id);
+      return;
+    }
+    return this.cargoLocations.view(custody, this.now(), this.state.config.locationMaxAgeSeconds);
+  }
+
   async reconcile(id: string) {
     const r = this.run(id),
       e = r.external;
@@ -1209,12 +1254,32 @@ export class DispatchService {
     const p = this.providerEnabled(this.deps.providers?.find(provider => provider.id === e.providerId), e.simulation);
     if (!p?.capabilities.status || this.providerPolls.has(id)) return;
     this.providerPolls.add(id);
-    if (!p.simulation) this.nextProviderPoll.set(id, this.now() + 15_000);
+    const previousDelay = this.nextProviderPoll.get(id)?.delayMs ?? 15_000;
+    let pollFailed = true;
+    if (!p.simulation) this.nextProviderPoll.set(id, {nextAt: this.now() + 15_000, delayMs: 15_000});
     try {
-      this.applyExternal(id, e.key, await this.bounded(p.status(e.simulation ? e.reference || e.key : e.key)));
+      const custody = this.cargoMapEnabled() ? this.cargoCustody(r) : undefined;
+      const {key, reference, startedAt, providerId, simulation} = e;
+      const result = await this.bounded(p.status(simulation ? reference || key : key));
+      pollFailed = result.status === "UNKNOWN";
+      const current = this.state.runs[id];
+      if (!current?.external || current.external.key !== key || current.external.startedAt !== startedAt ||
+          current.external.providerId !== providerId || current.external.simulation !== simulation ||
+          current.external.reference !== reference) return;
+      if (custody && this.cargoMapEnabled()) {
+        // Coordinates are independent of the operational transition, even on a repeated state.
+        this.cargoLocations.record(custody, this.cargoCustody(current), result, this.now(), this.state.config.locationMaxAgeSeconds);
+      }
+      this.applyExternal(id, e.key, result);
+      if (custody && !this.cargoCustody(this.state.runs[id])) this.cargoLocations.remove(id);
     } catch {
       /* Keep unknown/pending. Never book a second service on timeout. */
     } finally {
+      if (pollFailed && !p.simulation && this.cargoMapEnabled()) {
+        // Status/quotas use the same upstream request; a failing map never starts its own retry loop.
+        const delayMs = Math.min(previousDelay * 2, 120_000);
+        this.nextProviderPoll.set(id, {nextAt: this.now() + delayMs, delayMs});
+      }
       this.providerPolls.delete(id);
     }
   }
@@ -1958,6 +2023,9 @@ export class DispatchService {
   }
   async tick() {
     this.synchronizeOrders();
+    if (this.cargoMapEnabled()) {
+      this.cargoLocations.sweep(id => this.cargoCustody(this.state.runs[id]), this.now(), this.state.config.locationMaxAgeSeconds);
+    }
     if (
       Object.values(this.state.offers).some(
         (o) => o.status === "PENDING" && o.expiresAt <= this.now(),
@@ -1997,7 +2065,7 @@ export class DispatchService {
             r.reason = "EXTERNAL_PENDING_RECONCILIATION";
             this.event("INCIDENT", "SYSTEM", r.id);
           });
-        if (r.external.simulation || this.now() >= (this.nextProviderPoll.get(r.id) ?? 0)) {
+        if (r.external.simulation || this.now() >= (this.nextProviderPoll.get(r.id)?.nextAt ?? 0)) {
           await this.reconcile(r.id);
         }
         continue;

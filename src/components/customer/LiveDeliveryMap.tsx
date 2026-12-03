@@ -12,6 +12,7 @@ interface Props {
   courier?: { coordinates?: MapPoint | null; updatedAt: string | number; freshness: 'live' | 'stale' } | null;
   inTransit?: boolean;
   route?: { coordinates: MapPoint[]; source: 'RECORDED_GPS' } | null;
+  schematic?: 'always' | 'fallback';
 }
 
 function validPoint(value: MapPoint | null | undefined): value is MapPoint {
@@ -99,7 +100,39 @@ function MapFallback({ children }: { children: ReactNode }) {
   </div>;
 }
 
-function GoogleDeliveryMap({ center, mapId, origin, destination, courier, originName, destinationName, route, failed, onFailure }: {
+function DeliverySchematic({ origin, destination, courier }: {
+  origin: MapPoint | null; destination: MapPoint | null; courier: MapPoint | null;
+}) {
+  const points = (['origin', 'destination', 'courier'] as const).flatMap(kind => {
+    const point = { origin, destination, courier }[kind];
+    return point ? [{ kind, ...point }] : [];
+  });
+  const north = Math.max(...points.map(p => p.lat)), south = Math.min(...points.map(p => p.lat));
+  const east = Math.max(...points.map(p => p.lng)), west = Math.min(...points.map(p => p.lng));
+  const longitudeScale = Math.cos((south + north) / 2 * Math.PI / 180);
+  const scale = Math.min(76 / Math.max((east - west) * longitudeScale, 0.0001), 44 / Math.max(north - south, 0.0001));
+  const labels = { origin: 'Sede', destination: 'Destino', courier: 'Repartidor' };
+  return <figure className="bg-slate-50">
+    <div role="img" aria-label={`Posiciones relativas de la entrega: ${points.map(p => labels[p.kind]).join(', ')}. El norte está arriba.`}
+      className="relative aspect-[5/3] w-full overflow-hidden border-b border-slate-200 bg-slate-100"
+      style={{ backgroundImage: 'linear-gradient(to right, #cbd5e1 1px, transparent 1px), linear-gradient(to bottom, #cbd5e1 1px, transparent 1px)', backgroundSize: '12.5% 20%' }}>
+      <span aria-hidden="true" className="absolute left-2 top-2 rounded-md bg-white px-2 py-1 text-xs font-bold text-slate-700">↑ Norte</span>
+      {points.map(point => {
+        const { icon: Icon, background } = markerStyle[point.kind];
+        const x = 50 + (point.lng - (east + west) / 2) * longitudeScale * scale;
+        const y = 50 - (point.lat - (north + south) / 2) * scale * 5 / 3;
+        return <span aria-hidden="true" title={labels[point.kind]} key={point.kind}
+          style={{ left: `${x}%`, top: `${y}%` }}
+          className={`absolute grid size-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white text-white shadow ${background}`}>
+          <Icon size={16} />
+        </span>;
+      })}
+    </div>
+    <figcaption className="px-3 pt-2 text-xs text-slate-600">Esquema de ubicación · Posiciones relativas, sin calles ni ruta.</figcaption>
+  </figure>;
+}
+
+function GoogleDeliveryMap({ center, mapId, origin, destination, courier, originName, destinationName, route, failed, onFailure, fallback }: {
   center: MapPoint;
   mapId: string;
   origin: MapPoint | null;
@@ -110,6 +143,7 @@ function GoogleDeliveryMap({ center, mapId, origin, destination, courier, origin
   route: MapPoint[] | null;
   failed: boolean;
   onFailure: () => void;
+  fallback: ReactNode;
 }) {
   const status = useApiLoadingStatus();
   const [recenter, setRecenter] = useState(0);
@@ -122,7 +156,7 @@ function GoogleDeliveryMap({ center, mapId, origin, destination, courier, origin
   }, [status, failed, onFailure]);
 
   if (failed || status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
-    return <MapFallback>El mapa no está disponible en este momento.</MapFallback>;
+    return <>{fallback}</>;
   }
   if (status !== APILoadingStatus.LOADED) return <MapFallback>Cargando mapa de entrega…</MapFallback>;
 
@@ -149,7 +183,7 @@ function MapLegendItem({ kind, children }: { kind: keyof typeof markerStyle; chi
   return <li className="flex min-w-0 items-center gap-2"><span className={`grid size-6 shrink-0 place-items-center rounded-full text-white ${chip}`}><Icon size={13} aria-hidden="true" /></span><span className="min-w-0 break-words">{children}</span></li>;
 }
 
-export function LiveDeliveryMap({ origin, destination, courier, inTransit = false, route }: Props) {
+export function LiveDeliveryMap({ origin, destination, courier, inTransit = false, route, schematic }: Props) {
   const apiKey = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY;
   const mapId = import.meta.env?.VITE_GOOGLE_MAPS_TRACKING_MAP_ID || 'DEMO_MAP_ID';
   const [failed, setFailed] = useState(false);
@@ -163,6 +197,9 @@ export function LiveDeliveryMap({ origin, destination, courier, inTransit = fals
   const destinationName = destination.name || 'Punto de entrega';
   const timestamp = courier?.updatedAt === undefined ? NaN : new Date(courier.updatedAt).getTime();
   const reading = Number.isFinite(timestamp) ? time.format(timestamp) : null;
+  const fallback = schematic && center
+    ? <DeliverySchematic origin={originPoint} destination={destinationPoint} courier={courierPoint} />
+    : <MapFallback>El mapa no está disponible en este momento.</MapFallback>;
 
   useEffect(() => {
     window.addEventListener('gmp-quota-exceeded', onFailure);
@@ -171,11 +208,11 @@ export function LiveDeliveryMap({ origin, destination, courier, inTransit = fals
 
   return <section aria-label="Mapa de entrega" className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
     {!center ? <MapFallback>Todavía no hay puntos de entrega disponibles para mostrar en el mapa.</MapFallback>
-      : !apiKey?.trim() || failed ? <MapFallback>El mapa no está disponible en este momento.</MapFallback>
+      : schematic === 'always' || !apiKey?.trim() || failed ? fallback
         : <APIProvider apiKey={apiKey} onError={onFailure}>
           <GoogleDeliveryMap center={center} mapId={mapId} origin={originPoint} destination={destinationPoint}
             courier={courierPoint} originName={originName} destinationName={destinationName}
-            route={routePoints} failed={failed} onFailure={onFailure} />
+            route={routePoints} failed={failed} onFailure={onFailure} fallback={fallback} />
         </APIProvider>}
     <div className="grid gap-2 p-3 text-sm text-slate-700 sm:p-4">
       <ul aria-label="Puntos de la entrega" className="flex flex-wrap gap-x-4 gap-y-2">
@@ -184,7 +221,7 @@ export function LiveDeliveryMap({ origin, destination, courier, inTransit = fals
         {courierPoint && <MapLegendItem kind="courier">Repartidor en vivo</MapLegendItem>}
       </ul>
       {routePoints && <p className="text-xs font-semibold text-blue-800">Recorrido registrado por GPS</p>}
-      {courierPoint && reading && <p className="text-xs text-slate-600">Última actualización GPS: {reading}</p>}
+      {!schematic && courierPoint && reading && <p className="text-xs text-slate-600">Última actualización GPS: {reading}</p>}
       {courier?.freshness === 'stale' && <p role="status" className="rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-950">
         Se perdió la señal GPS del repartidor. El pedido sigue en camino{reading ? ` · última lectura ${reading}` : ''}.
       </p>}
