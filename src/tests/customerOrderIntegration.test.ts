@@ -102,6 +102,7 @@ try {
   );
   const email = "order-fixture@example.invalid";
   await signInNewCustomer(email);
+  const accountId = (await request("/api/customer/me")).data.user.id;
   const destination = {
     address: "Carrera 107 #143-31, Bogotá — prueba aislada",
     municipality: "Bogotá",
