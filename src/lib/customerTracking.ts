@@ -13,6 +13,7 @@ interface TrackingEvidence {
   run?: DispatchRun;
   telemetry?: GPSTelemetry | null;
   telemetryHistory?: GPSTelemetry[];
+  getCargoLocation?: (orderId: string, shipmentId?: string) => CustomerTracking['cargoLocation'];
   maxAgeSeconds: number;
   simulation: boolean;
   now?: number;
@@ -65,7 +66,7 @@ export function turboDeadline(order: Order, readyAt: string) {
 }
 
 export function buildCustomerTracking({
-  order, child, store, run, telemetry, telemetryHistory = [], maxAgeSeconds, simulation, now = Date.now(),
+  order, child, store, run, telemetry, telemetryHistory = [], getCargoLocation, maxAgeSeconds, simulation, now = Date.now(),
 }: TrackingEvidence): CustomerTracking {
   const isSplitOrder = !!order.isSplitOrder || !!order.childShipments?.length;
   const tracked = child || order;
@@ -113,11 +114,16 @@ export function buildCustomerTracking({
 
   const shipmentId = child?.shipmentId;
   const isInTransit = isSelectedShipment && !pending && tracked.fulfillmentStatus === 'EN_CAMINO';
-  const isMatchingRun = !!run && isSelectedShipment && run.id === tracked.assignmentId && run.orderId === order.id &&
-    run.shipmentId === shipmentId && !!run.driverId && run.driverId === tracked.driver?.id;
+  const isMatchingAssignment = !!run && isSelectedShipment && run.id === tracked.assignmentId &&
+    run.orderId === order.id && run.shipmentId === shipmentId;
+  const isMatchingRun = isMatchingAssignment && !!run.driverId && run.driverId === tracked.driver?.id;
   const custodyStartedAt = Math.max(run?.pickedUpAt ?? 0, run?.transfer?.acceptedAt ?? 0);
   const custodyReleased = !!run?.transfer?.releasedAt && !run.transfer.acceptedAt;
   const currentCustody = isInTransit && isMatchingRun && run?.status === 'PICKED_UP' && !custodyReleased && custodyStartedAt > 0;
+  // Cargo has its own custody and freshness checks. Reading its snapshot never polls the provider.
+  const cargoLocation = isTurbo && isInTransit && isMatchingAssignment && run.external && !run.driverId &&
+    run.status === 'PICKED_UP' && (!child || child.parentOrderId === order.id)
+    ? getCargoLocation?.(order.id, shipmentId) : undefined;
   const driverIsVisible = !pending && isMatchingRun && !custodyReleased &&
     (currentCustody || (tracked.fulfillmentStatus === 'REPARTIDOR_ASIGNADO' && run?.status === 'ASSIGNED'));
   const isCustodyPoint = (point?: GPSTelemetry | null): point is GPSTelemetry => !!point && !!run && currentCustody &&
@@ -151,6 +157,7 @@ export function buildCustomerTracking({
     lastLocationAt: lastPoint ? new Date(lastPoint.timestamp).toISOString() : null,
     locationMaxAgeSeconds: freshnessLimit,
     simulation,
+    cargoLocation,
     telemetry: freshPoint ? {
       pointId: freshPoint.pointId, orderId: freshPoint.orderId, shipmentId: freshPoint.shipmentId,
       latitude: freshPoint.latitude, longitude: freshPoint.longitude, accuracy: freshPoint.accuracy,

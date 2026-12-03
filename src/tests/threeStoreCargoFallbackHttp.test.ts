@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DeliveryQuote } from '../lib/deliveryService';
-import type { Order } from '../types';
+import type { Order, ScheduledDeliveryWindow } from '../types';
+import type { CustomerTracking } from '../types/customerTracking';
 import type { DispatchRun } from '../types/dispatch';
 import { createThreeStoreCashFixture, testPrice, testSku, testStores } from './threeStoreCashFixture';
 
@@ -37,12 +38,23 @@ try {
   const local = await quote(suba.destination, 'TURBO');
   assert.equal(local.recommendedMode, 'TURBO', local.message);
   assert.ok(local.confirmationToken);
-  const created = await app.request<Order>('/orders', { key: randomUUID(), status: 201, body: {
-    items: [{ ...item, price: testPrice }], deliveryAddress: suba.destination,
-    deliveryMode: 'TURBO', confirmationToken: local.confirmationToken,
-    customer: { name:'Cliente Ficticio', phone:'3000000000', email:'cliente@rdi.invalid', isGuest:true },
-    paymentMethod:'CASH_ON_DELIVERY',
+  const buy = (confirmationToken: string, email: string, scheduledWindow?: ScheduledDeliveryWindow) =>
+    app.request<Order>('/orders', { key: randomUUID(), status: 201, body: {
+      items: [{ ...item, price: testPrice }], deliveryAddress: suba.destination,
+      deliveryMode: scheduledWindow ? 'PROGRAMADO' : 'TURBO', confirmationToken, scheduledWindow,
+      customer: { name: 'Cliente Ficticio', phone: '3000000000', email, isGuest: true },
+      paymentMethod: 'CASH_ON_DELIVERY',
+    } });
+  const created = await buy(local.confirmationToken, 'cliente@rdi.invalid');
+  const scheduled = await quote(suba.destination, 'PROGRAMADO');
+  const slot = scheduled.scheduledSlots.find(slot => slot.availableCapacity > 0 && !slot.cutoffPassed);
+  assert.ok(slot);
+  const otherQuote = await app.request<DeliveryQuote>('/delivery/quote', { body: {
+    destination: suba.destination, requestedMode: 'PROGRAMADO', items: [item], scheduledWindow: slot,
   } });
+  assert.ok(otherQuote.confirmationToken);
+  const other = await buy(otherQuote.confirmationToken, 'otro@rdi.invalid', slot);
+  assert.ok(created.guestAccessToken && other.guestAccessToken && created.guestAccessToken !== other.guestAccessToken);
   assert.equal(created.storeId, suba.id);
   assert.equal(created.fulfillmentStatus, 'CONFIRMADO');
   assert.deepEqual(app.cargoCalls(), []);
@@ -75,8 +87,51 @@ try {
   assert.equal(persisted.fulfillmentStatus, 'LISTO_PARA_DESPACHO');
   assert.equal(persisted.payment.cashToCollect, created.totals.total);
   assert.equal(persisted.payment.status, 'PENDIENTE');
+
+  const route = '/orders/' + created.id + '/tracking';
+  const guestCredentials = { guest: created.guestAccessToken };
+  const reconcile = () => app.request('/admin/dispatch/' + id + '/reconcile', { token, body: {} });
+  const courier = { id: 7912345, first_name: 'NOMBRE-PRIVADO', phone: 'TELEFONO-PRIVADO' };
+  app.setCargoStatus({ state: 'in_store', storeKeeper: courier });
+  await reconcile();
+  app.setCargoStatus({ state: 'on_the_route', storeKeeper: courier });
+  await reconcile();
+  assert.equal((await app.request<CustomerTracking>(route, guestCredentials)).cargoLocation, undefined);
+  await app.request('/admin/dispatch/' + id + '/cargo/pickup', { token, body: {} });
+  const timestamp = new Date().toISOString();
+  const coordinates = { lat: 4.721, lng: -74.06 };
+  app.setCargoStatus({
+    state: 'on_the_route', storeKeeper: { ...courier, ...coordinates, timestamp }, current_eta: 8,
+    tracking_url: 'https://example.invalid/ENLACE-PRIVADO',
+  });
+  await reconcile();
+  const readsBefore = app.cargoCalls().length;
+  const snapshots = await Promise.all(Array.from({ length: 20 }, () => app.request<CustomerTracking>(route, guestCredentials)));
+  for (const response of snapshots) {
+    assert.deepEqual(response.cargoLocation, { status: 'LIVE', measuredAt: Date.parse(timestamp), coordinates, etaMinutes: 8 });
+    assert.equal(response.driver, null);
+    assert.equal(response.telemetry, null);
+    assert.doesNotMatch(JSON.stringify(response), /NOMBRE-PRIVADO|TELEFONO-PRIVADO|ENLACE-PRIVADO|7912345/);
+  }
+  assert.equal(app.cargoCalls().length, readsBefore, 'El mapa reutiliza la lectura del servidor para todos los espectadores');
+  const operator = { name: 'Operador ficticio', email: 'kennedy@rdi.invalid', password: randomUUID(), storeId: 'HUB_KENNEDY' };
+  await app.request('/admin/store-operators', { token, body: operator, status: 201 });
+  const kennedy = await app.request<{ token: string }>('/auth/login', { body: operator });
+  for (const credentials of [{}, { guest: other.guestAccessToken }, { token: kennedy.token }, { token: fleet.get('HUB_KENNEDY') }]) {
+    const denied = await app.request<Record<string, unknown>>(route, { ...credentials, status: 403 });
+    assert.deepEqual(Object.keys(denied).sort(), ['code', 'error']);
+  }
+  await app.request(route + '?shipmentId=despacho-ajeno', { ...guestCredentials, status: 404 });
+  const httpResponse = await fetch(app.origin + '/api/v1' + route, { headers: { 'X-Order-Token': created.guestAccessToken } });
+  assert.equal(httpResponse.headers.get('cache-control'), 'private, no-store');
+  await httpResponse.arrayBuffer();
+  app.setCargoStatus({ state: 'delivered_to_user', storeKeeper: courier });
+  await reconcile();
+  const closed = await app.request<CustomerTracking>(route, guestCredentials);
+  assert.equal(closed.cargoLocation, undefined);
+  assert.equal((await app.request<Order>('/orders/' + created.id, { token })).payment.status, 'PENDIENTE');
   app.verifyNoEgress();
-  console.log('PASS: las seis cotizaciones sin flota no prometen vehículos. Cargo simulado solo interviene después de preparar una compra Turbo autorizada; una solicitud, sin recaudo.');
+  console.log('PASS: respaldo Cargo simulado, GPS privado tras recogida, aislamiento entre compras y roles, veinte espectadores sin sondeos extra y cierre sin recaudo.');
 } finally {
   await app.dispose();
 }

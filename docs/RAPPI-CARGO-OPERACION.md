@@ -39,6 +39,14 @@ BOLT limita por separado la cotización, las solicitudes de servicio y el seguim
 
 Agrega al prefijo `PER_IDENTITY_PER_MINUTE`, `TOTAL_PER_MINUTE`, `MAX_CONCURRENT` o `DAILY_LIMIT` para ajustar la columna correspondiente. El piloto conserva el uso diario en el volumen operativo y renueva el cupo a medianoche de Bogotá. Si se agota el cupo de seguimiento, el despacho conserva su referencia y queda pendiente de conciliación. Una cotización o un aviso de entrega del proveedor deja intactos el saldo por recaudar y la liquidación bancaria.
 
+## Mapa privado del despacho
+
+El servidor controla la visualización con `BOLT_CARGO_TRACKING_MAP_ENABLED`, desactivada de forma predeterminada. El seguimiento aprovecha la respuesta de estado del despacho. Cada teléfono consulta a BOLT con el acceso de su compra. La llave de Cargo permanece en el servidor.
+
+La posición y la estimación se muestran durante la custodia confirmada y con una lectura vigente del repartidor asignado. La hora visible corresponde a la muestra. Cuando caduca, el cliente conserva el último estado confirmado y puede actualizarlo. Cada entrega de Turbo Dividido tiene su propio seguimiento.
+
+Para retirar el GPS externo, quita la bandera o usa el valor `0` y reinicia la misma versión. La última posición se guarda en memoria. La operación de Despachos conserva sus referencias, el estado del pedido y la conciliación de efectivo. Antes de habilitar datos reales, confirma con el ejecutivo de Cargo el significado y la frecuencia de la hora de ubicación para la cuenta colombiana. La personalización del enlace enviado por Rappi requiere confirmación aparte.
+
 ## Verificación sin crear pedidos
 
 1. Con el token de producción, consulta `GET /picking-point/list/` y `GET /picking-point/view/{id}/` cuando se conoce el ID numérico. Confirma que cada sede existe y corresponde a la dirección aprobada.

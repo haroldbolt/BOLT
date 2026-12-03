@@ -1,3 +1,4 @@
+import type { CargoLocationSample } from "./cargoLocation";
 import type { TransportVehicle } from "../types/transport";
 import type { PickupEstimate } from "../types/dispatch";
 export interface ProviderQuote {
@@ -18,6 +19,8 @@ export interface ProviderResult {
   driver?: { id: string; name: string };
   stage?: 'PICKED_UP' | 'DELIVERED' | 'FAILED' | 'RETURNED';
   cashCollectionIndicated?: boolean;
+  /** Allowlisted sample from an order-status read. Never persist in the dispatch ledger. */
+  cargoLocation?: CargoLocationSample;
 }
 
 export interface ProviderShipmentContext {
