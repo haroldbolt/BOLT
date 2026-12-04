@@ -13,6 +13,8 @@ description: Usa esta guía para diseñar, implementar o revisar el adaptador de
 
 ## Mantener consistente cada despacho
 
+Si el cambio incluye avisos entrantes de estado, aplica también la [guía de webhooks de Cargo](../bolt-webhooks-rappi/SKILL.md).
+
 - Usa una referencia externa estable por despacho. Ante un resultado incierto de creación, conserva el estado pendiente y consulta esa misma referencia para conciliarlo. Trata la repetición del mismo evento como una sola transición. El estado «entregado» del proveedor y la evidencia del recaudo son hechos distintos que se concilian en BOLT.
 - Valida referencia, asignación y custodia actuales antes de aceptar una lectura del repartidor. Valida `storeKeeper.lat`, `lng` y `timestamp` según el contrato. Descarta muestras futuras, inválidas, antiguas o de una asignación anterior según las reglas de vigencia de la rama. Conserva la hora medida por el proveedor. La hora de consulta al servidor no renueva la posición.
 - Entrega al cliente autorizado únicamente estado, ubicación vigente de su despacho, hora de lectura y `current_eta` cuando proceda. Quita marcador y estimación si caduca la lectura, cambia la custodia, se pierde conexión o se cierra el trayecto. Un fallo en Cargo debe dejar disponible el estado que BOLT ya pueda confirmar. Filtra el identificador, nombre, teléfono y correo del repartidor, junto con los campos privados de la respuesta.

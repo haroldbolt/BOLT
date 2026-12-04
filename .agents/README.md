@@ -10,6 +10,8 @@ Las guías se instalan al obtener esta revisión de Git. Las pruebas descritas u
 | --- | --- |
 | Seguir una compra por sede, reserva, despacho y recaudo | [bolt-reglas-de-pedido](skills/bolt-reglas-de-pedido/SKILL.md) |
 | Revisar referencias, reintentos y estados de Rappi Cargo | [bolt-integracion-cargo](skills/bolt-integracion-cargo/SKILL.md) |
+| Recibir cambios de estado de Rappi Cargo y conciliarlos con el despacho correcto | [bolt-webhooks-rappi](skills/bolt-webhooks-rappi/SKILL.md) |
+| Diseñar y probar un receptor Express frente a avisos repetidos, desordenados o interrumpidos | [webhook-handler-patterns](skills/webhook-handler-patterns/SKILL.md) |
 | Comprobar quién puede acceder a un pedido o a su ubicación | [bolt-seguridad-de-acceso](skills/bolt-seguridad-de-acceso/SKILL.md) |
 | Diseñar los límites entre módulos y reducir dependencias entre ellos | [codebase-design](skills/codebase-design/SKILL.md) |
 | Definir una API, sus errores y la compatibilidad con clientes existentes | [api-and-interface-design](skills/api-and-interface-design/SKILL.md) |
@@ -40,3 +42,6 @@ Las guías que empiezan por `bolt-` se escribieron para este repositorio. Las de
 | multi-stage-dockerfile, github-actions-efficiency, postgresql-code-review | [GitHub · awesome-copilot](https://github.com/github/awesome-copilot/tree/43a11657b19afaa96568f4736a14f80583b8f583/skills) | [MIT](licenses/github-awesome-copilot.txt) |
 | nodejs-backend-patterns | [Seth Hobson · Node.js backend patterns](https://github.com/wshobson/agents/tree/e66c24f24d475dff3d34cc3042038b4003ced44e/plugins/javascript-typescript/skills/nodejs-backend-patterns) | [MIT](licenses/wshobson-agents.txt) |
 | frontend-design | [Anthropic · frontend-design](https://github.com/anthropics/skills/tree/6e83444ffacecd38b93d1be8381967de84a427f6/skills/frontend-design) | [Apache-2.0](skills/frontend-design/LICENSE.txt) |
+| webhook-handler-patterns | [Hookdeck · webhook-skills](https://github.com/hookdeck/webhook-skills/tree/009fe040789128e4bba69bd5aeac5acc28807fa4/skills/webhook-handler-patterns) | [MIT](licenses/hookdeck-webhook-skills.txt) |
+
+Para estudiar identificadores de evento, reenvíos y firmas al diseñar una integración, consulta también [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/20230288158cf2161550b5943c10311bff6cd06d/spec/standard-webhooks.md). La autenticación que BOLT puede exigir a Rappi Cargo se determina con el contrato de Cargo y el encabezado acordado con su equipo.
