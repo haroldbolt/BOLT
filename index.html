@@ -48,11 +48,17 @@
   <body class="bg-[#F8F9FA] text-[#1E293B] antialiased selection:bg-red-500 selection:text-white">
     <div id="root">
       <!-- bolt-client-startup -->
-      <div id="bolt-startup" class="bolt-loading" role="status">
-        <span class="bolt-loading__badge" aria-hidden="true">
-          <span class="bolt-loading__dog"><span class="bolt-loading__face"></span></span>
-        </span>
-        <p>Abriendo BOLT Pets…</p>
+      <div id="bolt-startup" class="bolt-loading">
+        <div class="bolt-loading__badge" aria-hidden="true">
+          <span class="bolt-loading__logo"></span>
+          <span class="bolt-loading__bolt"></span>
+        </div>
+        <div class="bolt-loading__copy">
+          <strong>Bolt Pets</strong>
+          <p role="status">Abriendo BOLT Pets…</p>
+        </div>
+        <span class="bolt-loading__rail" aria-hidden="true"></span>
+        <span class="bolt-loading__sound-spacer" aria-hidden="true"></span>
       </div>
       <div id="bolt-startup-error" class="bolt-loading" hidden>
         <p role="alert">No pudimos abrir BOLT Pets. Revisa tu conexión y vuelve a intentar.</p>

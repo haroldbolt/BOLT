@@ -283,7 +283,9 @@ try {
     source('tests/tests.json', roleTests(role));
     for (const filename of assets.sort()) {
       const asset = fs.readFileSync(path.join(dist, 'assets', filename), 'utf8');
-      source('public/assets/' + filename, asset.replaceAll('/' + logo, '/resources/bolt-logo.jpg'));
+      source('public/assets/' + filename, asset
+        .replaceAll('/' + logo, '/resources/bolt-logo.jpg')
+        .replaceAll('/icons/bolt-192.png', '/resources/bolt-192.png'));
     }
     const resources = [
       ...iconSizes.map(size => ({ target_path: 'public/resources/bolt-' + size + '.png', accept: 'image/png' })),
