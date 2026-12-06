@@ -259,7 +259,6 @@ export default function App() {
     }
   }, []);
   const [isCartOpen, setIsCartOpen] = useState(false);
-  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false);
   const [orderHistoryInitialTab, setOrderHistoryInitialTab] = useState<'history' | 'profile'>('history');
   const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
@@ -340,8 +339,9 @@ export default function App() {
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
 
   // Sync path changes
-  const navigateTo = (path: string) => {
-    window.history.pushState({}, '', customerNavigationUrl(path));
+  const navigateTo = (path: string, replace = false) => {
+    if (replace) window.history.replaceState({}, '', customerNavigationUrl(path));
+    else window.history.pushState({}, '', customerNavigationUrl(path));
     setCurrentPath(path);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -406,7 +406,6 @@ export default function App() {
     setSelectedDeliveryMode('TURBO');
     setCoverageAlert(false);
     setIsScheduledModalOpen(false);
-    setIsCheckoutOpen(false);
   };
   // This also handles restoration and changes made in another tab, without touching the cart.
   useEffect(()=>{invalidateDestination()},[addressBook.selectionRevision]);
@@ -639,6 +638,7 @@ export default function App() {
   if (catalogLoading && cartCatalog === null && document.documentElement.dataset.boltSurface === 'cliente') {
     return <BoltLoading />;
   }
+  const checkoutPage = /^\/checkout\/?$/.test(currentPath);
   return (
     <PresentationProvider deliveryQuote={deliveryQuote} quantities={cartQuantities} request={{destination:{address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},items:cartItems.map(i=>({productId:i.product.id,quantity:i.quantity})),requestedMode:selectedDeliveryMode,scheduledWindow:selectedDeliveryMode==='PROGRAMADO' ? selectedScheduledWindow || undefined : undefined}}>
     <div className="min-h-screen bg-[#F8F9FA] text-slate-900 pb-28">
@@ -649,6 +649,31 @@ export default function App() {
         </div>
       )}
 
+      {checkoutPage ? (
+        <CheckoutModal
+          isOpen
+          asPage
+          onClose={() => { navigateTo('/', true); setIsCartOpen(true); }}
+          cartItems={cartItems}
+          cartBlockReason={cartBlockReason}
+          onRefreshCatalog={() => void refreshCatalog()}
+          currentStore={currentStore}
+          customerAddress={customerAddress}
+          customerAddressDetails={customerAddressDetails}
+          referencePhotoId={addressBook.current?.referencePhotoId}
+          customerCoordinates={customerCoordinates}
+          deliveryQuote={deliveryQuote}
+          selectedMode={selectedDeliveryMode}
+          onSelectMode={setSelectedDeliveryMode}
+          selectedScheduledWindow={selectedScheduledWindow}
+          onSelectScheduledWindow={setSelectedScheduledWindow}
+          onChangeAddress={openAddressBook}
+          onOrderSuccess={order => {
+            guestCart.clear();
+            navigateTo('/pedido/' + encodeURIComponent(order.id), true);
+          }}
+        />
+      ) : <>
       {/* Header */}
       <Header
         customerIdentity={customerSession.user}
@@ -1243,39 +1268,15 @@ export default function App() {
         onRefreshCatalog={() => void refreshCatalog()}
         onProceedToCheckout={async () => {
           if (cartBlockReason || !cartItems.length) return;
-          if (!customerAddress.trim() || !customerCoordinates) { setIsCartOpen(false); openAddressBook(); return; }
-          if (await refreshCatalog()) { setIsCartOpen(false); setIsCheckoutOpen(true); }
+          if (await refreshCatalog()) {
+            setIsCartOpen(false);
+            navigateTo('/checkout');
+            if (!customerAddress.trim() || !customerCoordinates) openAddressBook();
+          }
         }}
         currentStore={currentStore}
       />
-
-      {/* Checkout Modal */}
-      <CheckoutModal
-        isOpen={isCheckoutOpen}
-        onClose={() => setIsCheckoutOpen(false)}
-        cartItems={cartItems}
-        cartBlockReason={cartBlockReason}
-        onRefreshCatalog={() => void refreshCatalog()}
-        currentStore={currentStore}
-        customerAddress={customerAddress}
-        customerAddressDetails={customerAddressDetails}
-        referencePhotoId={addressBook.current?.referencePhotoId}
-        customerCoordinates={customerCoordinates}
-        deliveryQuote={deliveryQuote}
-        selectedMode={selectedDeliveryMode}
-        onSelectMode={setSelectedDeliveryMode}
-        selectedScheduledWindow={selectedScheduledWindow}
-        onSelectScheduledWindow={setSelectedScheduledWindow}
-        onChangeAddress={() => {
-          setIsCheckoutOpen(false);
-          openAddressBook();
-        }}
-        onOrderSuccess={(order) => {
-          setIsCheckoutOpen(false);
-          guestCart.clear();
-          navigateTo('/pedido/' + encodeURIComponent(order.id));
-        }}
-      />
+      </>}
 
       <SavedAddressesModal accountSaved={!!customerSession.user} isOpen={isAddressBookOpen} onClose={()=>setIsAddressBookOpen(false)}
         addresses={addressBook.addresses} current={addressBook.current} quote={deliveryQuote}
@@ -1286,7 +1287,7 @@ export default function App() {
         onRemove={id=>{const active=addressStore.remove(id);if(active){invalidateDestination();setAddressBookMessage('Eliminaste la dirección en uso. Selecciona otra antes de confirmar el pedido.')}else setAddressBookMessage('Dirección eliminada.')}}
         onDefault={id=>{addressStore.setDefault(id);setAddressBookMessage('Dirección predeterminada actualizada. La dirección de esta compra se conserva hasta que elijas otra.')}}
         onSave={(name,isDefault)=>{const result=addressStore.saveCurrent(name,isDefault);setAddressBookMessage(result.message);return result.ok}}
-        onContinue={()=>{setIsAddressBookOpen(false);if(deliveryQuote?.territoryInfo?.isCovered && deliveryQuote.effectiveMode==='PROGRAMADO')setIsScheduledModalOpen(true)}}
+        onContinue={()=>{setIsAddressBookOpen(false);if(!checkoutPage && deliveryQuote?.territoryInfo?.isCovered && deliveryQuote.effectiveMode==='PROGRAMADO')setIsScheduledModalOpen(true)}}
       />
 
       {/* Address Confirmation & Coverage Modal */}
@@ -1358,7 +1359,7 @@ export default function App() {
       />
 
       {/* Floating 5-Destination Bottom Navigation Bar + Circular Search */}
-      <FloatingNav
+      {!checkoutPage && <FloatingNav
         currentTab={currentTab}
         onSelectTab={(tab) => {
           setCurrentTab(tab);
@@ -1375,7 +1376,7 @@ export default function App() {
         cartTotalPending={!!cartBlockReason}
         onOpenCart={() => setIsCartOpen(true)}
         wishlistCount={totalWishlistItemsCount}
-      />
+      />}
 
       {/* Save to Wishlist Modal */}
       <SaveToWishlistModal
@@ -1389,7 +1390,7 @@ export default function App() {
 
       {/* Guided Onboarding Coach Mark Tour */}
       <CoachMarkTour
-        isOpen={isTourOpen}
+        isOpen={!checkoutPage && isTourOpen}
         onClose={handleDismissTour}
         onComplete={handleDismissTour}
       />
