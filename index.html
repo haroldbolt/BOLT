@@ -4,6 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <script>
+      // The same shell can serve both the storefront and operational routes.
+      if (!/^\/(?:admin|operacion|conductor|simulacion)(?:\/|$)/.test(location.pathname)) {
+        document.documentElement.dataset.boltSurface = 'cliente';
+      }
       // Ignore WebSocket and Vite HMR errors in preview environment per system guidelines
       window.addEventListener('unhandledrejection', function (e) {
         var msg = (e.reason && (e.reason.message || e.reason.stack || '')) || '';
@@ -43,6 +47,7 @@
   </head>
   <body class="bg-[#F8F9FA] text-[#1E293B] antialiased selection:bg-red-500 selection:text-white">
     <div id="root">
+      <!-- bolt-client-startup -->
       <div id="bolt-startup" class="bolt-loading" role="status">
         <span class="bolt-loading__badge" aria-hidden="true">
           <span class="bolt-loading__dog"><span class="bolt-loading__face"></span></span>
@@ -53,8 +58,9 @@
         <p role="alert">No pudimos abrir BOLT Pets. Revisa tu conexión y vuelve a intentar.</p>
         <button type="button" onclick="window.location.reload()">Volver a intentar</button>
       </div>
+      <!-- /bolt-client-startup -->
     </div>
-    <noscript><style>#bolt-startup { display: none; }</style><p>Activa JavaScript para abrir BOLT Pets.</p></noscript>
+    <noscript><style>#bolt-startup { display: none !important; }</style><p>Activa JavaScript para abrir BOLT Pets.</p></noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -628,7 +628,9 @@ export default function App() {
   // -------------------------------------------------------------
   // RENDER: MAIN CUSTOMER SHOPPING EXPERIENCE (/)
   // -------------------------------------------------------------
-  if (catalogLoading && cartCatalog === null) return <BoltLoading message="Cargando el catálogo…" />;
+  if (catalogLoading && cartCatalog === null && document.documentElement.dataset.boltSurface === 'cliente') {
+    return <BoltLoading message="Cargando el catálogo…" />;
+  }
   return (
     <PresentationProvider deliveryQuote={deliveryQuote} quantities={cartQuantities} request={{destination:{address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},items:cartItems.map(i=>({productId:i.product.id,quantity:i.quantity})),requestedMode:selectedDeliveryMode,scheduledWindow:selectedDeliveryMode==='PROGRAMADO' ? selectedScheduledWindow || undefined : undefined}}>
     <div className="min-h-screen bg-[#F8F9FA] text-slate-900 pb-28">

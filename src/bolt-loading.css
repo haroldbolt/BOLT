@@ -18,6 +18,10 @@
   display: none;
 }
 
+html:not([data-bolt-surface="cliente"]) #bolt-startup {
+  display: none;
+}
+
 .bolt-loading > p {
   margin: 0;
 }

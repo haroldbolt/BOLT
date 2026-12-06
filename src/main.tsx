@@ -24,6 +24,7 @@ console.error = (...args: unknown[]) => {
 };
 
 const path=window.location.pathname;
+const isCustomerSurface = document.documentElement.dataset.boltSurface === 'cliente';
 const legalKind=path==='/eliminar-cuenta'?'eliminacion':path.startsWith('/legal/')?path.split('/')[2]:null;
 const validLegal=['terminos','privacidad','eliminacion'].includes(legalKind||'');
 const page = path === CHECKOUT_PREVIEW_PATH
@@ -34,5 +35,5 @@ const page = path === CHECKOUT_PREVIEW_PATH
 createRoot(document.getElementById('root')!).render(
   path === CHECKOUT_PREVIEW_PATH || validLegal
     ? page
-    : <SessionPolicyGate pending={<BoltLoading message="Comprobando el acceso a BOLT…" />}>{page}</SessionPolicyGate>,
+    : <SessionPolicyGate pending={isCustomerSurface ? <BoltLoading message="Comprobando el acceso a BOLT…" /> : undefined}>{page}</SessionPolicyGate>,
 );

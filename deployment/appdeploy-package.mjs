@@ -154,9 +154,9 @@ function bundle(html) {
   return { entry: match[1], styles };
 }
 
-function page(title, color, description) {
+function page(title, color, description, clientStartup) {
   return `<!doctype html>
-<html lang="es-CO">
+<html lang="es-CO"${clientStartup ? ' data-bolt-surface="cliente"' : ''}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -167,9 +167,11 @@ function page(title, color, description) {
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" href="/resources/bolt-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/resources/bolt-180.png" />
+    ${clientStartup ? clientStartup.styles.map(href => `<link rel="stylesheet" href="${href}" />`).join('\n    ') : ''}
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">${clientStartup?.markup ?? ''}</div>
+    ${clientStartup ? '<noscript><style>#bolt-startup { display: none !important; }</style><p>Activa JavaScript para abrir BOLT Pets.</p></noscript>' : ''}
     <script type="module" src="/bootstrap.js"></script>
   </body>
 </html>
@@ -190,7 +192,7 @@ if (conductor) {
   document.title = 'BOLT Conductor';
 }
 const app = ${role === 'admin' ? 'conductor ? customer : admin' : 'customer'};
-for (const href of app.styles) {
+for (const href of ${role === 'cliente' ? '[]' : 'app.styles'}) {
   const link = document.createElement('link');
   link.rel = 'stylesheet';
   link.href = href;
@@ -215,7 +217,10 @@ try {
 
   assertPublicBuild(dist, loadEnv('production', root, ''));
 
-  const customer = bundle(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'));
+  const clientHtml = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+  const customer = bundle(clientHtml);
+  const startupMarkup = clientHtml.match(/<!-- bolt-client-startup -->([\s\S]+?)<!-- \/bolt-client-startup -->/)?.[1];
+  assert.ok(startupMarkup, 'Falta la pantalla de carga de BOLT Cliente.');
   const admin = bundle(fs.readFileSync(path.join(dist, 'admin/nuevo/index.html'), 'utf8'));
   // The hashed first level contains the browser bundle, while public assets
   // include development reference material that must stay outside the package.
@@ -242,7 +247,7 @@ try {
         : { filename, content: serialized, encoding: 'utf-8' });
       write(dest, filename, serialized);
     }
-    const html = page(name, color, description);
+    const html = page(name, color, description, role === 'cliente' ? { markup: startupMarkup, styles: customer.styles } : undefined);
     source('index.html', html, templateIndex);
     // Directory pages also work on static hosts that do not rewrite named URLs.
     const pages = role === 'admin' ? ['/admin/nuevo', '/conductor'] : customerPages;
