@@ -11,28 +11,19 @@ function getStartupAudio() {
   }
 }
 
-export function isBoltStartupSoundEnabled() {
-  return startupAudio?.state === 'running';
-}
-
-export async function enableBoltStartupSound() {
+export function prepareBoltStartupAudio() {
   const audio = getStartupAudio();
-  if (!audio) return false;
-  try {
-    await audio.resume();
-    return audio.state === 'running';
-  } catch {
-    return false;
-  }
+  if (audio?.state === 'suspended') void audio.resume().catch(() => {});
 }
 
 export function playBoltStartupThunder() {
-  if (document.visibilityState !== 'visible') return;
   const audio = getStartupAudio();
   if (!audio) return;
 
+  const startedAt = performance.now();
+  const impactDelayMs = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 250;
   const close = () => { void audio.close().catch(() => {}); };
-  const expires = window.setTimeout(close, 160);
+  const expires = window.setTimeout(close, 320);
   void audio.resume().then(() => {
     window.clearTimeout(expires);
     if (audio.state !== 'running') return;
@@ -54,8 +45,8 @@ export function playBoltStartupThunder() {
     source.buffer = buffer;
     source.connect(audio.destination);
     source.onended = close;
-    const impactDelay = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.25;
-    source.start(audio.currentTime + impactDelay);
+    const remainingMs = Math.max(0, impactDelayMs - (performance.now() - startedAt));
+    source.start(audio.currentTime + remainingMs / 1000);
   }).catch(() => {
     window.clearTimeout(expires);
     if (audio.state !== 'closed') close();

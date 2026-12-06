@@ -35,5 +35,5 @@ const page = path === CHECKOUT_PREVIEW_PATH
 createRoot(document.getElementById('root')!).render(
   path === CHECKOUT_PREVIEW_PATH || validLegal
     ? page
-    : <SessionPolicyGate pending={isCustomerSurface ? <BoltLoading message="Comprobando el acceso a BOLT…" /> : undefined}>{page}</SessionPolicyGate>,
+    : <SessionPolicyGate pending={isCustomerSurface ? <BoltLoading /> : undefined}>{page}</SessionPolicyGate>,
 );

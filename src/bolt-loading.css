@@ -80,15 +80,10 @@ html:not([data-bolt-surface="cliente"]) #bolt-startup {
   transform: rotate(8deg);
 }
 
-.bolt-loading__copy > strong {
+.bolt-loading__brand {
   display: block;
   font: 900 clamp(2rem, 8vw, 2.65rem)/1 ui-rounded, system-ui, sans-serif;
   letter-spacing: -0.045em;
-}
-
-.bolt-loading__copy > p {
-  margin: 0.55rem 0 0;
-  color: #fff1df;
 }
 
 .bolt-loading__rail {
@@ -108,27 +103,6 @@ html:not([data-bolt-surface="cliente"]) #bolt-startup {
   background: var(--bolt-gold);
   animation: bolt-loading-progress 1.4s ease-in-out infinite alternate;
   content: '';
-}
-
-.bolt-loading__sound,
-.bolt-loading__sound-spacer {
-  min-height: 2.75rem;
-}
-
-.bolt-loading__sound {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.25rem 0.85rem;
-  border: 1px solid #fff9ee66;
-  border-radius: 100px;
-  color: var(--bolt-cream);
-  font: inherit;
-}
-
-.bolt-loading__sound:focus-visible {
-  outline: 2px solid var(--bolt-gold);
-  outline-offset: 3px;
 }
 
 .bolt-ready-strike {
