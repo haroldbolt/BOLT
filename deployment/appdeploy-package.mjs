@@ -52,6 +52,7 @@ const templatePackage = `{
 `;
 const customerPages = [
   '/cuenta',
+  '/checkout',
   '/eliminar-cuenta',
   '/recuperar-seguimiento',
   '/legal/terminos',

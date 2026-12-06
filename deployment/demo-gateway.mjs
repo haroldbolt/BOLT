@@ -47,6 +47,7 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       const admin = adminEntry(u);
       if (admin) return admin;
       if (firstPartySessions && ['/conductor','/recuperar-seguimiento'].includes(u.pathname)) return u.pathname;
+      if (/^\/checkout\/?$/.test(u.pathname)) return '/checkout';
       if (u.pathname === customerOrderDemoPath) return customerOrderDemoPath;
       if (/^\/(?:confirmacion|pedido|simulacion\/cliente)\/[a-zA-Z0-9_-]{1,100}\/?$/.test(u.pathname)) return u.pathname;
       if (u.pathname === checkoutPreviewPath) {
