@@ -13,12 +13,20 @@
         }
       });
       window.addEventListener('error', function (e) {
+        if (e.target instanceof HTMLScriptElement && e.target.type === 'module') {
+          const loading = document.getElementById('bolt-startup');
+          const failure = document.getElementById('bolt-startup-error');
+          if (loading && failure) {
+            loading.hidden = true;
+            failure.hidden = false;
+          }
+        }
         var msg = (e.message || (e.error && (e.error.message || e.error.stack)) || '') + '';
         if (msg.includes('WebSocket') || msg.includes('@vite/client') || msg.includes('vite:ws')) {
           e.preventDefault();
           e.stopImmediatePropagation();
         }
-      });
+      }, true);
     </script>
     <title>Bolt Pets Colombia</title>
     <meta name="description" content="Entrega ultra-rápida de alimentos, farmacia veterinaria y accesorios para mascotas en Bogotá. App de clientes y operaciones." />
@@ -31,9 +39,22 @@
     <link rel="icon" type="image/png" href="/icons/bolt-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/bolt-180.png" />
     <link rel="manifest" href="/manifest.json" />
+    <link rel="stylesheet" href="/src/bolt-loading.css" />
   </head>
   <body class="bg-[#F8F9FA] text-[#1E293B] antialiased selection:bg-red-500 selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div id="bolt-startup" class="bolt-loading" role="status">
+        <span class="bolt-loading__badge" aria-hidden="true">
+          <span class="bolt-loading__dog"><span class="bolt-loading__face"></span></span>
+        </span>
+        <p>Abriendo BOLT Pets…</p>
+      </div>
+      <div id="bolt-startup-error" class="bolt-loading" hidden>
+        <p role="alert">No pudimos abrir BOLT Pets. Revisa tu conexión y vuelve a intentar.</p>
+        <button type="button" onclick="window.location.reload()">Volver a intentar</button>
+      </div>
+    </div>
+    <noscript><style>#bolt-startup { display: none; }</style><p>Activa JavaScript para abrir BOLT Pets.</p></noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

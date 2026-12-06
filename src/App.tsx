@@ -21,6 +21,7 @@ import { useGuestCart } from './components/customer/useGuestCart';
 import { productReference } from './lib/guestCart';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Header } from './components/customer/Header';
+import { BoltLoading } from './components/common/BoltLoading';
 import { CampaignBanner } from './components/customer/CampaignBanner';
 import { ProductCard } from './components/customer/ProductCard';
 import { ProductPhotoSearch } from './components/customer/ProductPhotoSearch';
@@ -238,7 +239,7 @@ export default function App() {
     const requestId = ++catalogRequest.current;
     setCatalogLoading(true); setCatalogError('');
     try {
-      const loaded = await api.getCatalog(undefined, { requireServer: true });
+      const loaded = await api.getCatalog(undefined, { requireServer: true, signal: AbortSignal.timeout(12000) });
       if (requestId !== catalogRequest.current) return false;
       setProducts(loaded); setCartCatalog(loaded);
       return true;
@@ -627,6 +628,7 @@ export default function App() {
   // -------------------------------------------------------------
   // RENDER: MAIN CUSTOMER SHOPPING EXPERIENCE (/)
   // -------------------------------------------------------------
+  if (catalogLoading && cartCatalog === null) return <BoltLoading message="Cargando el catálogo…" />;
   return (
     <PresentationProvider deliveryQuote={deliveryQuote} quantities={cartQuantities} request={{destination:{address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},items:cartItems.map(i=>({productId:i.product.id,quantity:i.quantity})),requestedMode:selectedDeliveryMode,scheduledWindow:selectedDeliveryMode==='PROGRAMADO' ? selectedScheduledWindow || undefined : undefined}}>
     <div className="min-h-screen bg-[#F8F9FA] text-slate-900 pb-28">

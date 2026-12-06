@@ -1,0 +1,98 @@
+/* Generated using AppDeploy UI skill */
+.bolt-loading {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-content: center;
+  justify-items: center;
+  gap: 1.25rem;
+  padding: 1.5rem;
+  box-sizing: border-box;
+  background: #fff8f5;
+  color: #69251e;
+  font: 650 0.875rem/1.5 system-ui, sans-serif;
+  text-align: center;
+}
+
+.bolt-loading[hidden] {
+  display: none;
+}
+
+.bolt-loading > p {
+  margin: 0;
+}
+
+.bolt-loading__badge {
+  position: relative;
+  display: grid;
+  width: 6.25rem;
+  height: 6.25rem;
+  place-items: center;
+  border: 2px solid #f6d9d2;
+  border-top-color: #dc2626;
+  border-radius: 50%;
+  background: #fceae3;
+}
+
+.bolt-loading__dog {
+  position: relative;
+  width: 3rem;
+  height: 2.75rem;
+  transform-origin: 50% 85%;
+  animation: bolt-pup-bob 1.65s ease-in-out infinite;
+}
+
+.bolt-loading__dog::before,
+.bolt-loading__dog::after {
+  position: absolute;
+  top: 0.375rem;
+  z-index: 0;
+  width: 0.9rem;
+  height: 1.55rem;
+  border-radius: 65% 55% 72% 58%;
+  background: #8a4935;
+  content: '';
+}
+
+.bolt-loading__dog::before {
+  left: -0.3rem;
+  transform: rotate(25deg);
+}
+
+.bolt-loading__dog::after {
+  right: -0.3rem;
+  transform: rotate(-25deg);
+}
+
+.bolt-loading__face {
+  position: absolute;
+  inset: 0 0.2rem 0.35rem;
+  z-index: 1;
+  border: 1px solid #d49a72;
+  border-radius: 49% 49% 45% 45%;
+  background:
+    radial-gradient(ellipse at 38% 44%, #462a27 0 6%, transparent 7%),
+    radial-gradient(ellipse at 65% 44%, #462a27 0 6%, transparent 7%),
+    radial-gradient(ellipse at 51% 62%, #462a27 0 9%, transparent 10%),
+    radial-gradient(ellipse at 51% 73%, #fff3de 0 26%, transparent 27%),
+    linear-gradient(146deg, #edc398 0 55%, #db9b6b 56%);
+}
+
+.bolt-loading__face::after {
+  position: absolute;
+  right: 0.55rem;
+  bottom: -0.2rem;
+  left: 0.55rem;
+  height: 0.35rem;
+  border-radius: 0.12rem 0.12rem 50% 50%;
+  background: #dc2626;
+  content: '';
+}
+
+@keyframes bolt-pup-bob {
+  50% { transform: translateY(-0.22rem) rotate(-5deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bolt-loading__dog { animation: none; }
+}
