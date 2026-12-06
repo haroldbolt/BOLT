@@ -39,6 +39,13 @@ async function check(store, mode, profile) {
     await page.reload();
     await page.getByText('Ver carrito', { exact: true }).click();
     await page.getByRole('button', { name: 'Continuar con el pedido' }).click();
+    await page.waitForURL('**/checkout');
+    await page.getByRole('heading', { name: 'Revisa tu pedido' }).waitFor();
+    const mobileSubaTurbo = profile === 'movil' && store.id === 'HUB_SUBA' && mode === 'TURBO';
+    if (mobileSubaTurbo) {
+      await page.reload();
+      await page.getByRole('region', { name: 'Mapa de entrega' }).waitFor();
+    }
     stage = 'elegir modalidad';
     if (mode === 'PROGRAMADO') {
       await page.getByText('📅 Envío Programado', { exact: true }).click();
@@ -53,9 +60,16 @@ async function check(store, mode, profile) {
     await page.getByLabel('Nombre completo', { exact: true }).fill('Cliente de revisión');
     await page.getByLabel('Teléfono móvil', { exact: true }).fill('3000000000');
     await page.getByLabel('Correo electrónico', { exact: true }).fill('checkout@rdi.invalid');
+    if (mobileSubaTurbo) {
+      await page.getByRole('button', { name: 'Cambiar en mapa' }).click();
+      await page.getByRole('dialog', { name: 'Mis direcciones' }).waitFor();
+      await page.getByRole('button', { name: 'Cerrar direcciones guardadas' }).click();
+      assert.equal(await page.getByLabel('Nombre completo', { exact: true }).inputValue(), 'Cliente de revisión');
+    }
     assert.equal(await page.locator('input[name="paymentMethod"]').count(), 1);
-    assert.equal(await page.getByRole('radio', { name: 'Efectivo contra entrega' }).isChecked(), true);
-    assert.equal(await page.getByRole('radio', { name: 'Efectivo contra entrega' }).isEnabled(), true);
+    assert.equal(await page.getByRole('radio', { name: 'Pagas en efectivo al recibir' }).isChecked(), true);
+    assert.equal(await page.getByRole('radio', { name: 'Pagas en efectivo al recibir' }).isEnabled(), true);
+    await page.getByText('Próximamente podrás pagar en línea con Wompi.', { exact: true }).waitFor();
     const zeroTip = page.getByRole('button', { name: '$0', exact: true });
     await zeroTip.click();
     // Capture the settled choice and compare exactly what the customer sees to the order.
@@ -80,10 +94,30 @@ async function check(store, mode, profile) {
     await admin.getByRole('button', { name: 'Ingresar', exact: true }).click();
     assert.equal((await adminEvents).status(), 200);
     stage = 'confirmar y abrir el seguimiento';
+    const submit = page.getByRole('button', { name: 'Confirmar pedido', exact: true });
+    let firstOrder;
+    if (mobileSubaTurbo) {
+      stage = 'doble envío y conexión interrumpida después de crear el pedido';
+      let writes = 0;
+      await page.route('**/api/v1/orders', async route => {
+        if (route.request().method() !== 'POST' || ++writes !== 1) return route.continue();
+        const sent = await route.fetch();
+        firstOrder = await sent.json();
+        await route.abort('connectionclosed');
+      });
+      await submit.evaluate(button => {
+        button.form.requestSubmit(button);
+        button.form.requestSubmit(button);
+      });
+      await page.getByRole('alert').getByText(/No pudimos recibir la confirmación/).waitFor();
+      assert.equal(writes, 1);
+      assert.ok(firstOrder?.id);
+    }
     const posted = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/orders', { timeout: 18000 });
-    const [response] = await Promise.all([posted, page.getByRole('button', { name: 'Confirmar pedido', exact: true }).click()]);
+    const [response] = await Promise.all([posted, submit.click()]);
     const order = await response.json();
     assert.ok(response.ok(), String(order.code || order.error || response.status()));
+    if (firstOrder) assert.equal(order.id, firstOrder.id);
     assert.equal(order.storeId, store.id);
     assert.equal(order.deliveryMode, mode);
     assert.equal(order.payment.method, 'CASH_ON_DELIVERY');

@@ -6,9 +6,9 @@ import {EntrancePhotoPreview} from './EntrancePhotoPicker';
 import {getEntrancePhoto,queueEntrancePhoto,sendPendingEntrancePhoto} from '../../lib/entrancePhotos';
 import { DeliveryPlanSummary } from './DeliveryPlanSummary';
 import { pushService } from '../../lib/notifications';
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { 
-  X, MapPin, Banknote, FileText, CheckCircle2,
+  X, ArrowLeft, MapPin, Banknote, FileText, CheckCircle2,
   ShieldCheck, ArrowRight, Upload, Phone, User, Building, Clock, 
   Edit3, Calendar, Sparkles, AlertTriangle, Truck
 } from 'lucide-react';
@@ -19,9 +19,11 @@ import { api } from '../../lib/api';
 import { BenefitProgressBar } from './BenefitProgressBar';
 
 const cashPaymentMethod = 'CASH_ON_DELIVERY' satisfies PaymentMethod;
+const DeliveryMap = lazy(() => import('./LiveDeliveryMap').then(({ LiveDeliveryMap }) => ({ default: LiveDeliveryMap })));
 
 interface CheckoutModalProps {
   isOpen: boolean;
+  asPage?: boolean;
   onClose: () => void;
   cartItems: CartItem[];
   cartBlockReason?: string;
@@ -41,7 +43,7 @@ interface CheckoutModalProps {
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
-  isOpen,
+  isOpen, asPage = false,
   onClose,
   cartItems,
   cartBlockReason, onRefreshCatalog,
@@ -69,6 +71,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [reviewAttempt, setReviewAttempt] = useState<string>();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (isOpen && asPage) heading.current?.focus({ preventScroll: true });
+  }, [isOpen, asPage]);
 
   // Delivery mode state
   const defaultMode: DeliveryMode = selectedModeProp || deliveryQuote?.recommendedMode || 'TURBO';
@@ -148,6 +154,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const pricedMode=visibleCharges?.mode || selectedMode;
   const serviceFee = visibleCharges?.serviceFee;
   const total = (visibleCharges?.total ?? subtotal) + (requestReview?0:tip);
+  const estimate = deliveryQuote?.estimatedMinutes;
+  const hasEstimate = typeof estimate === 'number' && Number.isFinite(estimate) && estimate > 0;
 
   const selectedSlot = availableSlots.find(s => s.slotId === selectedSlotId);
 
@@ -231,12 +239,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         catch{pushService.triggerNotification(notificationTitle,'La foto no pudo guardarse para envío. Recibimos tu pedido.');}
       }else if(referencePhotoId){pushService.triggerNotification(notificationTitle,'La foto ya no está disponible en este dispositivo. Recibimos tu pedido con la dirección ingresada.');}
 
-      if(pending) pushService.triggerNotification(notificationTitle,'La sede confirmará contigo la entrega. No se ha realizado ningún cobro.');
+      if(pending) pushService.triggerNotification(notificationTitle,'La sede confirmará contigo la entrega. El pago será en efectivo al recibir.');
       else pushService.notifyWarehouseAssignment(newOrder);
 
       onOrderSuccess(newOrder);
     } catch (err: any) {
       if (err instanceof CheckoutAttemptNeedsReview) setReviewAttempt(err.requestId);
+      else if (err instanceof TypeError) setErrorMessage('No pudimos recibir la confirmación. Revisa tu conexión y vuelve a intentar.');
       else setErrorMessage(err.message || 'Error al procesar el pedido. Por favor intente de nuevo.');
     } finally {
       submitPending.current=false;
@@ -249,26 +258,37 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     deliveryQuote.availableModes.turboDividido || deliveryQuote.availableModes.scheduled);
 
   if (!isOpen) return null;
+  const Container = asPage ? 'main' : 'div';
+  const Heading = asPage ? 'h1' : 'h3';
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-xl min-[669px]:max-w-4xl w-full max-h-[94vh] overflow-y-auto shadow-2xl animate-in zoom-in-95 border border-slate-100">
+    <Container aria-labelledby={asPage ? 'checkout-heading' : undefined} className={asPage
+      ? 'mx-auto max-w-5xl px-3 py-5 sm:px-6 sm:py-8'
+      : 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto'}>
+      {asPage && <button type="button" onClick={onClose} disabled={isSubmitting}
+        className="mb-3 inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-bold text-red-700 focus-visible:outline-2 focus-visible:outline-red-700">
+        <ArrowLeft className="size-4" aria-hidden="true" /> Volver al carrito
+      </button>}
+      <div className={asPage ? 'rounded-3xl border border-slate-200 bg-white shadow-sm'
+        : 'bg-white rounded-3xl max-w-xl min-[669px]:max-w-4xl w-full max-h-[94vh] overflow-y-auto shadow-2xl animate-in zoom-in-95 border border-slate-100'}>
         
         {/* Header */}
-        <div className="p-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-xs z-10">
+        <div className={asPage ? 'rounded-t-3xl border-b border-slate-100 p-5 sm:px-6'
+          : 'p-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-xs z-10'}>
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="font-black text-slate-900 text-lg">
-                {requestReview ? 'Solicitar pedido' : selectedMode === 'PROGRAMADO'
+              <Heading id={asPage ? 'checkout-heading' : undefined} ref={heading} tabIndex={asPage ? -1 : undefined}
+                className={asPage ? 'text-2xl font-black tracking-tight text-slate-900 sm:text-3xl' : 'font-black text-slate-900 text-lg'}>
+                {asPage ? 'Revisa tu pedido' : requestReview ? 'Solicitar pedido' : selectedMode === 'PROGRAMADO'
                   ? 'Confirmar Envío Programado'
                   : selectedMode === 'TURBO_DIVIDIDO'
                   ? 'Confirmar Turbo Dividido'
                   : 'Confirmar Pedido Turbo'}
-              </h3>
-              {deliveryConfirmed && selectedMode !== 'PROGRAMADO' && (
+              </Heading>
+              {deliveryConfirmed && selectedMode !== 'PROGRAMADO' && hasEstimate && (
                 <span className="text-[11px] font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
                   <Clock className="w-3 h-3" />
-                  ~{deliveryQuote?.estimatedMinutes || 25} min
+                  ~{estimate} min
                 </span>
               )}
             </div>
@@ -277,12 +297,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </p>
             {deliveryQuote?.warehouse?.address && <p className="text-[11px] text-slate-500 mt-1">{deliveryQuote.warehouse.address}</p>}
           </div>
-          <button
+          {!asPage && <button
             onClick={onClose}
             className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 transition"
           >
             <X className="w-4 h-4" />
-          </button>
+          </button>}
         </div>
 
         <form onSubmit={handleSubmitOrder} className="p-5 space-y-4">
@@ -291,7 +311,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             setReviewAttempt(undefined);
           }} />}
           {errorMessage && (
-            <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-2xl text-xs font-semibold flex items-center gap-2">
+            <div role="alert" className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-2xl text-xs font-semibold flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
               <span>{errorMessage}</span>
               <button type="button" className="font-bold underline shrink-0" onClick={onRefreshCatalog}>Actualizar cotización</button>
@@ -301,6 +321,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           <div className="grid grid-cols-1 min-[669px]:grid-cols-2 gap-5 items-start">
             {/* Columna Izquierda: Modalidad de entrega y dirección */}
             <div className="space-y-4">
+              {asPage && customerCoordinates && <Suspense fallback={<p role="status" className="rounded-2xl bg-slate-50 p-4 text-sm">Cargando mapa de entrega…</p>}>
+                <DeliveryMap origin={currentStore && deliveryQuote?.warehouse
+                  ? { name: deliveryQuote.warehouse.customerName, coordinates: currentStore.coordinates } : undefined}
+                  destination={{ name: 'Tu dirección de entrega', coordinates: customerCoordinates }} />
+              </Suspense>}
               {/* Delivery Mode Selector (Turbo, Turbo Dividido, Programado) */}
               <div className="space-y-2">
                 <h4 className="font-extrabold text-xs text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
@@ -341,9 +366,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <span className="font-extrabold text-xs flex items-center gap-1 text-red-600">
                       ⚡ Entrega Turbo
                     </span>
-                    <span className="text-[10px] font-black bg-yellow-400 text-red-950 px-1.5 py-0.5 rounded">
-                      ~{deliveryQuote.estimatedMinutes} min
-                    </span>
+                    {hasEstimate && <span className="text-[10px] font-black bg-yellow-400 text-red-950 px-1.5 py-0.5 rounded">
+                      ~{estimate} min
+                    </span>}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
                     El Tiempo Turbo comienza cuando la sede marca tu pedido como listo.
@@ -369,7 +394,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       ⚡ Turbo Dividido
                     </span>
                     <span className="text-[10px] font-black bg-yellow-400 text-red-950 px-1.5 py-0.5 rounded">
-                      {deliveryQuote.turboDividido?.shipmentCount} entregas (~{deliveryQuote.estimatedMinutes} min)
+                      {deliveryQuote.turboDividido?.shipmentCount} entregas{hasEstimate ? ` (~${estimate} min)` : ''}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-600 mt-1">
@@ -624,23 +649,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           {referencePhotoId&&<div className="p-3 border rounded-xl space-y-2"><h4 className="font-bold text-sm">Foto de la entrada</h4><EntrancePhotoPreview photoId={referencePhotoId}/><p className="text-xs text-slate-500">Se enviará con este pedido al confirmarlo.</p></div>}
 
           {!requestReview && <>
-          <fieldset className="min-w-0 space-y-2">
-            <legend className="mb-2 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-900">
-              <Banknote className="h-3.5 w-3.5 text-red-600" aria-hidden="true" />
-              Método de pago
-            </legend>
-            <label className="flex min-h-11 items-center gap-2.5 rounded-2xl border-2 border-red-600 bg-red-50/60 p-3 text-xs font-bold text-red-900">
-              <input type="radio" name="paymentMethod" value={cashPaymentMethod} checked readOnly className="accent-red-600" />
-              Efectivo contra entrega
-            </label>
-
-            {selectedMode === 'TURBO_DIVIDIDO' && (
-              <p className="text-[11px] text-amber-900 bg-amber-50 p-2 rounded-xl border border-amber-200 font-medium">
-                💵 Al pagar contra entrega en pedido dividido, cada repartidor cobrará el monto proporcional de su envío correspondiente al entregártelo.
-              </p>
-            )}
-          </fieldset>
-
           {/* Driver Tip */}
           <div>
             <label className="text-[11px] font-bold text-slate-700 block mb-1">
@@ -696,7 +704,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           </div>
 
+          {(asPage || !requestReview) && <fieldset className="min-w-0 space-y-2">
+            <legend className="mb-2 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-900">
+              <Banknote className="h-3.5 w-3.5 text-red-600" aria-hidden="true" /> Método de pago
+            </legend>
+            <label className="flex min-h-11 items-center gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-bold text-red-900">
+              <input type="radio" name="paymentMethod" value={cashPaymentMethod} checked readOnly className="accent-red-600" />
+              {asPage ? 'Pagas en efectivo al recibir' : 'Efectivo contra entrega'}
+            </label>
+            {!requestReview && selectedMode === 'TURBO_DIVIDIDO' && <p className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">
+              {asPage ? 'Cada repartidor cobrará el monto correspondiente a su entrega.'
+                : '💵 Al pagar contra entrega en pedido dividido, cada repartidor cobrará el monto proporcional de su envío correspondiente al entregártelo.'}
+            </p>}
+            {asPage && <p className="text-xs text-slate-600">Próximamente podrás pagar en línea con Wompi.</p>}
+          </fieldset>}
+
           {cartBlockReason && <p role="status" className="text-sm text-amber-800">{cartBlockReason}</p>}
+          {asPage && !cartBlockReason && !cartItems.length && <p role="status" className="text-sm text-slate-700">Tu carrito está vacío.</p>}
           {errorMessage && <button type="button" className="text-sm font-bold text-red-600 underline" onClick={onRefreshCatalog}>Actualizar carrito y volver a confirmar</button>}
           <button
             type="submit"
@@ -706,7 +730,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             {isSubmitting ? (
               <span>{requestReview?'Enviando solicitud…':'Procesando pedido…'}</span>
             ) : requestReview && !cartBlockReason ? (
-              <span>Enviar solicitud sin cobro</span>
+              <span>{asPage ? 'Solicitar pedido' : 'Enviar solicitud sin cobro'}</span>
             ) : cartBlockReason || !isEligibleForAny ? (
               <span>{cartBlockReason || 'Entrega pendiente de validar'}</span>
             ) : selectedMode === 'PROGRAMADO' && !selectedSlot ? (
@@ -722,6 +746,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       </div>
     </form>
       </div>
-    </div>
+    </Container>
   );
 };
