@@ -150,7 +150,9 @@ if (process.env.BOLT_DEMO_EMAIL_ALERTS === '1') {
   }
 }
 const recoveryDrill = isRecoveryDemo(process.env, origin) ? createRecoveryDrill() : undefined;
-const gateway = createDemoGateway({ recoveryDrill, alertDrill, firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
+const cargoTrackingPreview = process.env.BOLT_DEMO_CARGO_TRACKING_PREVIEW !== '0';
+if (cargoTrackingPreview) childEnv.BOLT_DEMO_CARGO_TRACKING_PREVIEW = '1';
+const gateway = createDemoGateway({ cargoTrackingPreview, recoveryDrill, alertDrill, firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });
 // The compatible storage check above is the same check used by the normal launcher.
 // Own the actual server PID so graceful container restarts can release only its locks.

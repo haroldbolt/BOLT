@@ -1,5 +1,5 @@
 // Only the disposable checkout server loads this module, before any provider SDK.
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 
 function forbid() {
@@ -22,6 +22,9 @@ globalThis.fetch = async (input, init) => {
     'order-create': { external_order_id: reference, cargo_order_id: 1 },
     'order-status': { external_order_id: reference, state: 'finding_courier' },
   };
+  if (operation === 'order-status' && existsSync(log + '.status.json')) {
+    response[operation] = { ...JSON.parse(readFileSync(log + '.status.json', 'utf8')), external_order_id: reference };
+  }
   if (!Object.hasOwn(response, operation)) return forbid();
   appendFileSync(log, JSON.stringify({ operation, reference }) + '\n', { mode: 0o600 });
   return Response.json(response[operation], { status: operation === 'order-status' ? 200 : 201 });

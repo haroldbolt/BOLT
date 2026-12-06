@@ -18,14 +18,10 @@ for(const [subtotal,shipping] of [[59999,10000],[60000,0],[60001,0]]) {
  assert.match(html,/Tarifa de servicio:/);assert.equal(html.split('¡GRATIS!').length-1,1);assert.equal(html.includes('Envío gratis'),shipping===0);
  const checkout=render(<CheckoutModal cartItems={[{product,quantity:1}]} currentStore={INITIAL_STORES[0]} isOpen onClose={()=>{}} onOrderSuccess={()=>{}} deliveryQuote={quote} customerAddress={destination.address} customerCoordinates={destination.coordinates}/>);
  const paymentInputs=checkout.match(/<input[^>]*name="paymentMethod"[^>]*>/g) ?? [];
- assert.equal(paymentInputs.length,4);
- const cash=paymentInputs.find(input=>input.includes('value="CASH_ON_DELIVERY"'));
- assert.ok(cash?.includes('checked=""')&&!cash.includes('disabled'));
- for(const method of ['WOMPI_CARD','WOMPI_PSE','WOMPI_BANCOLOMBIA']) {
-   const online=paymentInputs.find(input=>input.includes(`value="${method}"`));
-   assert.ok(online?.includes('disabled=""')&&!online.includes('checked'));
- }
- assert.equal(checkout.split('No disponible</span>').length-1,3);
+ assert.equal(paymentInputs.length,1);
+ assert.match(paymentInputs[0], /value="CASH_ON_DELIVERY"/);
+ assert.match(paymentInputs[0], /checked=""/);
+ assert.doesNotMatch(paymentInputs[0], /disabled/);
  console.log('PASS Turbo subtotal',subtotal,'shipping',shipping,'service 0');
 }
 const product=fixtureProduct('SPLIT-TARIFF',20000);product.price=20000;const config=fixtureConfig();

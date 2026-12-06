@@ -53,9 +53,9 @@ async function check(store, mode, profile) {
     await page.getByLabel('Nombre completo', { exact: true }).fill('Cliente de revisión');
     await page.getByLabel('Teléfono móvil', { exact: true }).fill('3000000000');
     await page.getByLabel('Correo electrónico', { exact: true }).fill('checkout@rdi.invalid');
-    assert.equal(await page.locator('input[name="paymentMethod"]:enabled').count(), 1);
+    assert.equal(await page.locator('input[name="paymentMethod"]').count(), 1);
     assert.equal(await page.getByRole('radio', { name: 'Efectivo contra entrega' }).isChecked(), true);
-    assert.ok(await page.locator('input[name="paymentMethod"]:disabled').count() > 0);
+    assert.equal(await page.getByRole('radio', { name: 'Efectivo contra entrega' }).isEnabled(), true);
     const zeroTip = page.getByRole('button', { name: '$0', exact: true });
     await zeroTip.click();
     // Capture the settled choice and compare exactly what the customer sees to the order.
