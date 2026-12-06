@@ -90,6 +90,9 @@ childEnv.BOLT_GEOCODE_DAILY_LIMIT = String(
 );
 childEnv.BOLT_PILOT_VOLUME = root;
 if (process.env.BOLT_DEMO_BOGOTA_CADASTRE === '1') childEnv.BOLT_DEMO_BOGOTA_CADASTRE = '1';
+for (const name of ['BOLT_DEMO_DISPATCH_WEBHOOK_PORT', 'BOLT_DEMO_DISPATCH_WEBHOOK_SECRET']) {
+  if (process.env[name]) childEnv[name] = process.env[name];
+}
 const approvalOrderId = process.env.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID;
 if (approvalOrderId) childEnv.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID = approvalOrderId;
 if (firstPartySessions) {

@@ -1,3 +1,4 @@
+import { TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
 import { isBoltSplitDeployment } from '../../lib/backendRequest';
 import {CATALOG_SECTIONS,type CatalogSection} from '../../lib/brandDirectory';
 import { COVERAGE_NOTICE } from '../../data/coverageConfig';
@@ -352,7 +353,7 @@ export const Header: React.FC<HeaderProps> = ({
                     ⚡
                   </span>
                   <span className="tracking-wide">
-                    Turbo <span className="font-black text-white text-sm sm:text-base">{deliveryQuote?.estimatedMinutes || 25} min</span>
+                    Turbo <span className="font-black text-white text-sm sm:text-base">{TURBO_PICKUP_MINUTES} min desde la recogida</span>
                   </span>
                   {deliveryQuote?.detectedLocalityName && (
                     <span className="text-[10px] bg-emerald-800 text-emerald-100 font-bold px-1.5 py-0.5 rounded-full ml-0.5">

@@ -28,7 +28,7 @@ const TOUR_STEPS: TourStep[] = [
   {
     targetId: 'tour-bottom-nav',
     badge: 'Paso 2 de 2',
-    title: 'Navegación rápida y entrega Turbo 25 min',
+    title: 'Navegación rápida y entrega Turbo',
     description: 'Explora compras inmediatas Turbo, tus favoritos guardados, ofertas relámpago, categorías completas y el carrito desde cualquier pantalla.',
     icon: <Zap className="w-5 h-5 text-yellow-500 fill-yellow-400" />,
     position: 'top', // card appears above bottom nav

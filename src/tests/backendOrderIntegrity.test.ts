@@ -43,6 +43,8 @@ test('duplicate order lines share the same available stock', () => {
   const before = repo.getAllOrders().length;
   const result = repo.createOrder(order, [product]);
   assert.equal(result.success, false, 'four units cannot be reserved against three available');
+  assert.equal(result.code, 'INSUFFICIENT_STOCK');
+  assert.ok(result.error?.includes(product.sku) && result.error.includes(order.storeName));
   assert.equal(product.reservedStockByStore[storeId], 1);
   assert.equal(repo.getAllOrders().length, before);
   assert.equal(repo.getOrderById(order.id), undefined);
@@ -84,6 +86,8 @@ test('pending and rejected prescriptions block preparation or readiness until a 
   const { repo, order, product, dataDir } = fixture();
   order.items[0].requiresPrescription = true;
   order.prescriptionReview = { status: 'PENDIENTE_REVISION' };
+  order.transportConfirmation = 'fixture-approved-transport';
+  order.timestamps = { confirmedAt: new Date().toISOString() };
   assert(repo.createOrder(order, [product]).success);
   const admin = { role: 'ADMINISTRADOR' as const, id: 'RX-REVIEWER' };
   const blocked = repo.transitionStatus(order.id, 'EN_ALISTAMIENTO', admin);
@@ -97,6 +101,8 @@ test('pending and rejected prescriptions block preparation or readiness until a 
   assert.deepEqual(restarted.getOrderById(order.id)?.prescriptionReview, {
     status: 'APROBADA', documentUrl, reviewedBy: admin.id,
   });
+  assert.equal(restarted.getOrderById(order.id)?.fulfillmentStatus, 'EN_ALISTAMIENTO');
+  assert.ok(restarted.getOrderById(order.id)?.timestamps.prepStartedAt);
   assert(restarted.transitionStatus(order.id, 'EN_ALISTAMIENTO', admin).success);
 
   assert(restarted.updatePrescriptionReview(order.id, { status: 'RECHAZADA', reviewedBy: admin.id }).success);
@@ -106,6 +112,17 @@ test('pending and rejected prescriptions block preparation or readiness until a 
   assert(!closed.success);
   assert.equal(closed.code, 409);
   assert.equal(restarted.getOrderById(order.id)?.prescriptionReview.status, 'RECHAZADA');
+});
+
+test('una preparación manual anterior conserva su límite de cancelación para el cliente', () => {
+  const { repo, order, product, dataDir } = fixture();
+  order.timestamps = {};
+  assert.ok(repo.createOrder(order, [product]).success);
+  assert.ok(repo.transitionStatus(order.id, 'EN_ALISTAMIENTO', {role:'BODEGA'}).success);
+  const restarted = new OrdersRepository({dataDir});
+  assert.equal(restarted.getOrderById(order.id)?.automaticPreparation, undefined);
+  assert.equal(restarted.transitionStatus(order.id, 'CANCELADO', {role:'CLIENTE'}).success, false);
+  assert.equal(restarted.getOrderById(order.id)?.fulfillmentStatus, 'EN_ALISTAMIENTO');
 });
 
 test('a damaged historical order file stays intact for recovery', () => {

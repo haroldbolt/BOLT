@@ -24,7 +24,7 @@ Endpoints administrativos protegidos por la sesión y permisos existentes:
 - `POST /api/v1/admin/orders/:id/delivery-review/quote`
 - `POST /api/v1/admin/orders/:id/delivery-review/confirm`
 
-La confirmación convierte el mismo pedido, mantiene sede, códigos, fecha inicial y acceso privado, conserva una sola reserva y registra auditoría. Crea los despachos completos según el plan verificado. No cobra; el recaudo contra entrega se distribuye una vez por el mecanismo existente. La transición genérica de estado no permite saltarse esta revisión.
+La confirmación convierte el mismo pedido, conserva sede, códigos, fecha inicial, acceso privado y la reserva existente. El servidor registra la decisión y crea las entregas del plan verificado. Cada entrega entra en preparación al confirmar la propuesta aceptada, salvo que falte la aprobación de una fórmula veterinaria. El recaudo contra entrega se distribuye una vez por el mecanismo existente. La transición genérica de estado respeta esta revisión.
 
 ## Verificación
 

@@ -263,29 +263,13 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
       }
       isEnCamino = child.fulfillmentStatus === 'EN_CAMINO';
       if (child.driver?.id) driverAssignedId = child.driver.id;
-
-      if (!isEnCamino) {
-        if (child.fulfillmentStatus === 'REPARTIDOR_ASIGNADO') {
-          await handleUpdateStatus(orderId, 'EN_CAMINO', shipmentId);
-          isEnCamino = true;
-        } else {
-          setGpsError(`El envío ${shipmentId} está en estado '${child.fulfillmentStatus}'. La telemetría GPS está restringida exclusivamente a entregas en 'EN_CAMINO'.`);
-          return;
-        }
-      }
     } else {
       isEnCamino = targetOrder.fulfillmentStatus === 'EN_CAMINO';
       if (targetOrder.driver?.id) driverAssignedId = targetOrder.driver.id;
-
-      if (!isEnCamino) {
-        if (targetOrder.fulfillmentStatus === 'REPARTIDOR_ASIGNADO' || targetOrder.fulfillmentStatus === 'LISTO_PARA_DESPACHO') {
-          await handleUpdateStatus(orderId, 'EN_CAMINO');
-          isEnCamino = true;
-        } else {
-          setGpsError(`El pedido ${targetOrder.orderNumber} está en estado '${targetOrder.fulfillmentStatus}'. La telemetría GPS está restringida exclusivamente a entregas en 'EN_CAMINO'.`);
-          return;
-        }
-      }
+    }
+    if (!isEnCamino) {
+      setGpsError('La ubicación se comparte después de registrar la recogida física.');
+      return;
     }
 
     // 2. Validar soporte de geolocalización en navegador
@@ -536,7 +520,7 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
                 Sede Centro Histórico (Excluida por defecto)
               </p>
               <p className="text-slate-600 text-[11px]">
-                Ubicación administrativa fuera de la red de despachos Turbo (SLA 25 min). Se encuentra excluida de la vista consolidada activa.
+                Ubicación administrativa fuera de la red de despachos Turbo. Se encuentra excluida de la vista consolidada activa.
               </p>
             </div>
           </div>
@@ -658,7 +642,7 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
               <div>
                 <h2 className="text-xl font-black text-slate-900">Cola de Alistamiento & Despacho</h2>
                 <p className="text-xs text-slate-500">
-                  Priorizado por promesa de entrega aceptada (SLA Turbo hasta 25 min • Programados)
+                  Preparación y recogida por sede. Los pedidos programados conservan su franja de entrega.
                 </p>
               </div>
               
@@ -705,7 +689,7 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
               <span className="text-slate-400 text-[11px] uppercase mr-1">Filtrar por modo:</span>
               {[
                 { id: 'TODOS', label: 'Todos', count: storeOrders.length },
-                { id: 'TURBO', label: '⚡ Turbo (25 min)', count: storeOrders.filter(o => o.deliveryReview?.status !== 'PENDING' && (!o.deliveryMode || o.deliveryMode === 'TURBO') && !o.isSplitOrder).length },
+                { id: 'TURBO', label: '⚡ Turbo', count: storeOrders.filter(o => o.deliveryReview?.status !== 'PENDING' && (!o.deliveryMode || o.deliveryMode === 'TURBO') && !o.isSplitOrder).length },
                 { id: 'TURBO_DIVIDIDO', label: '⚡ Turbo en varias entregas', count: storeOrders.filter(o => o.isSplitOrder || o.deliveryMode === 'TURBO_DIVIDIDO').length },
                 { id: 'PROGRAMADO', label: '📅 Envío Programado', count: storeOrders.filter(o => o.deliveryMode === 'PROGRAMADO').length },
               ].map(f => {
@@ -734,15 +718,15 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
               {/* Column 1: Por Confirmar / Alistamiento */}
               <div className="bg-slate-200/60 p-3 rounded-2xl flex flex-col space-y-3">
                 <div className="flex items-center justify-between text-xs font-black text-slate-700 px-1">
-                  <span>1. EN ALISTAMIENTO</span>
+                  <span>1. EN PREPARACIÓN</span>
                   <span className="bg-slate-300 px-2 py-0.5 rounded-full text-[10px]">
-                    {filteredStoreOrders.filter(o=>!o.childShipments?.length).filter(o => !o.childShipments?.length && o.fulfillmentStatus === 'CONFIRMADO' || o.fulfillmentStatus === 'EN_ALISTAMIENTO').length}
+                    {filteredStoreOrders.filter(o=>!o.childShipments?.length).filter(o => ['CONFIRMADO', 'EN_ALISTAMIENTO'].includes(o.fulfillmentStatus)).length}
                   </span>
                 </div>
 
                 <div className="space-y-2.5">
                   {filteredStoreOrders.filter(o=>!o.childShipments?.length)
-                    .filter(o => !o.childShipments?.length && o.fulfillmentStatus === 'CONFIRMADO' || o.fulfillmentStatus === 'EN_ALISTAMIENTO')
+                    .filter(o => ['CONFIRMADO', 'EN_ALISTAMIENTO'].includes(o.fulfillmentStatus))
                     .map(order => (
                       <div
                         key={order.id}
@@ -792,11 +776,11 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
                             {formatCOP(order.totals.total)}
                           </span>
                           <button
-                            onClick={() => handleUpdateStatus(order.id, 'LISTO_PARA_DESPACHO')}
+                            onClick={() => handleUpdateStatus(order.id, order.fulfillmentStatus === 'CONFIRMADO' ? 'EN_ALISTAMIENTO' : 'LISTO_PARA_DESPACHO')}
                             disabled={order.prescriptionReview?.status === 'PENDIENTE_REVISION'}
                             className="bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white font-bold text-xs px-3 py-1.5 rounded-xl transition"
                           >
-                            Empacado ✓
+                            {order.fulfillmentStatus === 'CONFIRMADO' ? 'Iniciar preparación' : 'Marcar preparado para recoger'}
                           </button>
                         </div>
                       </div>
@@ -807,15 +791,15 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
               {/* Column 2: Listo para Despacho */}
               <div className="bg-slate-200/60 p-3 rounded-2xl flex flex-col space-y-3">
                 <div className="flex items-center justify-between text-xs font-black text-slate-700 px-1">
-                  <span>2. LISTO PARA DESPACHO</span>
+                  <span>2. PREPARADO PARA RECOGER</span>
                   <span className="bg-slate-300 px-2 py-0.5 rounded-full text-[10px]">
-                    {filteredStoreOrders.filter(o=>!o.childShipments?.length).filter(o => !o.childShipments?.length && o.fulfillmentStatus === 'LISTO_PARA_DESPACHO').length}
+                    {filteredStoreOrders.filter(o=>!o.childShipments?.length).filter(o => ['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(o.fulfillmentStatus)).length}
                   </span>
                 </div>
 
                 <div className="space-y-2.5">
                   {filteredStoreOrders.filter(o=>!o.childShipments?.length)
-                    .filter(o => !o.childShipments?.length && o.fulfillmentStatus === 'LISTO_PARA_DESPACHO')
+                    .filter(o => ['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(o.fulfillmentStatus))
                     .map(order => (
                       <div
                         key={order.id}
@@ -839,7 +823,7 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
                             <p className="text-[11px] text-slate-500">{order.deliveryAddress.address}</p>
                           </div>
                           <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-md">
-                            Listo
+                            {order.fulfillmentStatus === 'REPARTIDOR_ASIGNADO' ? 'Repartidor asignado' : 'Preparado para recoger'}
                           </span>
                         </div>
 
@@ -870,7 +854,7 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
                               </div>
                             ))}
                           </div>
-                        ) : (
+                        ) : order.fulfillmentStatus === 'REPARTIDOR_ASIGNADO' ? <p className="text-xs text-slate-700">El repartidor recogerá el pedido en la sede.</p> : (
                           <button
                             onClick={() => handleAssignDriver(order.id)}
                             className="w-full bg-red-600 hover:bg-red-700 text-white font-bold text-xs py-2 rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition"
@@ -889,13 +873,13 @@ export const OperationsDashboard: React.FC<OperationsDashboardProps> = ({
                 <div className="flex items-center justify-between text-xs font-black text-slate-700 px-1">
                   <span>3. EN CAMINO (GPS ACTIVO)</span>
                   <span className="bg-slate-300 px-2 py-0.5 rounded-full text-[10px]">
-                    {filteredStoreOrders.filter(o=>!o.childShipments?.length).filter(o => !o.childShipments?.length && o.fulfillmentStatus === 'EN_CAMINO' || o.fulfillmentStatus === 'REPARTIDOR_ASIGNADO').length}
+                    {filteredStoreOrders.filter(o=>!o.childShipments?.length).filter(o => o.fulfillmentStatus === 'EN_CAMINO').length}
                   </span>
                 </div>
 
                 <div className="space-y-2.5">
                   {filteredStoreOrders.filter(o=>!o.childShipments?.length)
-                    .filter(o => !o.childShipments?.length && o.fulfillmentStatus === 'EN_CAMINO' || o.fulfillmentStatus === 'REPARTIDOR_ASIGNADO')
+                    .filter(o => o.fulfillmentStatus === 'EN_CAMINO')
                     .map(order => (
                       <div
                         key={order.id}

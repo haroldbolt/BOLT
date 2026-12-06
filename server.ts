@@ -18,7 +18,9 @@ import type {ProductPhotoRecognizer} from './src/lib/productPhotoSearch';
 import {mountTrackingRecovery} from './src/lib/trackingRecovery';
 import {simulationEnabled,LocalSimulationProvider,mountDispatchSimulation} from './src/lib/dispatchSimulation';
 import {DispatchService, DispatchError} from './src/lib/dispatchService';
+import { dispatchBlocksCancellation } from './src/lib/orderCancellation';
 import {mountDispatchRoutes,mountOrderAccess} from './src/lib/dispatchRoutes';
+import { dispatchStageWebhookConfig, startDispatchStageWebhook } from './src/lib/dispatchStageWebhook';
 import { COVERAGE_MUNICIPALITIES, scheduledServiceReady } from './src/data/coverageConfig';
 import { TransportRepository } from './src/lib/transportRepository';
 import { validateTransportAttributes } from './src/lib/transportPlanner';
@@ -56,7 +58,7 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { INITIAL_PRODUCTS, INITIAL_STORES } from './src/data/seedData';
 import { Order, Product, Store, DriverProfile, GPSTelemetry, OrderActor, ActorRole } from './src/types';
-import { evaluateDeliveryQuote, DELIVERY_CONFIG, validateScheduledBooking, generateScheduledSlots } from './src/lib/deliveryService';
+import { evaluateDeliveryQuote, DELIVERY_CONFIG, validateScheduledBooking, generateScheduledSlots, warehouseStockShortage } from './src/lib/deliveryService';
 import { shopifyService } from './src/lib/shopifyService';
 import { loadPrivateInventorySnapshot, PrivateInventoryResult } from './src/lib/privateInventoryLoader';
 import { localCatalogService } from './src/lib/localCatalogService';
@@ -237,6 +239,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   // Register newly introduced demo variants on startup, before any read-only quote can reach them.
   if (isDispatchSimulation) catalogOperations.getProducts();
   const app = express();
+  const stageWebhook = dispatchStageWebhookConfig(isDispatchSimulation, process.env);
   const orderUpdates = new OrderUpdates(ordersRepository);
   const monitoring = createServiceMonitoring({
     env: isDispatchSimulation ? { ...process.env, BOLT_ALERT_WEBHOOK_URL: undefined } : process.env,
@@ -887,7 +890,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       }
       assignedStoreId = assignedStore.id;
 
-      // Check stock availability in assigned warehouse and reserve
+      // Surface a change in this warehouse before the repository commits the whole reservation.
       for (const item of items) {
         const prod = purchaseCatalog.find(p => p.id === item.productId || p.productoId === item.productId || p.sku === item.productId);
         if (!prod) {
@@ -901,10 +904,10 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         const currentReserved = prod.reservedStockByStore[assignedStoreId] || 0;
         const availableToSell = currentStock - currentReserved;
 
-        // Regla operativa: venta normal se pausa cuando quedan <= 2 unidades para evitar roturas
         if (availableToSell - item.quantity < 0) {
           return res.status(400).json({
-            error: `Inventario insuficiente para ${prod.name} en ${assignedStore.name}. Disponibles para venta: ${Math.max(0, availableToSell)}`,
+            code: 'INSUFFICIENT_STOCK',
+            error: `Inventario insuficiente para ${prod.name} (${prod.sku}) en ${assignedStore.name}. Disponibles para venta: ${Math.max(0, availableToSell)}`,
           });
         }
       }
@@ -996,6 +999,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       if (!reviewingOrder && !accountId && !verifier) return checkoutProofRequired(res);
       const newOrder: Order = {
         ...(cashBasket === 'review' && {demoCustomerCheckout:true as const}),
+        ...(isDispatchSimulation && !reviewingOrder && {demoStockPreparation:true as const}),
         ...(verifier && {checkoutAttemptVerifier:verifier}),
         ...(accountId && {customerAccountId:accountId}),
         creationRequestId, creationRequestFingerprint,
@@ -1055,6 +1059,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
           configVersion: evaluatedQuote.configVersion || DELIVERY_CONFIG.configVersion,
           assignedStoreId,
           ...(evaluatedQuote.etaComponents && {
+            afterPickupSeconds: evaluatedQuote.etaComponents.roadTravelSeconds + evaluatedQuote.etaComponents.customerHandoffSeconds +
+              evaluatedQuote.etaComponents.operationalBufferSeconds,
             afterArrivalAtWarehouseSeconds: evaluatedQuote.etaComponents.pickupHandoffSeconds +
               evaluatedQuote.etaComponents.roadTravelSeconds + evaluatedQuote.etaComponents.customerHandoffSeconds +
               evaluatedQuote.etaComponents.operationalBufferSeconds,
@@ -1105,7 +1111,10 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if(!order || order.deliveryReview?.status!=='PENDING' || order.fulfillmentStatus!=='PENDIENTE_CONFIRMACION')return res.status(409).json({error:'La solicitud ya no está pendiente.'});
     const requestedMode=req.body?.deliveryMode ?? order.deliveryReview.requestedMode ?? 'PROGRAMADO';
     if(!['TURBO','TURBO_DIVIDIDO','PROGRAMADO'].includes(requestedMode))return res.status(400).json({error:'Selecciona una modalidad válida.'});
-    const quote=quoteForPurchase({destination:order.deliveryAddress,items:order.items,requestedMode,scheduledWindow:req.body?.scheduledWindow},reviewCatalog(order),ordersRepository.getAllOrders().filter(o=>o.id!==order.id),order);
+    const catalog = reviewCatalog(order);
+    const shortage = warehouseStockShortage(order.items, catalog, order.storeId);
+    if (shortage) return res.status(409).json({code:'INSUFFICIENT_STOCK', error:`Inventario insuficiente para ${shortage.label} en ${order.storeName}. Disponibles: ${shortage.available}.`});
+    const quote=quoteForPurchase({destination:order.deliveryAddress,items:order.items,requestedMode,scheduledWindow:req.body?.scheduledWindow},catalog,ordersRepository.getAllOrders().filter(o=>o.id!==order.id),order);
     if(quote.assignedStoreId!==order.storeId)return res.status(409).json({error:'La revisión no puede cambiar la sede asignada.'});
     res.json(quote);
   }
@@ -1130,14 +1139,18 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     confirmPendingDelivery(req,res,ordersRepository.getOrderById(req.params.orderId),{id:userId,name,role:'ADMINISTRADOR'});
   });
   const updatePreparation = (res: Response, order: Order, actor: ReviewActor,
-    target: 'EN_ALISTAMIENTO' | 'LISTO_PARA_DESPACHO', current: 'CONFIRMADO' | 'EN_ALISTAMIENTO', reason: string, shipmentId?: unknown) => {
+    target: 'EN_ALISTAMIENTO' | 'LISTO_PARA_DESPACHO', current: 'CONFIRMADO' | 'EN_ALISTAMIENTO', reason: string,
+    shipmentId: unknown, present: (order: Order) => unknown) => {
     const child = order.isSplitOrder && typeof shipmentId === 'string'
       ? order.childShipments?.find(item => item.shipmentId === shipmentId) : undefined;
     if (shipmentId !== undefined && !child) return res.status(404).json({error:'Entrega no encontrada en este pedido.'});
+    if (child && ((child.storeId && child.storeId !== order.storeId) || (child.parentOrderId && child.parentOrderId !== order.id))) {
+      return res.status(409).json({error:'La entrega no corresponde al pedido y a la sede seleccionados.'});
+    }
     if (order.isSplitOrder && !child) return res.status(409).json({error:'Selecciona la entrega que quieres preparar.'});
     const preparing = child ?? order;
     if (preparing.fulfillmentStatus === target || (target === 'LISTO_PARA_DESPACHO' && preparing.timestamps.prepCompletedAt)) {
-      return res.json(boltAdminOrder(order));
+      return res.json(present(order));
     }
     if (preparing.fulfillmentStatus !== current) {
       return res.status(409).json({error: target === 'EN_ALISTAMIENTO'
@@ -1146,7 +1159,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     }
     const result = ordersRepository.transaction(() => ordersRepository.transitionStatus(order.id, target, actor, {reason, shipmentId: child?.shipmentId}));
     if (!result.success || !result.order) return res.status(result.code || 409).json({error:result.error || 'No se pudo actualizar el alistamiento.'});
-    return res.json(boltAdminOrder(result.order));
+    return res.json(present(result.order));
   };
   mountBoltAdmin(app,{
     orderUpdates,
@@ -1170,12 +1183,12 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     confirm:(req,res,order,actor)=>confirmPendingDelivery(req,res,order,{
       id:actor.id,name:actor.name,role:actor.role==='SEDE'?'BODEGA':'ADMINISTRADOR',
     },boltAdminOrder),
-    startPreparation:(req,res,order,actor)=>updatePreparation(res, order, {
+    startPreparation:(req,res,order,actor,present)=>updatePreparation(res, order, {
       id:actor.id,name:actor.name,role:actor.role==='SEDE'?'BODEGA':'ADMINISTRADOR',
-    }, 'EN_ALISTAMIENTO', 'CONFIRMADO', 'Alistamiento iniciado desde BOLT Admin', req.body?.shipmentId),
-    readyForDispatch:(req,res,order,actor)=>updatePreparation(res, order, {
+    }, 'EN_ALISTAMIENTO', 'CONFIRMADO', 'Alistamiento iniciado desde BOLT Admin', req.body?.shipmentId, present),
+    readyForDispatch:(req,res,order,actor,present)=>updatePreparation(res, order, {
       id:actor.id,name:actor.name,role:actor.role==='SEDE'?'BODEGA':'ADMINISTRADOR',
-    }, 'LISTO_PARA_DESPACHO', 'EN_ALISTAMIENTO', 'Pedido preparado desde BOLT Admin', req.body?.shipmentId),
+    }, 'LISTO_PARA_DESPACHO', 'EN_ALISTAMIENTO', 'Pedido preparado desde BOLT Admin', req.body?.shipmentId, present),
     demo:isDispatchSimulation ? {
       productId:BOLT_ADMIN_DEMO_PRODUCT_ID,
       editCatalog:process.env.BOLT_DEMO_EDIT_CATALOG === '1' || catalogOperations.hasDemoInventory(),
@@ -1227,8 +1240,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       if (!order) return { success: false, code: 404, error: 'Pedido no encontrado.' } as const;
       const runs = Object.values(ordersRepository.dispatchState.runs).filter(run =>
         run.orderId === order.id && (shipmentId === undefined || run.shipmentId === shipmentId));
-      if (runs.some(run => ['ASSIGNED', 'PICKED_UP', 'INCIDENT', 'OFFER_PENDING'].includes(run.status) ||
-          (run.external && !['CANCELLED', 'REJECTED'].includes(run.external.status)))) {
+      if (runs.some(dispatchBlocksCancellation)) {
         return { success: false, code: 409, error: 'Libera la asignación o gestiona la custodia antes de cancelar.' } as const;
       }
       // The catalog projects reservations from the committed order state.
@@ -1800,9 +1812,12 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     });
   }
 
-  return app.listen(PORT, isDispatchSimulation || process.env.BOLT_BIND_LOOPBACK_ONLY === '1' ? '127.0.0.1' : '0.0.0.0', () => {
+  const stopStageWebhook = stageWebhook && startDispatchStageWebhook(ordersRepository, stageWebhook);
+  const server = app.listen(PORT, isDispatchSimulation || process.env.BOLT_BIND_LOOPBACK_ONLY === '1' ? '127.0.0.1' : '0.0.0.0', () => {
     console.log(`Bolt Pets Authoritative Full-Stack Server running on port ${PORT}`);
   });
+  if (stopStageWebhook) server.once('close', stopStageWebhook);
+  return server;
 }
 
 // Node resolves module paths through symlinks; argv can retain /var vs /private/var.

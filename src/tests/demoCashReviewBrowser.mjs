@@ -53,7 +53,8 @@ async function check(browser, store, mode) {
     await page.getByLabel('Correo electrónico', { exact: true }).fill('checkout@rdi.invalid');
     assert.equal(await page.getByRole('radio', { name: 'Efectivo contra entrega' }).isChecked(), true);
     assert.equal(await page.locator('input[name="paymentMethod"]:enabled').count(), 1);
-    assert.ok(await page.locator('input[name="paymentMethod"]:disabled').count() > 0);
+    const methods = page.getByRole('group', { name: 'Método de pago' }).getByRole('radio');
+    assert.deepEqual(await methods.evaluateAll(inputs => inputs.map(input => input.value)), ['CASH_ON_DELIVERY']);
 
     const confirm = page.getByRole('button', { name: 'Confirmar pedido', exact: true });
     await confirm.and(page.locator('button:enabled')).waitFor();

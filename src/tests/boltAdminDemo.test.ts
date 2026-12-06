@@ -82,7 +82,7 @@ try {
     transportConfirmation: 'demo-quote',
   }, 'demo-suba', 'Simulación: cliente acepta la franja y los costos.');
   assert.equal(confirmed.order?.id, order.id);
-  assert.equal(confirmed.order?.fulfillmentStatus, 'CONFIRMADO');
+  assert.equal(confirmed.order?.fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal(catalog.getSalesProducts()[0].reservedStockByStore[store.id], 2);
   assert.ok(dispatch.authorizeGuest(order.id, dispatch.guestToken(order)));
   const actor = { role: 'ADMINISTRADOR' as const, id: 'demo-suba' };

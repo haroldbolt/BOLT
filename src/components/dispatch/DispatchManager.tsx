@@ -1,3 +1,4 @@
+import { fulfillmentLabels } from '../common/fulfillmentLabels';
 import type { ExternalRequest } from '../../types/dispatch';
 import {PendingDeliveryReviews} from './PendingDeliveryReviews';
 import {OrderEntrancePhoto} from '../customer/OrderEntrancePhoto';
@@ -19,13 +20,14 @@ import {
 type CargoDispatch = {
   id: string;
   status: string;
+  fulfillmentStatus: string;
   pickedUpAt?: number;
   cashDue: number;
   cashCollected: number;
-  external?: Pick<ExternalRequest, 'providerId' | 'simulation' | 'providerStage' | 'cashCollectionReference'> & {bankReceipt?: {netCOP:number}};
+  external?: Pick<ExternalRequest, 'providerId' | 'simulation' | 'providerStage' | 'status' | 'cancellationPending' | 'cashCollectionReference'> & {bankReceipt?: {netCOP:number}};
 };
 
-function CargoReconciliation({ dispatch, busy, action }: {
+export function CargoReconciliation({ dispatch, busy, action }: {
   dispatch: CargoDispatch;
   busy: boolean;
   action: (id: string, name: string, body?: unknown) => unknown;
@@ -39,12 +41,35 @@ function CargoReconciliation({ dispatch, busy, action }: {
     RETURNED: 'Retorno reportado por Cargo',
   };
   const stage = external.providerStage;
+  const canRecordPickup = !dispatch.pickedUpAt && !external.cancellationPending &&
+    !['DELIVERED', 'CANCELLED'].includes(dispatch.status) && stage !== 'FAILED' && stage !== 'RETURNED' &&
+    ['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(dispatch.fulfillmentStatus) &&
+    (external.status === 'ACCEPTED' || external.status === 'ASSIGNED' || stage === 'PICKED_UP' || stage === 'DELIVERED');
   return <section aria-label="Conciliación de Rappi Cargo" className="space-y-3 rounded-xl border p-3">
     <p className="text-sm font-semibold">{stage ? labels[stage] : 'Seguimiento de Rappi Cargo'}</p>
-    {(stage === 'PICKED_UP' || stage === 'DELIVERED') && !dispatch.pickedUpAt &&
-      <button className={control} disabled={busy} type="button" onClick={() => void action(dispatch.id, 'cargo/pickup')}>
-        Confirmar recogida verificada
-      </button>}
+    {canRecordPickup && <>
+      {stage === 'PICKED_UP' && <div>
+        <p className="mb-1 text-sm">Si estás entregando el paquete al repartidor en este momento, registra la recogida con la hora actual.</p>
+        <button className={control} disabled={busy} type="button" onClick={() => void action(dispatch.id, 'cargo/pickup', { witnessedNow: true })}>
+          Confirmar recogida física ahora
+        </button>
+      </div>}
+      <details><summary className="cursor-pointer py-2 text-sm font-bold">Registrar una recogida anterior con soporte</summary>
+        <form className="grid gap-2 sm:grid-cols-2" onSubmit={event => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          const pickedUpAt = String(form.get('pickedUpAt')) + '-05:00';
+          void action(dispatch.id, 'cargo/pickup', { pickupEvidence: {
+            pickedUpAt: new Date(pickedUpAt).toISOString(), sourceReference: String(form.get('sourceReference')).trim(),
+          } });
+        }}>
+          <label className="text-sm">Fecha y hora de recogida en Bogotá<input className={field} type="datetime-local" name="pickedUpAt" step="1" required /></label>
+          <label className="text-sm">Referencia del soporte de recogida<input className={field} name="sourceReference" autoComplete="off" minLength={8} maxLength={160}
+            pattern="[A-Za-z0-9_.:\x2f\x2d]{8,160}" title="Entre 8 y 160 caracteres. Usa letras, números, punto, guion, guion bajo, barra o dos puntos." required /></label>
+          <button className={control} disabled={busy} type="submit">Guardar la hora de recogida verificada</button>
+        </form>
+      </details>
+    </>}
     {stage === 'DELIVERED' && dispatch.status === 'PICKED_UP' &&
       <form className="grid gap-2 sm:grid-cols-3" onSubmit={event => {
         event.preventDefault();
@@ -191,7 +216,7 @@ export function DispatchManager({
                 <div>
                   <h3 className="font-black text-xl">{order.code}</h3>
                   <p className="text-sm">
-                    {order.warehouse?.name || order.storeId} · {order.status}
+                    {order.warehouse?.name || order.storeId} · {fulfillmentLabels[order.status]}
                   </p>
                 </div>
                 {onViewOrderTracking
@@ -210,7 +235,7 @@ export function DispatchManager({
                       <Status value={d.status} />
                     </div>
                     <p className="text-sm">
-                      Preparación: {d.fulfillmentStatus}
+                      Preparación: {fulfillmentLabels[d.fulfillmentStatus]}
                     </p>
                     <ul className="text-sm">
                       {d.items.map((i, n) => (
@@ -294,7 +319,7 @@ export function DispatchManager({
                             )
                           }
                         >
-                          Marcar listo
+                          Marcar preparado para recoger
                         </button>
                       )}
                       {d.fulfillmentStatus === "LISTO_PARA_DESPACHO" &&

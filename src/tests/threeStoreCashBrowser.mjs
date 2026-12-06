@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createThreeStoreCashFixture, testStores, testSku } from './threeStoreCashFixture.ts';
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.BOLT_BROWSER_MODULE || 'playwright-core');
+const { chromium, devices } = require(process.env.BOLT_BROWSER_MODULE || 'playwright-core');
 const browser = await chromium.launch({ executablePath: process.env.BOLT_TEST_CHROME || undefined });
 const captures = process.env.BOLT_TEST_SCREENSHOTS;
 if (captures) await mkdir(captures, { recursive: true });
@@ -18,8 +18,8 @@ async function check(store, mode, profile) {
   try {
     await app.start(true);
     const token = await app.login();
-    await app.registerFleet(token);
-    context = await browser.newContext({ viewport: sizes[profile], locale: 'es-CO',
+    const drivers = await app.registerFleet(token);
+    context = await browser.newContext({ ...(profile === 'movil' && devices['Pixel 7']), viewport: sizes[profile], locale: 'es-CO',
       timezoneId: 'America/Bogota', serviceWorkers: 'block' });
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
@@ -134,30 +134,60 @@ async function check(store, mode, profile) {
     await admin.getByRole('heading', { name: order.purchaseCode, exact: true }).waitFor();
     const clock = page.locator('time[aria-label="Tiempo estimado restante"]');
     assert.equal(await clock.count(), 0);
-    stage = 'preparación y listo en Admin con seguimiento abierto en otro dispositivo';
-    await admin.getByRole('button', { name: 'Iniciar alistamiento' }).click();
-    await page.getByRole('heading', { name: 'Preparando tu pedido…' }).waitFor({ timeout: 4000 });
+    stage = 'reserva automática y preparación en la sede';
+    assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
+    const detail = admin.getByRole('region', { name: 'Detalle del pedido' });
+    const adminClock = detail.locator('time[aria-label="Tiempo estimado restante"]');
+    assert.equal(await detail.getByRole('button', { name: /^(Iniciar preparación|Confirmar entrega)$/ }).count(), 0);
+    await page.getByRole('heading', { name: 'Tu pedido está en preparación' }).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: 'Cancelar pedido' }).waitFor();
     assert.equal(await clock.count(), 0);
     if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'preparando.png'].join('-')) });
-    await admin.getByRole('button', { name: 'Marcar listo para despacho' }).click();
+    await detail.getByRole('button', { name: 'Marcar preparado para recoger' }).click();
+    await page.getByRole('heading', { name: 'Tu pedido está preparado para recoger' }).waitFor({ timeout: 7500 });
+    assert.equal(await page.getByRole('button', { name: 'Cancelar pedido' }).count(), 0);
+    assert.equal(await clock.count(), 0);
+    assert.equal(await adminClock.count(), 0);
+    if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'listo.png'].join('-')) });
     if (mode === 'TURBO') {
-      await clock.waitFor({ timeout: 4000 });
-      const seconds = async () => Number((await clock.getAttribute('datetime')).match(/^PT(\d+)S$/)[1]);
-      const first = await seconds();
-      assert.ok(first > 0);
+      stage = 'asignación y recogida física del conductor ficticio';
+      const fleet = await app.request('/admin/dispatch', { token });
+      const dispatchId = fleet.orders.find(item => item.id === order.id)?.dispatches[0]?.id;
+      assert.ok(dispatchId);
+      await app.request('/admin/dispatch/' + dispatchId + '/search', { token, body: {} });
+      const driver = drivers.get(store.id);
+      const { assignments } = await app.request('/driver/assignments', { token: driver });
+      const assignment = assignments.find(item => item.assignmentId === dispatchId);
+      assert.ok(assignment?.offer);
+      const action = (step, body = {}) => app.request('/driver/assignments/' + dispatchId + '/' + step, { token: driver, body });
+      await action('accept', { offerId: assignment.offer.id });
+      await action('arrived-hub');
+      await page.getByRole('heading', { name: 'Ya tienes repartidor' }).waitFor({ timeout: 7500 });
+      assert.equal(await clock.count(), 0);
+      assert.equal(await adminClock.count(), 0);
+      await action('pickup', { sellablePackages: assignment.sellablePackages });
+      await page.getByRole('heading', { name: 'Tu pedido está en camino' }).waitFor({ timeout: 7500 });
+      await clock.waitFor();
+      await adminClock.waitFor();
+      const pickedUpAt = await detail.getByText('Recogida física (Bogotá)', { exact: false }).locator('time').getAttribute('datetime');
+      const customerPickup = await page.getByRole('region', { name: 'Avance del pedido' }).getByText('En camino', { exact: true }).locator('..').locator('time').getAttribute('datetime');
+      assert.equal(pickedUpAt, customerPickup);
+      const seconds = async timer => Number((await timer.getAttribute('datetime')).match(/^PT(\d+)S$/)[1]);
+      const first = await seconds(clock);
+      assert.ok(first > 34 * 60 && first <= 35 * 60);
+      assert.ok(Math.abs(await seconds(adminClock) - first) <= 2);
       await page.waitForFunction(initial => {
         const t = document.querySelector('time[aria-label="Tiempo estimado restante"]');
         return t && Number(t.dateTime.slice(2, -1)) < initial;
       }, first);
-      const beforeReload = await seconds();
+      const beforeReload = await seconds(clock);
       await page.reload({ waitUntil: 'domcontentloaded' });
       await clock.waitFor();
-      assert.ok(await seconds() <= beforeReload);
+      assert.ok(await seconds(clock) <= beforeReload);
     } else {
-      await page.getByRole('heading', { name: 'Tu pedido está listo para recoger' }).waitFor({ timeout: 4000 });
+      await page.getByText('Entrega programada', { exact: true }).waitFor();
       assert.equal(await clock.count(), 0);
     }
-    if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'listo.png'].join('-')) });
     if (captures) await admin.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'admin.png'].join('-')) });
     app.verifyNoEgress();
     console.log('PASS navegador', profile, store.id, mode, 'efectivo pendiente COP', order.payment.cashToCollect);

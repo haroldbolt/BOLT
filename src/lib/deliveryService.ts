@@ -1,5 +1,6 @@
 import { COVERAGE_MUNICIPALITIES, coverageMunicipality, scheduledServiceReady, type CoverageMunicipality } from '../data/coverageConfig';
 import { applyTransportQuote } from './transportQuote';
+import { TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
 import { DEFAULT_TRANSPORT_CONFIG, type TransportContext, type TransportPlan } from './transportPlanner';
 import { WAREHOUSES } from '../data/warehouseConfig';
 import { validDestinationCoordinates } from './addressGeography';
@@ -665,6 +666,22 @@ export function validateScheduledBooking(
   return { valid: true };
 }
 
+/** First unsatisfied variant at this warehouse, including repeated lines for the same SKU. */
+export function warehouseStockShortage(items: QuoteRequestItem[], products: Product[], storeId: string) {
+  const quantities = new Map<string, number>();
+  for (const item of items) {
+    const product = products.find(p => p.id === item.productId || p.sku === item.productId || p.productoId === item.productId);
+    if (!product) return { label: item.productId, available: 0 };
+    const quantity = (quantities.get(product.id) ?? 0) + item.quantity;
+    const available = (product.stockByStore[storeId] ?? 0) - (product.reservedStockByStore[storeId] ?? 0);
+    if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0 || !Number.isSafeInteger(quantity) ||
+        !Number.isSafeInteger(available) || available < quantity) {
+      return { label: `${product.name} (${product.sku})`, available: Number.isSafeInteger(available) ? Math.max(0, available) : 0 };
+    }
+    quantities.set(product.id, quantity);
+  }
+}
+
 function evaluateDeliveryQuoteInternal(
   req: QuoteRequest,
   stores: Store[] = BOGOTA_TURBO_WAREHOUSES,
@@ -806,31 +823,9 @@ function evaluateDeliveryQuoteInternal(
   const isTerritorialStoreActive = !!territorialStore?.isActive && (!territorialStore.enabledModes || territorialStore.enabledModes.includes('PROGRAMADO'));
 
   // Validar existencias en la bodega territorial asignada (descontando reservado)
-  let territorialStockSufficient = true;
-  let territorialInsufficientItemName = '';
-  let territorialAvailableStock = 0;
-
-  if (items && items.length > 0 && catalogProducts.length > 0 && territorialStore) {
-    for (const basketItem of items) {
-      const prod = catalogProducts.find(
-        p => p.id === basketItem.productId || p.sku === basketItem.productId || p.productoId === basketItem.productId
-      );
-      if (!prod || !Number.isInteger(basketItem.quantity) || basketItem.quantity <= 0) {
-        territorialStockSufficient = false; territorialInsufficientItemName = prod?.name || basketItem.productId; break;
-      }
-      if (prod) {
-        const currentStock = prod.stockByStore[territorialStore.id] || 0;
-        const currentReserved = prod.reservedStockByStore[territorialStore.id] || 0;
-        const availableToSell = currentStock - currentReserved;
-        if (availableToSell - basketItem.quantity < 0) {
-          territorialStockSufficient = false;
-          territorialInsufficientItemName = prod.name;
-          territorialAvailableStock = Math.max(0, availableToSell);
-          break;
-        }
-      }
-    }
-  }
+  const territorialShortage = items?.length && catalogProducts.length && territorialStore
+    ? warehouseStockShortage(items, catalogProducts, territorialStore.id) : undefined;
+  const territorialStockSufficient = !territorialShortage;
 
   // REGLA 1: Turbo y Turbo Dividido únicamente en Kennedy, Suba y Engativá.
   // En cualquier otra localidad de Bogotá o Soacha, selecciona automáticamente Envío Programado con su bodega asignada.
@@ -852,7 +847,7 @@ function evaluateDeliveryQuoteInternal(
       scheduledMessage = `La bodega ${territoryAssignment.assignedStoreName} se encuentra temporalmente inactiva. No es posible trasladar el pedido a otra bodega sin autorización.`;
       reasonCode = 'STORE_INACTIVE';
     } else if (!territorialStockSufficient) {
-      scheduledMessage = `Inventario insuficiente para "${territorialInsufficientItemName}" en ${territoryAssignment.assignedStoreName}. Disponibles para venta: ${territorialAvailableStock}. Por favor ajusta tu carrito.`;
+      scheduledMessage = `Inventario insuficiente para "${territorialShortage.label}" en ${territoryAssignment.assignedStoreName}. Disponibles para venta: ${territorialShortage.available}. Por favor ajusta tu carrito.`;
       reasonCode = 'INSUFFICIENT_STOCK';
     }
 
@@ -903,7 +898,7 @@ function evaluateDeliveryQuoteInternal(
     if (!isTerritorialStoreActive) {
       scheduledMessage = `La bodega ${territoryAssignment.assignedStoreName} se encuentra temporalmente inactiva.`;
     } else if (!territorialStockSufficient) {
-      scheduledMessage = `Inventario insuficiente para "${territorialInsufficientItemName}" en ${territoryAssignment.assignedStoreName}. Disponibles: ${territorialAvailableStock}.`;
+      scheduledMessage = `Inventario insuficiente para "${territorialShortage.label}" en ${territoryAssignment.assignedStoreName}. Disponibles: ${territorialShortage.available}.`;
     }
 
     return {
@@ -962,21 +957,7 @@ function evaluateDeliveryQuoteInternal(
 
     // Condición 1: Radio de cobertura máximo de 6.000 metros
     if (geoDistanceMeters <= DELIVERY_CONFIG.coverageRadiusMeters) {
-      let stockSufficient = true;
-      if (items && items.length > 0 && catalogProducts.length > 0) {
-        for (const basketItem of items) {
-          const prod = catalogProducts.find(p => p.id === basketItem.productId);
-          if (prod) {
-            const currentStock = prod.stockByStore[store.id] || 0;
-            const currentReserved = prod.reservedStockByStore[store.id] || 0;
-            const availableToSell = currentStock - currentReserved;
-            if (availableToSell - basketItem.quantity < 0) {
-              stockSufficient = false;
-              break;
-            }
-          }
-        }
-      }
+      const stockSufficient = !catalogProducts.length || !warehouseStockShortage(items ?? [], catalogProducts, store.id);
 
       const { roadDistanceMeters, travelSeconds } = estimateRoadTravel(storeOrigin, destination.coordinates);
       const { etaComponents, totalSeconds, estimatedMinutes } = computeTotalETASeconds(travelSeconds, itemCount);
@@ -1133,7 +1114,7 @@ function evaluateDeliveryQuoteInternal(
     quoteId,
     eligibilityStatus: DeliveryStatus.ELIGIBLE,
     reasonCode: 'SUCCESS',
-    message: `Entregamos en esta dirección en aprox. ${winner.estimatedMinutes} min desde ${winner.store.name}.`,
+    message: `Entrega Turbo desde ${winner.store.name}. El plazo de ${TURBO_PICKUP_MINUTES} minutos empieza cuando el repartidor recoge el pedido.`,
     availableModes: {
       turbo: true,
       turboDividido: false,
@@ -1194,10 +1175,8 @@ export function evaluateDeliveryQuote(req: QuoteRequest, stores: Store[] = BOGOT
   const service=typeof policy.scheduledService==='object' ? policy.scheduledService : undefined;
   const serviceReady=policy.modes.includes('PROGRAMADO') && scheduledServiceReady(policy.scheduledService);
   const store = stores.find(s => s.id === territory.assignedStoreId);
-  const stockOK = !(req.items || []).some(item => {
-    const p = products.find(p=>p.id===item.productId || p.sku===item.productId || p.productoId===item.productId);
-    return !p || !Number.isInteger(item.quantity) || item.quantity<=0 || (p.stockByStore[store?.id || ''] || 0)-(p.reservedStockByStore[store?.id || ''] || 0)<item.quantity;
-  });
+  const shortage = warehouseStockShortage(req.items ?? [], products, store?.id ?? '');
+  const stockOK = !shortage;
   quote.scheduledSlots = quote.scheduledSlots.map(slot=>({...slot, maxCapacity:service?.capacityPerWindow ?? slot.maxCapacity, availableCapacity: Math.max(0,(service?.capacityPerWindow ?? 10)-slotOrders.filter(o=>o.deliveryMode==='PROGRAMADO' && o.storeId===store?.id && o.status!=='CANCELADO' && o.fulfillmentStatus!=='CANCELADO' && o.scheduledWindow?.date===slot.date && (o.scheduledWindow.slotId===slot.slotId || o.scheduledWindow.startTime===slot.startTime)).length)}));
   quote.scheduledSlots.forEach(slot=>{if(slot.availableCapacity<=0) slot.unavailableReason='CAPACITY'});
   if(service && serviceReady) quote.scheduledSlots=quote.scheduledSlots.filter(slot=>service.windowIds.includes(slot.windowId) && service.weekdays.includes(new Date(slot.date+'T12:00:00Z').getUTCDay()));
@@ -1225,7 +1204,7 @@ export function evaluateDeliveryQuote(req: QuoteRequest, stores: Store[] = BOGOT
     const reason = !serviceReady ? [policy.modes.includes('PROGRAMADO') ? 'SCHEDULED_SERVICE_PENDING' : 'MODE_UNAVAILABLE',policy.modes.includes('PROGRAMADO') ? `Zona habilitada en ${policy.name}. La ruta, tarifa y horarios de Programado desde ${store?.customerName || store?.name || 'la sede asignada'} están pendientes de verificación. Aún no es posible confirmar una entrega.` : 'Programado no está habilitado en este municipio.']
       : !store?.isActive ? ['STORE_INACTIVE','La bodega territorial asignada está inactiva.']
       : store.enabledModes && !store.enabledModes.includes('PROGRAMADO') ? ['MODE_UNAVAILABLE','La sede territorial no tiene habilitado el envío programado.']
-      : !stockOK ? ['INSUFFICIENT_STOCK','Inventario insuficiente en la bodega territorial asignada. Ajusta tu carrito.']
+      : shortage ? ['INSUFFICIENT_STOCK', `Inventario insuficiente para ${shortage.label} en ${store.name}. Ajusta la cantidad.`]
       : selected && !slot ? ['MODE_UNAVAILABLE','La franja seleccionada ya no está disponible. Elige otra franja.']
       : (slot ? slot.availableCapacity<=0 : !quote.scheduledSlots.some(s=>s.availableCapacity>0)) ? ['SLOT_CAPACITY_EXCEEDED',selected && quote.scheduledSlots.some(s=>s.date===selected.date && s.availableCapacity>0 && !s.cutoffPassed) ? 'La franja no tiene cupo. Selecciona otro horario.' : 'No hay horarios disponibles para esta fecha. Elige otro día'] : null;
     if (reason) {

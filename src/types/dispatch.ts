@@ -77,6 +77,7 @@ export interface ExternalRequest {
   collected?: number;
   cancellationPending?: boolean;
   providerStage?: 'PICKED_UP' | 'DELIVERED' | 'FAILED' | 'RETURNED';
+  pickupEvidence?: { pickedUpAt: string; sourceReference: string };
   cashCollectionIndicated?: boolean;
   cashCollectionReference?: string;
   returnReference?: string;
@@ -132,7 +133,22 @@ export interface DispatchEvent {
   dispatchId?: string;
   detail?: string;
 }
+export interface DispatchStageEvent {
+  eventId: string;
+  stage: 'preparing' | 'ready' | 'picked_up';
+  occurredAt: string;
+  storeId: string;
+  orderId: string;
+  shipmentId?: string;
+  dispatchId: string;
+}
+export interface DispatchStageOutbox {
+  activatedAt: number;
+  // Null marks stages already present at activation or acknowledged by the subscriber.
+  events: Record<string, DispatchStageEvent | null>;
+}
 export interface DispatchState {
+  demoStageOutbox?: DispatchStageOutbox;
   guestAccess?: import("../lib/guestOrderAccess").GuestOrderState;
   recoveries?: Record<string, import("../lib/trackingRecovery").RecoveryCase>;
   version: 1;

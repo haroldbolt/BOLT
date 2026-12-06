@@ -1,3 +1,5 @@
+import { TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
+import { turboPickupNotice } from './OrderDeliveryTime';
 import { CheckoutAttemptNeedsReview, finishCheckout } from '../../lib/checkoutAttemptClient';
 import { CheckoutAttemptReview } from './CheckoutAttemptReview';
 import {canRequestDeliveryReview,hasConfirmedDeliveryQuote,visibleDeliveryCharges} from '../../lib/checkoutReadiness';
@@ -155,8 +157,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const pricedMode=visibleCharges?.mode || selectedMode;
   const serviceFee = visibleCharges?.serviceFee;
   const total = (visibleCharges?.total ?? subtotal) + (requestReview?0:tip);
-  const estimate = deliveryQuote?.estimatedMinutes;
-  const hasEstimate = typeof estimate === 'number' && Number.isFinite(estimate) && estimate > 0;
+
 
   const selectedSlot = availableSlots.find(s => s.slotId === selectedSlotId);
 
@@ -287,10 +288,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   ? 'Confirmar Turbo Dividido'
                   : 'Confirmar Pedido Turbo'}
               </Heading>
-              {deliveryConfirmed && selectedMode !== 'PROGRAMADO' && hasEstimate && (
+              {deliveryConfirmed && selectedMode !== 'PROGRAMADO' && (
                 <span className="text-[11px] font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
                   <Clock className="w-3 h-3" />
-                  ~{estimate} min
+                  {TURBO_PICKUP_MINUTES} min desde la recogida
                 </span>
               )}
             </div>
@@ -369,12 +370,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <span className="font-extrabold text-xs flex items-center gap-1 text-red-600">
                       ⚡ Entrega Turbo
                     </span>
-                    {hasEstimate && <span className="text-[10px] font-black bg-yellow-400 text-red-950 px-1.5 py-0.5 rounded">
-                      ~{estimate} min
-                    </span>}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    El Tiempo Turbo comienza cuando la sede marca tu pedido como listo.
+                    {turboPickupNotice}
                   </p>
                 </div>
               )}
@@ -397,11 +395,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       ⚡ Turbo Dividido
                     </span>
                     <span className="text-[10px] font-black bg-yellow-400 text-red-950 px-1.5 py-0.5 rounded">
-                      {deliveryQuote.turboDividido?.shipmentCount} entregas{hasEstimate ? ` (~${estimate} min)` : ''}
+                      {deliveryQuote.turboDividido?.shipmentCount} entregas
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-600 mt-1">
-                    Tu compra de {totalWeightKg.toLocaleString('es-CO')} kg: {deliveryQuote.turboDividido?.shipmentCount} entregas. El Tiempo Turbo de cada entrega comienza cuando la sede la marca como lista.
+                    Tu compra de {totalWeightKg.toLocaleString('es-CO')} kg: {deliveryQuote.turboDividido?.shipmentCount} entregas. Cada entrega tiene {TURBO_PICKUP_MINUTES} minutos desde que el repartidor la recoge.
                   </p>
                 </div>
               )}

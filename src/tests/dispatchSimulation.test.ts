@@ -184,7 +184,9 @@ try {
     assert.equal(tracking.telemetry.driverId, undefined);
     assert.equal(tracking.telemetry.assignmentId, undefined);
     assert.equal(tracking.simulation, true);
-    assert.equal(tracking.timing.dueAt, null, "a simulator fixture cannot invent a verified checkout ETA");
+    assert.equal(tracking.timing.source, 'PHYSICAL_PICKUP');
+    assert.equal(tracking.timing.startedAt, tracking.timing.stages.pickedUpAt);
+    assert.equal(Date.parse(tracking.timing.dueAt) - Date.parse(tracking.timing.startedAt), 35 * 60_000);
     const summary = await call("/orders/" + order.id + "/tracking", "GET", undefined, "");
     assert.equal(summary.shipmentCount, 2);
     assert.equal(summary.telemetry, null);

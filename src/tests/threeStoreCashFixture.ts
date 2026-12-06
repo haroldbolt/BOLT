@@ -18,6 +18,7 @@ import { fixtureConfig, fixtureDrivers, fixtureProduct } from './transportFixtur
 export const testSku = 'RDI-EFECTIVO-1KG';
 export const testPrice = 59_000;
 export const testStock = 8;
+export const pickupSku = 'PRUEBA-RECOGIDA-1KG';
 const storeIds = ['HUB_ALAMOS', 'HUB_KENNEDY', 'HUB_SUBA'];
 export const testStores = storeIds.map(id => {
   const warehouse = WAREHOUSES.find(store => store.id === id)!;
@@ -28,7 +29,7 @@ const source = fileURLToPath(new URL('../../', import.meta.url));
 type RequestOptions = { method?: string; body?: unknown; token?: string; key?: string; guest?: string; status?: number };
 
 /** Empty temporary installation using the Express checkout and real auth, without demo orders or dispatch shortcuts. */
-export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; simulation?: boolean; ownFleetOnly?: boolean; splitSuba?: boolean } = {}) {
+export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; simulation?: boolean; ownFleetOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean } = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
   await once(socket, 'listening');
@@ -116,12 +117,14 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
   }
 
   const login = async () => (await request<{ token: string }>('/auth/login', { body: adminCredentials })).token;
+  const driverTokens = new Map<string, string>();
   async function registerFleet(admin: string) {
     const tokens = new Map<string, string>();
     for (const { store, driver } of fleet) {
       const credentials = { email: driver.id.toLowerCase() + '@rdi.invalid', password: randomUUID() };
       await request('/admin/dispatch/drivers', { token: admin, body: { driver, ...credentials, storeIds: [store.id] } });
       const { token } = await request<{token: string}>('/driver/auth/login', { body: credentials });
+      driverTokens.set(driver.id, token);
       await request('/driver/shift', { token, body: { action: 'START' } });
       const { lat, lng } = store.destination.coordinates;
       await request('/driver/location', { token, body: { latitude: lat, longitude: lng, accuracy: 8, timestamp: Date.now() } });
@@ -157,7 +160,16 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       ...fixtureProduct(testSku, 1_000), name: 'Alimento de prueba RDI', price: testPrice, bodegaIds: storeIds,
       stockByStore: Object.fromEntries(storeIds.map(id => [id, testStock])),
     };
-    fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts: options.simulation ? [] : [product] }));
-    return { origin, adminCredentials, start, stop, request, login, registerFleet, cargoCalls, setCargoStatus, verifyNoEgress, dispose };
+    const customProducts = options.simulation ? [] : [product];
+    if (options.pickupReview) {
+      for (const [sku, stockByStore] of [
+        [pickupSku, product.stockByStore], [pickupSku + '-SIN-SALDO', {}],
+        [pickupSku + '-AGOTADO', Object.fromEntries(storeIds.map(id => [id, 0]))],
+      ] as const) {
+        customProducts.push({ ...product, id: sku, sku, name: sku, stockByStore });
+      }
+    }
+    fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts }));
+    return { origin, adminCredentials, start, stop, request, login, registerFleet, driverTokens, cargoCalls, setCargoStatus, verifyNoEgress, dispose };
   } catch (error) { await dispose(); throw error; }
 }

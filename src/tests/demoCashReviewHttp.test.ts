@@ -49,10 +49,16 @@ try {
       assert.equal(order.storeId, id);
       assert.equal(order.scheduledWindow?.slotId, slot?.slotId);
       assert.equal((await request<Order>('/orders', {key, body})).id, order.id);
-      const list = await request<{orders: Order[]}>('/bolt-admin/orders?storeId=' + id, {token: admin});
+      type DemoAdminOrder = Pick<Order, 'id' | 'fulfillmentStatus' | 'demoCustomerCheckout' | 'payment'> & {demoCanPrepare?: true};
+      const list = await request<{orders: DemoAdminOrder[]}>('/bolt-admin/orders?storeId=' + id, {token: admin});
       const row = list.orders.find(o => o.id === order.id);
       assert.ok(row?.demoCustomerCheckout);
       assert.equal(row.payment.cashToCollect, 0);
+      assert.equal(row.fulfillmentStatus, 'EN_ALISTAMIENTO');
+      assert.equal(row.demoCanPrepare, true);
+      const prepared = await request<DemoAdminOrder>('/bolt-admin/orders/' + order.id + '/ready-for-dispatch', {token: admin, body: {}});
+      assert.equal(prepared.fulfillmentStatus, 'LISTO_PARA_DESPACHO');
+      assert.ok(!('customer' in prepared) && !('deliveryAddress' in prepared));
       const tracked = await request<{simulation: boolean; orderId: string}>('/orders/' + order.id + '/tracking', {guest: order.guestAccessToken});
       assert.equal(tracked.orderId, order.id);
       confirmed.set(id, (confirmed.get(id) || 0) + 1);

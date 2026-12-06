@@ -11,7 +11,7 @@ export interface CustomerTrackingTiming {
   serverTime: string;
   startedAt: string | null;
   dueAt: string | null;
-  source: 'BOOKED_WINDOW' | 'VERIFIED_QUOTE' | 'SIMULATION' | null;
+  source: 'BOOKED_WINDOW' | 'PHYSICAL_PICKUP' | 'VERIFIED_QUOTE' | 'SIMULATION' | null;
   stages: Record<TrackingStage, string | null>;
 }
 
@@ -34,6 +34,7 @@ export interface CustomerTracking {
   orderNumber: string;
   shipmentId?: string;
   status: FulfillmentStatus;
+  canCancel?: boolean;
   deliveryMode?: DeliveryMode;
   scheduledWindow?: ScheduledDeliveryWindow;
   timing: CustomerTrackingTiming;

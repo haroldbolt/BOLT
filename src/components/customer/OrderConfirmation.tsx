@@ -1,6 +1,7 @@
 import { ArrowRight, Check, Clock3, CreditCard, MapPin, Package, X } from 'lucide-react';
 import { formatCOP } from '../../lib/formatters';
 import type { Order } from '../../types';
+import { turboPickupNotice } from './OrderDeliveryTime';
 import { ProductImage } from '../common/ProductImage';
 
 export type ConfirmationOrder = Pick<Order,
@@ -40,7 +41,7 @@ export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
     : order.deliveryMode === 'TURBO' ? 'Entrega Turbo' : 'Entrega';
   const scheduled = order.deliveryMode === 'PROGRAMADO' ? order.scheduledWindow : undefined;
   const waitingForTurbo = (order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO') &&
-    (order.fulfillmentStatus === 'CONFIRMADO' || order.fulfillmentStatus === 'EN_ALISTAMIENTO');
+    ['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(order.fulfillmentStatus);
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 pb-10 pt-5 text-slate-950 sm:px-6 sm:pt-9">
@@ -120,7 +121,7 @@ export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
                 <div className="mt-2 text-sm text-slate-700">
                   <p className="font-semibold text-slate-800">{mode}</p>
                   {scheduled && <p>{scheduled.dateLabel} · {scheduled.displayWindowShort || scheduled.displayWindow}</p>}
-                  {waitingForTurbo && <p>El Tiempo Turbo comenzará cuando la sede marque tu pedido como listo.</p>}
+                  {waitingForTurbo && <p>{turboPickupNotice}</p>}
                 </div>
               )}
               {order.deliveryAddress.address && (
