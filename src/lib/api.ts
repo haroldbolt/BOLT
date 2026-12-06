@@ -124,7 +124,7 @@ export const api = {
     }
   },
 
-  async getCatalog(params?: { category?: string; species?: string; q?: string; storeId?: string }, options?: { requireServer?: boolean }): Promise<Product[]> {
+  async getCatalog(params?: { category?: string; species?: string; q?: string; storeId?: string }, options?: { requireServer?: boolean; signal?: AbortSignal }): Promise<Product[]> {
     try {
       const url = backendUrl(`${BASE_URL}/catalog`);
       if (params?.category) url.searchParams.append('category', params.category);
@@ -132,7 +132,7 @@ export const api = {
       if (params?.q) url.searchParams.append('q', params.q);
       if (params?.storeId) url.searchParams.append('storeId', params.storeId);
 
-      const res = await authorizedFetch(url.toString());
+      const res = await authorizedFetch(url.toString(), { signal: options?.signal });
       if (!res.ok) throw new Error('Error al cargar catálogo');
       const catalog = await res.json();
       if (!Array.isArray(catalog)) throw new Error('Catálogo inválido');

@@ -59,7 +59,18 @@ try {
     }
     const script = read('bootstrap.js').replace(/\bimport\(/, 'loadBundle(');
     for (const route of ['/', ...pages]) {
-      if (route !== '/') assert.ok(read(route + '/index.html').includes('src="/bootstrap.js"'));
+      const html = read(route === '/' ? 'index.html' : route + '/index.html');
+      assert.ok(html.includes('src="/bootstrap.js"'));
+      if (role === 'cliente') {
+        assert.match(html, /data-bolt-surface="cliente"/);
+        assert.match(html, /class="bolt-loading__logo"/);
+        assert.match(html, /class="bolt-loading__bolt"/);
+        const styles = [...html.matchAll(/rel="stylesheet" href="(\/assets\/[^"]+\.css)"/g)];
+        assert.ok(styles.some(([, href]) => read(href).includes('/resources/bolt-192.png')),
+          'Cliente debe cargar el logotipo de BOLT antes de iniciar el paquete.');
+      } else {
+        assert.doesNotMatch(html, /data-bolt-surface="cliente"|class="bolt-loading__logo"/);
+      }
       const alternatives = route === '/' ? ['/'] : [route, route + '/', route + '/index.html'];
       for (const pathname of alternatives) {
         let module;

@@ -8,7 +8,7 @@ import { DeliveryPlanSummary } from './DeliveryPlanSummary';
 import { pushService } from '../../lib/notifications';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
-  X, MapPin, CreditCard, FileText, CheckCircle2, 
+  X, MapPin, Banknote, FileText, CheckCircle2,
   ShieldCheck, ArrowRight, Upload, Phone, User, Building, Clock, 
   Edit3, Calendar, Sparkles, AlertTriangle, Truck
 } from 'lucide-react';
@@ -19,11 +19,6 @@ import { api } from '../../lib/api';
 import { BenefitProgressBar } from './BenefitProgressBar';
 
 const cashPaymentMethod = 'CASH_ON_DELIVERY' satisfies PaymentMethod;
-const unavailablePayments = [
-  { method: 'WOMPI_CARD', label: 'Tarjeta de crédito o débito' },
-  { method: 'WOMPI_PSE', label: 'PSE' },
-  { method: 'WOMPI_BANCOLOMBIA', label: 'Botón Bancolombia' },
-] as const satisfies ReadonlyArray<{ method: PaymentMethod; label: string }>;
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -634,20 +629,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           {!requestReview && <>
           <fieldset className="min-w-0 space-y-2">
             <legend className="mb-2 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-900">
-              <CreditCard className="h-3.5 w-3.5 text-red-600" aria-hidden="true" />
+              <Banknote className="h-3.5 w-3.5 text-red-600" aria-hidden="true" />
               Método de pago
             </legend>
             <label className="flex min-h-11 items-center gap-2.5 rounded-2xl border-2 border-red-600 bg-red-50/60 p-3 text-xs font-bold text-red-900">
               <input type="radio" name="paymentMethod" value={cashPaymentMethod} checked readOnly className="accent-red-600" />
               Efectivo contra entrega
             </label>
-            {unavailablePayments.map(({ method, label }) => (
-              <label key={method} className="flex min-h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                <input type="radio" name="paymentMethod" value={method} disabled className="shrink-0" />
-                <span className="min-w-0 font-semibold">{label}</span>
-                <span className="ml-auto shrink-0 text-right">No disponible</span>
-              </label>
-            ))}
 
             {selectedMode === 'TURBO_DIVIDIDO' && (
               <p className="text-[11px] text-amber-900 bg-amber-50 p-2 rounded-xl border border-amber-200 font-medium">
