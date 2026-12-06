@@ -1,0 +1,154 @@
+/* Generated using AppDeploy UI skill */
+.bolt-loading,
+.bolt-ready-strike {
+  --bolt-red: #c91d1b;
+  --bolt-deep-red: #790e13;
+  --bolt-gold: #ffcb35;
+  --bolt-cream: #fff9ee;
+}
+
+.bolt-loading {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-content: center;
+  justify-items: center;
+  gap: 1.25rem;
+  padding: 2rem 1.5rem;
+  box-sizing: border-box;
+  color: var(--bolt-cream);
+  background:
+    radial-gradient(ellipse at 50% 39%, #e23227 0%, transparent 55%),
+    linear-gradient(155deg, var(--bolt-red), var(--bolt-deep-red));
+  font: 600 0.875rem/1.5 system-ui, sans-serif;
+  text-align: center;
+}
+
+.bolt-loading[hidden],
+html:not([data-bolt-surface="cliente"]) #bolt-startup {
+  display: none;
+}
+
+.bolt-loading__badge {
+  position: relative;
+  display: grid;
+  width: clamp(8.5rem, 39vw, 10.75rem);
+  aspect-ratio: 1;
+  place-items: center;
+  isolation: isolate;
+}
+
+.bolt-loading__badge::before,
+.bolt-loading__badge::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid #fff9ee38;
+  border-radius: 50%;
+  content: '';
+}
+
+.bolt-loading__badge::after {
+  inset: 0.52rem;
+  border-top: 2px solid var(--bolt-gold);
+  border-right-color: #ffcb3580;
+  animation: bolt-loading-orbit 2.4s linear infinite;
+}
+
+.bolt-loading__logo {
+  width: 67%;
+  aspect-ratio: 1;
+  border-radius: 25%;
+  background: var(--bolt-red) url('/icons/bolt-192.png') center / cover no-repeat;
+  box-shadow: 0 1rem 2rem #650a1366;
+}
+
+.bolt-loading__bolt,
+.bolt-ready-strike__bolt {
+  display: block;
+  width: 1em;
+  height: 1.48em;
+  background: linear-gradient(155deg, #fff6bb, var(--bolt-gold) 57%, #fcae16);
+  clip-path: polygon(64% 0, 100% 0, 69% 38%, 96% 38%, 27% 100%, 43% 56%, 0 56%);
+}
+
+.bolt-loading__bolt {
+  position: absolute;
+  right: 0.06rem;
+  bottom: 0.05rem;
+  z-index: 1;
+  font-size: 2.5rem;
+  transform: rotate(8deg);
+}
+
+.bolt-loading__brand {
+  display: block;
+  font: 900 clamp(2rem, 8vw, 2.65rem)/1 ui-rounded, system-ui, sans-serif;
+  letter-spacing: -0.045em;
+}
+
+.bolt-loading__rail {
+  position: relative;
+  width: 4rem;
+  height: 0.18rem;
+  overflow: hidden;
+  border-radius: 100px;
+  background: #fff9ee4d;
+}
+
+.bolt-loading__rail::after {
+  display: block;
+  width: 60%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--bolt-gold);
+  animation: bolt-loading-progress 1.4s ease-in-out infinite alternate;
+  content: '';
+}
+
+.bolt-ready-strike {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  animation: bolt-ready-fade 720ms ease-out both;
+  background: radial-gradient(ellipse at center, #c91d1bd9, #790e138c 46%, #790e131c);
+}
+
+.bolt-ready-strike__bolt {
+  font-size: clamp(5rem, 22vw, 10rem);
+  animation: bolt-ready-fall 390ms cubic-bezier(0.45, 0.03, 0.5, 1) both;
+}
+
+@keyframes bolt-loading-orbit {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes bolt-loading-progress {
+  from { transform: translateX(-65%); }
+  to { transform: translateX(135%); }
+}
+
+@keyframes bolt-ready-fall {
+  0% { opacity: 0; transform: translateY(-55vh) rotate(-13deg) scaleY(1.22); }
+  68% { opacity: 1; transform: translateY(0) rotate(-5deg) scaleY(1.08); }
+  100% { opacity: 1; transform: translateY(0) rotate(-5deg); }
+}
+
+@keyframes bolt-ready-fade {
+  0%, 42% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bolt-loading__badge::after,
+  .bolt-loading__rail::after,
+  .bolt-ready-strike__bolt {
+    animation: none;
+  }
+
+  .bolt-ready-strike {
+    animation-duration: 360ms;
+  }
+}

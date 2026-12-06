@@ -19,8 +19,9 @@ import {PresentationProvider} from './components/customer/PresentationContext';
 import { saleVariant, salesCatalog } from './lib/variantCommerce';
 import { useGuestCart } from './components/customer/useGuestCart';
 import { productReference } from './lib/guestCart';
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { Header } from './components/customer/Header';
+import { BoltLoading, BoltReadyStrike } from './components/common/BoltLoading';
 import { CampaignBanner } from './components/customer/CampaignBanner';
 import { ProductCard } from './components/customer/ProductCard';
 import { ProductPhotoSearch } from './components/customer/ProductPhotoSearch';
@@ -229,7 +230,15 @@ export default function App() {
   const [cartCatalog, setCartCatalog] = useState<Product[] | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState('');
+  const [showStartupStrike, setShowStartupStrike] = useState(false);
+  const startupStrikePlayed = useRef(false);
   const catalogRequest = useRef(0);
+  useLayoutEffect(() => {
+    if (startupStrikePlayed.current || currentPath !== '/' || catalogLoading || !cartCatalog ||
+        document.documentElement.dataset.boltSurface !== 'cliente') return;
+    startupStrikePlayed.current = true;
+    setShowStartupStrike(true);
+  }, [cartCatalog, catalogLoading, currentPath]);
   const { items: cartItems, unavailable: unavailableCartItems, references: cartReferences, warning: cartStorageWarning, store: guestCart } = useGuestCart(cartCatalog);
   const cartBlockReason = catalogLoading ? 'Actualizando tu carrito con el catálogo vigente…' : catalogError ||
     (unavailableCartItems.length ? 'Revisa las presentaciones que ya no están disponibles antes de continuar.' :
@@ -238,7 +247,7 @@ export default function App() {
     const requestId = ++catalogRequest.current;
     setCatalogLoading(true); setCatalogError('');
     try {
-      const loaded = await api.getCatalog(undefined, { requireServer: true });
+      const loaded = await api.getCatalog(undefined, { requireServer: true, signal: AbortSignal.timeout(12000) });
       if (requestId !== catalogRequest.current) return false;
       setProducts(loaded); setCartCatalog(loaded);
       return true;
@@ -627,9 +636,13 @@ export default function App() {
   // -------------------------------------------------------------
   // RENDER: MAIN CUSTOMER SHOPPING EXPERIENCE (/)
   // -------------------------------------------------------------
+  if (catalogLoading && cartCatalog === null && document.documentElement.dataset.boltSurface === 'cliente') {
+    return <BoltLoading />;
+  }
   return (
     <PresentationProvider deliveryQuote={deliveryQuote} quantities={cartQuantities} request={{destination:{address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},items:cartItems.map(i=>({productId:i.product.id,quantity:i.quantity})),requestedMode:selectedDeliveryMode,scheduledWindow:selectedDeliveryMode==='PROGRAMADO' ? selectedScheduledWindow || undefined : undefined}}>
     <div className="min-h-screen bg-[#F8F9FA] text-slate-900 pb-28">
+      {showStartupStrike && <BoltReadyStrike onComplete={() => setShowStartupStrike(false)} />}
       {webMapIssue && !isAddressModalOpen && (
         <div role="status" className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           El mapa no está disponible en esta página. Puedes escribir y seleccionar tu dirección de entrega.

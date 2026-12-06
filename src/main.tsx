@@ -1,6 +1,7 @@
 import { DriverPanel } from './components/dispatch/DriverPanel';
 import { DispatchSimulation } from './components/dispatch/DispatchSimulation';
 import { SessionPolicyGate } from './components/common/SessionPolicyGate';
+import { BoltLoading } from './components/common/BoltLoading';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { CHECKOUT_PREVIEW_PATH, CheckoutPreview } from './components/customer/CheckoutPreview';
@@ -23,6 +24,7 @@ console.error = (...args: unknown[]) => {
 };
 
 const path=window.location.pathname;
+const isCustomerSurface = document.documentElement.dataset.boltSurface === 'cliente';
 const legalKind=path==='/eliminar-cuenta'?'eliminacion':path.startsWith('/legal/')?path.split('/')[2]:null;
 const validLegal=['terminos','privacidad','eliminacion'].includes(legalKind||'');
 const page = path === CHECKOUT_PREVIEW_PATH
@@ -30,4 +32,8 @@ const page = path === CHECKOUT_PREVIEW_PATH
   : path === '/conductor' ? <DriverPanel />
   : path === '/simulacion' ? <DispatchSimulation />
   : <CustomerProvider>{validLegal?<LegalPage kind={legalKind as LegalKind}/>:path==='/cuenta'?<AccountPage/>:<App/>}</CustomerProvider>;
-createRoot(document.getElementById('root')!).render(path === CHECKOUT_PREVIEW_PATH || validLegal ? page : <SessionPolicyGate>{page}</SessionPolicyGate>);
+createRoot(document.getElementById('root')!).render(
+  path === CHECKOUT_PREVIEW_PATH || validLegal
+    ? page
+    : <SessionPolicyGate pending={isCustomerSurface ? <BoltLoading /> : undefined}>{page}</SessionPolicyGate>,
+);
