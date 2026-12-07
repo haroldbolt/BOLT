@@ -4,6 +4,7 @@ import {BrandsView,BrandsShortcut} from './components/customer/BrandsView';
 import {activeCatalog,catalogBrands,customerCatalog,matchesBrand,normalizeBrand,type CatalogSection,type BrandEntry} from './lib/brandDirectory';
 import {matchesCatalogCategory} from './lib/catalogCategories';
 import {useCustomer} from './customer/client';
+import {AccountAccessDialog, storefrontAccessMode, type AccountAccessMode} from './customer/AccountPages';
 import {FAVORITES_KEY} from './customer/data';
 import {beginDeviceLocation, type DeviceLocationAttempt} from './lib/deviceLocation';
 import {deleteEntrancePhoto,cleanAbandonedEntrancePhotos} from './lib/entrancePhotos';
@@ -54,8 +55,19 @@ import { pushService } from './lib/notifications';
 export default function App() {
   const customerSession=useCustomer();
   const customerStorage=customerSession.storage;
+  const showStorefrontAccess = !!customerSession.config?.configured && !customerSession.user;
   // Navigation / Routing
   const [currentPath, setCurrentPath] = useState<string>(() => customerNavigationPath(window.location));
+  const [accountAccess, setAccountAccess] = useState<AccountAccessMode | null>(() =>
+    currentPath === '/' ? storefrontAccessMode(new URLSearchParams(window.location.search)) : null);
+
+  function dismissAccountAccess() {
+    setAccountAccess(null);
+    const url = new URL(window.location.href);
+    if (!storefrontAccessMode(url.searchParams)) return;
+    for (const key of ['acceso', 'proveedor', 'verificado', 'error', 'error_description']) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, '', url);
+  }
 
   // Quota Defense state required by Google Maps skill
   const [webMapIssue, setWebMapIssue] = useState<'authorization' | 'quota' | 'unavailable' | null>(null);
@@ -334,6 +346,7 @@ export default function App() {
   const [isTourOpen, setIsTourOpen] = useState(false);
 
   useEffect(() => {
+    if (showStorefrontAccess) return;
     const tourDone = localStorage.getItem('bolt_pets_tour_completed');
     if (!tourDone) {
       const timer = setTimeout(() => {
@@ -341,7 +354,7 @@ export default function App() {
       }, 700);
       return () => clearTimeout(timer);
     }
-  }, []);
+  }, [showStorefrontAccess]);
 
   const handleDismissTour = () => {
     localStorage.setItem('bolt_pets_tour_completed', 'true');
@@ -737,7 +750,7 @@ export default function App() {
           setOrderHistoryInitialTab('history');
           setIsOrderHistoryOpen(true);
         }}
-        onOpenProfile={() => window.location.assign('/cuenta')}
+        onOpenProfile={() => customerSession.user ? window.location.assign('/cuenta') : setAccountAccess(customerSession.config?.registrationEnabled ? 'register' : 'login')}
         onOpenNotifications={() => setIsNotificationCenterOpen(true)}
         unreadNotificationsCount={unreadNotificationsCount}
         totalOrdersCount={orders.length}
@@ -776,6 +789,17 @@ export default function App() {
         </div>
       )}
       <main className="max-w-7xl mx-auto px-3 sm:px-4 pl-safe pr-safe pt-3 space-y-4 pb-28 sm:pb-32">
+        {currentPath === '/' && currentTab === 'turbo' && selectedCategory === 'Todo' && !hasSearch && showStorefrontAccess && (
+          <nav aria-label="Acceso a Bolt Pets" className="flex items-center justify-between gap-3 rounded-2xl border border-red-100 bg-white p-2 sm:px-4">
+            <p className="hidden text-sm font-semibold text-slate-700 sm:block">Guarda tus direcciones y consulta tus pedidos</p>
+            <div className="flex flex-1 gap-2 text-sm font-bold sm:flex-none">
+              {customerSession.config?.registrationEnabled && <button type="button" aria-haspopup="dialog" onClick={() => setAccountAccess('register')}
+                className="min-h-11 flex-1 rounded-xl bg-red-700 px-3 py-2 text-white hover:bg-red-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Crear cuenta</button>}
+              <button type="button" aria-haspopup="dialog" onClick={() => setAccountAccess('login')}
+                className="min-h-11 flex-1 rounded-xl border border-red-200 px-3 py-2 text-red-800 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Iniciar sesión</button>
+            </div>
+          </nav>
+        )}
         {/* If user selected Listas de Deseos tab */}
         {currentTab === 'turbo' && selectedCategory === 'Marcas' && !selectedBrandId && !hasSearch ? (
           <BrandsView entries={brandEntries} onSelect={selectBrand} loading={catalogLoading}/>
@@ -1315,6 +1339,10 @@ export default function App() {
         currentStore={currentStore}
       />
       </>}
+
+      {!checkoutPage && !customerSession.user && accountAccess && (
+        <AccountAccessDialog startMode={accountAccess} onDismiss={dismissAccountAccess} />
+      )}
 
       <SavedAddressesModal accountSaved={!!customerSession.user} isOpen={isAddressBookOpen} onClose={()=>setIsAddressBookOpen(false)}
         addresses={addressBook.addresses} current={addressBook.current} quote={deliveryQuote}

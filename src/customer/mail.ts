@@ -8,7 +8,9 @@ import type { CustomerMail } from "./auth";
 
 function customerMailText(mail: CustomerMail) {
   const greeting = `${mail.subject}\n\nTodo para tu mascota, rápido y a domicilio.`;
-  if (mail.welcome === "verified") return `${greeting}\n\nExplora el catálogo\n${mail.url}`;
+  if (mail.welcome === "verified") {
+    return `${greeting}\n\nTu cuenta ya está lista. Entra desde cualquier dispositivo con el mismo método de acceso.\n\nExplora el catálogo\n${mail.url}`;
+  }
 
   const message = mail.welcome === "verify-email"
     ? `${greeting}\n\nVerifica tu correo para activar tu cuenta\n${mail.url}`

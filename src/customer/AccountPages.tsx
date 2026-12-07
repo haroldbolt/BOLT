@@ -1,6 +1,6 @@
 import { firstPartySessions } from '../lib/browserSessionPolicy';
 import { isBoltSplitDeployment, splitCustomerAccountNotice } from '../lib/backendRequest';
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   ArrowLeft,
   Zap,
@@ -10,6 +10,7 @@ import {
   Package,
   LogOut,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   BUSINESS,
@@ -92,7 +93,8 @@ export function LegalPage({ kind }: { kind: LegalKind }) {
     </Frame>
   );
 }
-type AccessMode = "register" | "verify" | "login" | "forgot" | "reset";
+export type AccountAccessMode = "register" | "login";
+type AccessMode = AccountAccessMode | "verify" | "forgot" | "reset";
 type AccountProvider = "google" | "apple";
 
 function accountAccessURL(params: Record<string, string> = {}, returnToCheckout = false) {
@@ -102,8 +104,13 @@ function accountAccessURL(params: Record<string, string> = {}, returnToCheckout 
   return search ? `/cuenta?${search}` : "/cuenta";
 }
 
-function providerErrorURL(provider: AccountProvider, returnToCheckout = false, registering = false) {
-  return accountAccessURL({ proveedor: provider, ...(registering ? { modo: "registro" } : {}) }, returnToCheckout);
+export function storefrontAccessMode(params: URLSearchParams): AccountAccessMode | null {
+  const access = params.get("acceso");
+  return access === "registro" ? "register" : access === "ingresar" ? "login" : null;
+}
+
+function storefrontAccessURL(mode: AccountAccessMode, params: Record<string, string>) {
+  return `/?${new URLSearchParams({ acceso: mode === "register" ? "registro" : "ingresar", ...params })}`;
 }
 
 function authorizationNotice(params: URLSearchParams) {
@@ -129,7 +136,7 @@ function initialAccessMode(params: URLSearchParams): AccessMode {
 const accessCopy: Record<AccessMode, { title: string; description: string }> = {
   register: { title: "Crea tu cuenta", description: "" },
   verify: { title: "Revisa tu correo", description: "Abre el enlace de BOLT para verificar tu correo antes de iniciar sesión." },
-  login: { title: "Inicia sesión", description: "Usa el método con el que creaste tu cuenta de BOLT." },
+  login: { title: "Inicia sesión", description: "Usa el mismo método con el que creaste tu cuenta, desde cualquier dispositivo." },
   forgot: { title: "Recupera tu acceso", description: "Te enviaremos un enlace para crear una nueva contraseña." },
   reset: { title: "Crea una nueva contraseña", description: "Elige una contraseña que puedas recordar." },
 };
@@ -140,12 +147,41 @@ const submitText = {
   reset: "Guardar contraseña",
 };
 
-export function AccountPage() {
+type InlineAccess = {
+  startMode: AccountAccessMode;
+  titleId: string;
+  onDismiss: () => void;
+};
+
+export function AccountAccessDialog({ startMode, onDismiss }: Omit<InlineAccess, "titleId">) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  return (
+    <dialog ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onDismiss(); }}
+      className="fixed inset-x-0 bottom-0 top-auto m-0 max-h-[calc(100dvh-1rem)] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-3xl border-0 bg-white text-slate-900 shadow-2xl backdrop:bg-slate-950/60 sm:inset-0 sm:m-auto sm:max-h-[90dvh] sm:max-w-md sm:rounded-3xl">
+      <div className="relative p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-7">
+        <button type="button" onClick={onDismiss} aria-label="Cerrar acceso a mi cuenta"
+          className="absolute right-4 top-4 grid size-11 place-items-center rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-red-600">
+          <X size={21} aria-hidden="true" />
+        </button>
+        <AccountPage inline={{ startMode, titleId, onDismiss }} />
+      </div>
+    </dialog>
+  );
+}
+
+export function AccountPage({ inline }: { inline?: InlineAccess } = {}) {
   const customer = useCustomer();
   const { user, config } = customer;
   const params = new URLSearchParams(window.location.search);
-  const returnToCheckout = params.get("volver") === "checkout";
-  const [mode, setMode] = useState(() => initialAccessMode(params));
+  const returnToCheckout = !inline && params.get("volver") === "checkout";
+  const [mode, setMode] = useState(() => inline?.startMode ?? initialAccessMode(params));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(() => params.has("eliminada")
     ? "Tu cuenta fue eliminada. Los registros sujetos a retención se conservan según la política."
@@ -202,14 +238,18 @@ export function AccountPage() {
   const providers = registering || mode === "login"
     ? (["google", "apple"] as const).filter(provider => config?.[provider])
     : [];
+  const applePending = mode === "login" && config?.configured && !config.apple;
   const googleRegistration = registering && config?.google;
   const consent = { version: LEGAL_VERSION, terms: accepted, privacy: accepted, marketing: false };
   const accountURL = accountAccessURL({}, returnToCheckout);
   const social = (provider: AccountProvider) => action(async () => {
+    const errorCallbackURL = inline
+      ? storefrontAccessURL(registering ? "register" : "login", { proveedor: provider })
+      : accountAccessURL({ proveedor: provider, ...(registering ? { modo: "registro" } : {}) }, returnToCheckout);
     const result = await customerRequest("/api/customer-auth/sign-in/social", {
       provider,
-      callbackURL: accountURL,
-      errorCallbackURL: providerErrorURL(provider, returnToCheckout, registering),
+      callbackURL: inline ? "/" : accountURL,
+      errorCallbackURL,
       newUserCallbackURL: returnToCheckout ? accountURL : "/",
       requestSignUp: registering,
       disableRedirect: true,
@@ -227,10 +267,12 @@ export function AccountPage() {
       case "register":
         await customerRequest("/api/customer-auth/sign-up/email", {
           name, email, password, legalConsent: consent,
-          callbackURL: accountAccessURL({ verificado: "1" }, returnToCheckout),
+          callbackURL: inline
+            ? storefrontAccessURL("login", { verificado: "1" })
+            : accountAccessURL({ verificado: "1" }, returnToCheckout),
         });
         showMode("verify");
-        setNotice("Si el registro puede completarse, recibirás un mensaje de BOLT. Revisa también la carpeta de spam.");
+        setNotice("Si el registro se completa, recibirás un correo de bienvenida para verificar tu cuenta.");
         break;
       case "login":
         await customerRequest("/api/customer-auth/sign-in/email", { email, password, rememberMe: true });
@@ -250,13 +292,16 @@ export function AccountPage() {
     }
   });
 
-  const providerButton = (provider: AccountProvider) => (
-    <button key={provider} type="button" disabled={busy || registrationBlocked} onClick={() => void social(provider)}
-      aria-describedby={provider === "google" ? "bolt-google-hint" : undefined}
-      className={`${button} bg-white text-slate-900 hover:bg-slate-50 ${googleRegistration && provider === "google"
+  const providerButton = (provider: AccountProvider, pending = false) => (
+    <button key={provider} type="button" disabled={busy || registrationBlocked || pending} onClick={() => void social(provider)}
+      aria-describedby={provider === "google" && registering ? "bolt-google-hint" : undefined}
+      className={`${button} relative flex items-center justify-center px-11 text-sm bg-white text-slate-900 hover:bg-slate-50 ${googleRegistration && provider === "google"
         ? "border-2 border-slate-800"
         : "border border-slate-400"}`}>
-      {registering ? "Registrarme con" : "Continuar con"} {provider === "google" ? "Google" : "Apple"}
+      <img src={`/assets/auth/${provider}.svg`} alt="" width="20" height="20" className="absolute left-4 size-5 object-contain" />
+      <span>{registering ? "Registrarme con" : "Iniciar sesión con"} {provider === "google" ? "Google" : "Apple"}
+        {pending && <small className="block text-xs font-medium">Próximamente</small>}
+      </span>
     </button>
   );
   const emailForm = mode !== "verify" && (
@@ -303,19 +348,21 @@ export function AccountPage() {
     </form>
   );
 
-  return (
-    <Frame showBack={!registering}>
-      <div className="flex items-center gap-3 rounded-2xl bg-red-700 p-3 text-white">
+  const Heading = inline ? "h2" : "h1";
+  const content = (
+    <>
+      {!inline && <div className="flex items-center gap-3 rounded-2xl bg-red-700 p-3 text-white">
         <img src="/assets/aistudio/Bolt_Pets_logo_original__1__ce47c0d5.jpg" alt="" width="44" height="44"
           className="size-11 rounded-xl border-2 border-amber-300 object-cover" />
         <span className="text-xl font-black tracking-tight">Bolt Pets</span>
         <Zap className="ml-auto size-7 text-amber-300" fill="currentColor" aria-hidden="true" />
-      </div>
-      <h1 ref={heading} tabIndex={-1} className="mt-5 text-3xl font-black tracking-tight sm:text-4xl">
+      </div>}
+      <Heading id={inline?.titleId} ref={heading} tabIndex={-1}
+        className={`text-3xl font-black tracking-tight ${inline ? "pr-12" : "mt-5 sm:text-4xl"}`}>
         {accessCopy[mode].title}
-      </h1>
+      </Heading>
       {accessCopy[mode].description && <p className="mt-2 text-sm leading-relaxed text-slate-700">{accessCopy[mode].description}</p>}
-      {config?.google && (registering || mode === "login") && (
+      {config?.google && registering && (
         <p id="bolt-google-hint" className="mt-2 text-sm text-slate-700">Usa tu cuenta de Gmail.</p>
       )}
       {notice && <p role="status" className="my-4 rounded-xl bg-blue-50 p-4 text-sm text-slate-900">{notice}</p>}
@@ -344,7 +391,10 @@ export function AccountPage() {
         </>
       ) : (
         <>
-          {providers.length > 0 && <div className="mt-4 space-y-2">{providers.map(providerButton)}</div>}
+          {(providers.length > 0 || applePending) && <div className="mt-4 space-y-2">
+            {providers.map(provider => providerButton(provider))}
+            {applePending && providerButton("apple", true)}
+          </div>}
           {emailForm}
         </>
       )}
@@ -371,11 +421,14 @@ export function AccountPage() {
           Ir a iniciar sesión
         </button>
       )}
-      <a href={returnToCheckout ? "/checkout" : "/"} className="mt-4 flex min-h-11 items-center justify-center text-center text-sm font-semibold text-slate-700 underline">
+      {inline ? <button type="button" onClick={inline.onDismiss} className="mx-auto mt-4 flex min-h-11 items-center text-sm font-semibold text-slate-700 underline">
+        Seguir como invitado
+      </button> : <a href={returnToCheckout ? "/checkout" : "/"} className="mt-4 flex min-h-11 items-center justify-center text-center text-sm font-semibold text-slate-700 underline">
         {returnToCheckout ? "Continuar el pedido como invitado" : "Seguir como invitado"}
-      </a>
-    </Frame>
+      </a>}
+    </>
   );
+  return inline ? content : <Frame showBack={!registering}>{content}</Frame>;
 }
 function Consent(p: {
   accepted: boolean;
@@ -608,7 +661,7 @@ function AccountHome({ returnToCheckout }: { returnToCheckout: boolean }) {
                     {
                       provider,
                       callbackURL: "/cuenta",
-                      errorCallbackURL: providerErrorURL(provider),
+                      errorCallbackURL: accountAccessURL({ proveedor: provider }),
                     },
                   );
                   const url = new URL(result.url);

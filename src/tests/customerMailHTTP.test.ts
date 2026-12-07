@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { sql } from 'kysely';
 import { fixtureDatabase } from './customer/fixture';
-import { customerMailer } from '../customer/mail';
+import { customerMailer, sendCustomerMailHTTP } from '../customer/mail';
 import { readCustomerConfig, customerEmailConfigured } from '../customer/config';
 import { LEGAL_VERSION } from '../customer/legal';
 const fixtureEnv = { NODE_ENV:'production', BOLT_CUSTOMER_ORIGIN:'https://demo.example', BOLT_CUSTOMER_DATABASE_URL:'postgres://fixture.invalid/isolated', BOLT_CUSTOMER_SECRET:'ISOLATED'.repeat(8), BOLT_RESEND_API_KEY:'ISOLATED-API-KEY', BOLT_CUSTOMER_MAIL_FROM:'BOLT <test@example.invalid>' };
@@ -46,5 +46,10 @@ try{
  const deferred=await db.selectFrom('customer_mail').selectAll().executeTakeFirstOrThrow();
  assert.equal(deferred.attempts,0,'budget denial is not a failed attempt');
  assert.ok(new Date(deferred.next_attempt).getTime()>Date.now());
+ await sendCustomerMailHTTP(config.resend!,{to:'google@example.invalid',subject:'¡Bienvenido a Bolt Pets!',welcome:'verified',url:'https://demo.example/'},'fixture-welcome');
+ const welcome=calls.at(-1).body;
+ assert.deepEqual(welcome.to,['google@example.invalid']);
+ assert.match(welcome.text,/Tu cuenta ya está lista/);
+ assert.match(welcome.text,/Explora el catálogo\nhttps:\/\/demo\.example\//);
  console.log('PASS HTTPS mail: configuration, encrypted queue, fixed endpoint, retry/restart idempotency, expiration and no invented legal approval.');
 }finally{globalThis.fetch=realFetch;await db.destroy();}
