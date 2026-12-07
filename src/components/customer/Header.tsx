@@ -207,7 +207,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="absolute right-0 mt-2 w-60 bg-white text-slate-800 rounded-3xl shadow-2xl border border-slate-100 py-2.5 z-50 text-sm">
                     <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
                       <div>
-                        <p className="font-extrabold text-slate-900 leading-tight">{customerIdentity?.name || (customerIdentity ? 'Mi cuenta' : isBoltSplitDeployment() ? 'Invitado' : 'Iniciar sesión')}</p>
+                        <p className="font-extrabold text-slate-900 leading-tight">{customerIdentity?.name || (customerIdentity ? 'Mi cuenta' : 'Invitado')}</p>
                         <p className="text-[11px] text-slate-500">{customerIdentity?.email || 'Explora BOLT como invitado'}</p>
                       </div>
 
@@ -246,7 +246,7 @@ export const Header: React.FC<HeaderProps> = ({
                       className="w-full text-left px-4 py-2.5 hover:bg-slate-50 flex items-center gap-2.5 text-slate-700 font-semibold transition"
                     >
                       <User className="w-4 h-4 text-red-600" />
-                      <span>{customerIdentity?'Mi cuenta':'Iniciar sesión'}</span>
+                      <span>{customerIdentity?'Mi cuenta':'Crear cuenta o iniciar sesión'}</span>
                     </button>}
 
                     <button
