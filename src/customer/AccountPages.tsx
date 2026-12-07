@@ -201,6 +201,9 @@ export function AccountPage() {
   const registering = mode === "register";
   const canRegister = config?.registrationEnabled === true;
   const registrationBlocked = registering && (!canRegister || !terms || !privacy);
+  const providers = registering || mode === "login"
+    ? (["google", "apple"] as const).filter(provider => config?.[provider])
+    : [];
   const consent = { version: LEGAL_VERSION, terms, privacy, marketing };
   const accountURL = accountAccessURL({}, returnToCheckout);
   const social = (provider: AccountProvider) => action(async () => {
@@ -280,9 +283,25 @@ export function AccountPage() {
         </p>
       )}
 
+      {registering && <Consent terms={terms} privacy={privacy} marketing={marketing} disabled={busy || !canRegister}
+        onTerms={setTerms} onPrivacy={setPrivacy} onMarketing={setMarketing} />}
+      {providers.length > 0 && (
+        <div className="mt-4 space-y-2">
+          {providers.map(provider => (
+            <button key={provider} type="button" disabled={busy || registrationBlocked} onClick={() => void social(provider)}
+              aria-describedby={provider === "google" ? "bolt-google-hint" : undefined}
+              className={`${button} border-2 border-slate-400 bg-white text-slate-900 hover:bg-slate-50`}>
+              {registering ? "Registrarme con" : "Continuar con"} {provider === "google" ? "Google" : "Apple"}
+            </button>
+          ))}
+          {config?.google && <p id="bolt-google-hint" className="text-center text-sm text-slate-700">Usa tu cuenta de Gmail.</p>}
+        </div>
+      )}
       {mode !== "verify" && (
-        <form className="mt-4 space-y-4" aria-busy={busy} onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <form className={providers.length ? "mt-5 border-t border-slate-200 pt-4" : "mt-4"}
+          aria-busy={busy} onSubmit={event => { event.preventDefault(); void submit(); }}>
           <fieldset className="space-y-4" disabled={busy || !config?.email || (registering && !canRegister)}>
+            {providers.length > 0 && <legend className="mb-3 text-sm font-semibold text-slate-700">O usa tu correo y contraseña</legend>}
             {registering && (
               <label className="block text-sm font-semibold">
                 Nombre
@@ -313,8 +332,9 @@ export function AccountPage() {
                 {mode !== "login" && <p id="bolt-password-hint" className="mt-1 text-xs text-slate-600">Usa al menos 12 caracteres. Puedes escribir una frase.</p>}
               </div>
             )}
-            {registering && <Consent terms={terms} privacy={privacy} marketing={marketing} onTerms={setTerms} onPrivacy={setPrivacy} onMarketing={setMarketing} />}
-            <button type="submit" disabled={registrationBlocked} className={`${button} bg-red-700 text-white hover:bg-red-800`}>
+            <button type="submit" disabled={registrationBlocked} className={`${button} ${providers.length
+              ? "border border-red-700 bg-white text-red-800 hover:bg-red-50"
+              : "bg-red-700 text-white hover:bg-red-800"}`}>
               {busy ? "Un momento…" : submitText[mode]}
             </button>
           </fieldset>
@@ -325,16 +345,6 @@ export function AccountPage() {
         <button type="button" disabled={busy} onClick={() => showMode("forgot")} className="mt-1 min-h-11 text-sm font-bold text-red-700 underline">
           Olvidé mi contraseña
         </button>
-      )}
-      {(registering || mode === "login") && (config?.google || config?.apple) && (
-        <div className="mt-4 space-y-2 border-t border-slate-200 pt-4">
-          {(["google", "apple"] as const).filter(provider => config?.[provider]).map(provider => (
-            <button key={provider} type="button" disabled={busy || registrationBlocked} onClick={() => void social(provider)}
-              className={`${button} border border-slate-300 bg-white hover:bg-slate-50`}>
-              {registering ? "Registrarme con" : "Continuar con"} {provider === "google" ? "Google" : "Apple"}
-            </button>
-          ))}
-        </div>
       )}
       {mode === "login" && (
         <button type="button" disabled={busy} onClick={() => showMode("register")} className="mt-2 block min-h-11 text-sm font-bold text-red-700 underline">
@@ -356,12 +366,13 @@ function Consent(p: {
   terms: boolean;
   privacy: boolean;
   marketing: boolean;
+  disabled: boolean;
   onTerms: (v: boolean) => void;
   onPrivacy: (v: boolean) => void;
   onMarketing: (v: boolean) => void;
 }) {
   return (
-    <fieldset className="space-y-4 text-sm mt-5">
+    <fieldset disabled={p.disabled} className="mt-5 space-y-4 text-sm">
       <legend className="font-bold mb-2">Antes de crear tu cuenta</legend>
       <label className="flex gap-3 items-start">
         <input
