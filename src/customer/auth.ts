@@ -1,4 +1,7 @@
-import { queueAfterTransactionHook } from "@better-auth/core/context";
+import {
+  queueAfterTransactionHook,
+  tryGetCurrentAuthEndpointContext,
+} from "@better-auth/core/context";
 import crypto from "node:crypto";
 import { betterAuth } from "better-auth";
 import {
@@ -41,12 +44,19 @@ export function acceptLegal(input: any) {
     marketing: input.marketing === true,
   };
 }
-export type CustomerMail = { to: string; subject: string; url: string };
+export type CustomerMail = {
+  to: string;
+  subject: string;
+  url: string;
+  welcome?: "verified" | "verify-email";
+};
+const welcomeSubject = "¡Bienvenido a Bolt Pets!";
 export function createCustomerAuth(
   config: CustomerConfig,
   db: CustomerDB,
   sendMail: (mail: CustomerMail) => Promise<void>,
   revokeApple?: (token: string) => Promise<void>,
+  reportMailFailure?: () => void,
 ) {
   const deliver = (mail: CustomerMail) =>
     queueAfterTransactionHook(() => sendMail(mail));
@@ -252,8 +262,17 @@ export function createCustomerAuth(
       sendOnSignIn: true,
       autoSignInAfterVerification: false,
       expiresIn: 3600,
-      sendVerificationEmail: async ({ user, url }) =>
-        deliver({ to: user.email, subject: "Verifica tu correo en BOLT", url }),
+      sendVerificationEmail: async ({ user, url }) => {
+        if (tryGetCurrentAuthEndpointContext()?.path === "/sign-up/email") {
+          return deliver({
+            to: user.email,
+            subject: welcomeSubject,
+            url,
+            welcome: "verify-email",
+          });
+        }
+        return deliver({ to: user.email, subject: "Verifica tu correo en BOLT", url });
+      },
     },
     user: {
       modelName: "customer_user",
@@ -358,6 +377,16 @@ export function createCustomerAuth(
                 legalReceipt: JSON.stringify(receipt),
               },
             };
+          },
+          after: async (user) => {
+            // Verified social accounts don't need a separate verification email.
+            if (!user.emailVerified) return;
+            await sendMail({
+              to: user.email,
+              subject: welcomeSubject,
+              url: new URL("/", config.origin).href,
+              welcome: "verified",
+            }).catch(() => reportMailFailure?.());
           },
         },
       },

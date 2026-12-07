@@ -11,6 +11,7 @@ import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { createGoogleProviderFixture } from "./customer/googleProviderFixture";
 import { fixtureConfig, fixtureDatabase } from "./customer/fixture";
 import { mountCustomerAccounts } from "../customer/routes";
+import type { CustomerMail } from "../customer/auth";
 import { LEGAL_VERSION } from "../customer/legal";
 const db = fixtureDatabase();
 for (const file of ["001-auth.sql", "001-data.sql", "002-user-scope.sql"])
@@ -46,10 +47,11 @@ const config = {
   apple: { clientId: "ISOLATED-APPLE", clientSecret: "ISOLATED-SECRET" },
 };
 const localGoogle = await createGoogleProviderFixture(config.google);
+const mail: CustomerMail[] = [];
 const { instance } = await mountCustomerAccounts(
   app,
   { list: () => [], authorizeGuest: () => false, present: (o) => o },
-  { config, db, sendMail: async () => {} },
+  { config, db, sendMail: async (message: CustomerMail) => { mail.push(message); } },
 );
 const { publicKey, privateKey } = await generateKeyPair("RS256");
 const jwk = {
@@ -151,6 +153,7 @@ async function begin(register = true, legal: any = consent) {
     provider,
     requestSignUp: register,
     callbackURL: "/cuenta",
+    newUserCallbackURL: "/",
     errorCallbackURL: "/cuenta?error=oauth",
     disableRedirect: true,
     ...(legal ? { additionalData: { legalConsent: legal } } : {}),
@@ -188,7 +191,13 @@ try {
     `/api/customer-auth/callback/google?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
   );
   assert.equal(callback.status, 302);
-  assert.equal(callback.headers.get("location"), "/cuenta");
+  assert.equal(callback.headers.get("location"), "/");
+  assert.deepEqual(mail, [{
+    to: email,
+    subject: "¡Bienvenido a Bolt Pets!",
+    url: `${origin}/`,
+    welcome: "verified",
+  }]);
   assert.equal(localGoogle.stats.keyRequests, 1);
   let me = (await request("/api/customer/me")).data;
   assert.equal(me.user.name, "Nombre Google fixture");
@@ -212,9 +221,11 @@ try {
   start = await begin(false);
   authorize = new URL(start.data.url);
   const nextGoogle = localGoogle.authorize(authorize, "valid", {email, subject});
-  await request(
+  const returning = await request(
     `/api/customer-auth/callback/google?code=${nextGoogle.code}&state=${encodeURIComponent(authorize.searchParams.get("state")!)}`,
   );
+  assert.equal(returning.headers.get("location"), "/cuenta");
+  assert.equal(mail.length, 1, "returning customers don't receive another welcome email");
   assert.equal((await request("/api/customer/me")).data.user.id, googleUser);
   await request("/api/customer-auth/sign-out", {});
   console.log(
@@ -267,7 +278,7 @@ try {
   assert.equal(posted.status, 302);
   const next = new URL(posted.headers.get("location")!, origin);
   callback = await request(next.pathname + next.search);
-  assert.equal(callback.headers.get("location"), "/cuenta");
+  assert.equal(callback.headers.get("location"), "/");
   me = (await request("/api/customer/me")).data;
   assert.equal(me.user.email, email);
   assert.equal(me.user.name, "Nombre Apple");

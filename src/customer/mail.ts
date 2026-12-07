@@ -5,6 +5,17 @@ import { symmetricEncrypt, symmetricDecrypt } from "better-auth/crypto";
 import { customerEmailConfigured, type CustomerConfig } from "./config";
 import type { CustomerDB } from "./database";
 import type { CustomerMail } from "./auth";
+
+function customerMailText(mail: CustomerMail) {
+  const greeting = `${mail.subject}\n\nTodo para tu mascota, rápido y a domicilio.`;
+  if (mail.welcome === "verified") return `${greeting}\n\nExplora el catálogo\n${mail.url}`;
+
+  const message = mail.welcome === "verify-email"
+    ? `${greeting}\n\nVerifica tu correo para activar tu cuenta\n${mail.url}`
+    : `${mail.subject}\n\n${mail.url}`;
+  return `${message}\n\nSi no solicitaste esta acción, ignora este mensaje. No compartas este enlace.`;
+}
+
 // Fixed HTTPS endpoint. No provider response body, private URL or credential is logged.
 export async function sendCustomerMailHTTP(
   config: NonNullable<CustomerConfig["resend"]>, mail: CustomerMail, id: string,
@@ -14,7 +25,7 @@ export async function sendCustomerMailHTTP(
     headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json",
       "Idempotency-Key": `bolt-customer/${id}` },
     body: JSON.stringify({ from: config.from, to: [mail.to], subject: mail.subject,
-      text: `${mail.subject}\n\n${mail.url}\n\nSi no solicitaste esta acción, ignora este mensaje. No compartas este enlace.` }),
+      text: customerMailText(mail) }),
   });
   if (!response.ok) { await response.body?.cancel(); throw Error("Transactional email provider unavailable"); }
   const data = await response.json().catch(() => null);
@@ -95,7 +106,7 @@ export function customerMailer(config: CustomerConfig, db: CustomerDB, env = pro
               from: config.smtp!.from,
               to: mail.to,
               subject: mail.subject,
-              text: `${mail.subject}\n\n${mail.url}\n\nSi no solicitaste esta acción, ignora este mensaje. No compartas este enlace.`,
+              text: customerMailText(mail),
             });
             await tx
               .deleteFrom("customer_mail")

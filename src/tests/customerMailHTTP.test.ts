@@ -27,13 +27,15 @@ globalThis.fetch=async(input,init)=>{
 try{
  const mailer=customerMailer(config,db);
  await assert.rejects(mailer.enqueue({to:'test@example.invalid',subject:'fixture',url:'https://evil.invalid/secret'}));
- await mailer.enqueue({to:'test@example.invalid',subject:'Verify fixture',url:'https://demo.example/api/customer-auth/verify-email?token=PRIVATE-FIXTURE'});
+ await mailer.enqueue({to:'test@example.invalid',subject:'¡Bienvenido a Bolt Pets!',welcome:'verify-email',url:'https://demo.example/api/customer-auth/verify-email?token=PRIVATE-FIXTURE'});
  let row=await db.selectFrom('customer_mail').selectAll().executeTakeFirstOrThrow();
  assert.ok(!row.encrypted_payload.includes('PRIVATE-FIXTURE'));assert.ok(!row.encrypted_payload.includes('test@example.invalid'));
  await mailer.drain();row=await db.selectFrom('customer_mail').selectAll().executeTakeFirstOrThrow();assert.equal(row.attempts,1);
  await db.updateTable('customer_mail').set({next_attempt:new Date(0)}).execute();fails=false;
  // A new worker after a restart uses the same persisted idempotency key.
  await customerMailer(config,db).drain();assert.equal(calls.length,2);assert.equal(calls[0].key,calls[1].key);assert.deepEqual(calls[0].body,calls[1].body);
+ assert.match(calls[1].body.text,/Todo para tu mascota, rápido y a domicilio/);
+ assert.match(calls[1].body.text,/Verifica tu correo para activar tu cuenta/);
  assert.equal((await db.selectFrom('customer_mail').selectAll().execute()).length,0);
  await mailer.enqueue({to:'test@example.invalid',subject:'Expired',url:'https://demo.example/cuenta'});
  await db.updateTable('customer_mail').set({created_at:new Date(Date.now()-86400001)}).execute();await mailer.drain();assert.equal(calls.length,2);

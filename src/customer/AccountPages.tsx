@@ -26,17 +26,17 @@ const button =
   "min-h-12 w-full rounded-2xl px-5 py-3 font-bold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-45 disabled:cursor-not-allowed";
 const input =
   "mt-1 w-full rounded-xl border border-slate-300 p-3 text-base bg-white";
-function Frame({ children }: { children: React.ReactNode }) {
+function Frame({ children, showBack = true }: { children: React.ReactNode; showBack?: boolean }) {
   return (
     <main className="min-h-screen bg-[#faf8f5] px-4 py-6 sm:py-10 text-slate-900">
       <div className="max-w-xl mx-auto">
-        <a
+        {showBack && <a
           className="inline-flex min-h-11 items-center gap-2 text-red-700 font-semibold mb-4"
           href="/"
         >
           <ArrowLeft size={18} />
           Volver a BOLT
-        </a>
+        </a>}
         <div className="rounded-3xl bg-white border border-slate-100 shadow-sm p-5 sm:p-8">
           {children}
         </div>
@@ -127,7 +127,7 @@ function initialAccessMode(params: URLSearchParams): AccessMode {
 }
 
 const accessCopy: Record<AccessMode, { title: string; description: string }> = {
-  register: { title: "Crea tu cuenta", description: "Guarda direcciones y encuentra tus pedidos desde cualquier dispositivo." },
+  register: { title: "Crea tu cuenta", description: "" },
   verify: { title: "Revisa tu correo", description: "Abre el enlace de BOLT para verificar tu correo antes de iniciar sesión." },
   login: { title: "Inicia sesión", description: "Usa el método con el que creaste tu cuenta de BOLT." },
   forgot: { title: "Recupera tu acceso", description: "Te enviaremos un enlace para crear una nueva contraseña." },
@@ -151,9 +151,7 @@ export function AccountPage() {
     ? "Tu cuenta fue eliminada. Los registros sujetos a retención se conservan según la política."
     : params.has("verificado") ? "Correo verificado. Ya puedes iniciar sesión." : "");
   const [failure, setFailure] = useState(() => authorizationNotice(params));
-  const [terms, setTerms] = useState(false);
-  const [privacy, setPrivacy] = useState(false);
-  const [marketing, setMarketing] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -200,18 +198,19 @@ export function AccountPage() {
 
   const registering = mode === "register";
   const canRegister = config?.registrationEnabled === true;
-  const registrationBlocked = registering && (!canRegister || !terms || !privacy);
+  const registrationBlocked = registering && (!canRegister || !accepted);
   const providers = registering || mode === "login"
     ? (["google", "apple"] as const).filter(provider => config?.[provider])
     : [];
-  const consent = { version: LEGAL_VERSION, terms, privacy, marketing };
+  const googleRegistration = registering && config?.google;
+  const consent = { version: LEGAL_VERSION, terms: accepted, privacy: accepted, marketing: false };
   const accountURL = accountAccessURL({}, returnToCheckout);
   const social = (provider: AccountProvider) => action(async () => {
     const result = await customerRequest("/api/customer-auth/sign-in/social", {
       provider,
       callbackURL: accountURL,
       errorCallbackURL: providerErrorURL(provider, returnToCheckout, registering),
-      newUserCallbackURL: accountAccessURL({ importar: "1" }, returnToCheckout),
+      newUserCallbackURL: returnToCheckout ? accountURL : "/",
       requestSignUp: registering,
       disableRedirect: true,
       ...(registering ? { additionalData: { legalConsent: consent } } : {}),
@@ -251,8 +250,61 @@ export function AccountPage() {
     }
   });
 
+  const providerButton = (provider: AccountProvider) => (
+    <button key={provider} type="button" disabled={busy || registrationBlocked} onClick={() => void social(provider)}
+      aria-describedby={provider === "google" ? "bolt-google-hint" : undefined}
+      className={`${button} bg-white text-slate-900 hover:bg-slate-50 ${googleRegistration && provider === "google"
+        ? "border-2 border-slate-800"
+        : "border border-slate-400"}`}>
+      {registering ? "Registrarme con" : "Continuar con"} {provider === "google" ? "Google" : "Apple"}
+    </button>
+  );
+  const emailForm = mode !== "verify" && (
+    <form className={providers.length && !googleRegistration ? "mt-5 border-t border-slate-200 pt-4" : "mt-4"}
+      aria-busy={busy} onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <fieldset className="space-y-4" disabled={busy || !config?.email || (registering && !canRegister)}>
+        {providers.length > 0 && !googleRegistration && <legend className="mb-3 text-sm font-semibold text-slate-700">O usa tu correo y contraseña</legend>}
+        {registering && (
+          <label className="block text-sm font-semibold">
+            Nombre
+            <input className={input} name="name" value={name} onChange={event => setName(event.target.value)} autoComplete="name" maxLength={100} required />
+          </label>
+        )}
+        {mode !== "reset" && (
+          <label className="block text-sm font-semibold">
+            Correo electrónico
+            <input className={input} type="email" name="email" value={email} onChange={event => setEmail(event.target.value)}
+              autoComplete={mode === "login" ? "username" : "email"} autoCapitalize="none" maxLength={254} required />
+          </label>
+        )}
+        {mode !== "forgot" && (
+          <div>
+            <label htmlFor="bolt-access-password" className="block text-sm font-semibold">Contraseña</label>
+            <div className="relative">
+              <input id="bolt-access-password" className={`${input} pr-24`} name="password" type={passwordVisible ? "text" : "password"}
+                value={password} onChange={event => setPassword(event.target.value)} autoCapitalize="none" spellCheck={false}
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                aria-describedby={mode === "login" ? undefined : "bolt-password-hint"} minLength={mode === "login" ? 1 : 12} maxLength={128} required />
+              <button type="button" onClick={() => setPasswordVisible(visible => !visible)} aria-controls="bolt-access-password"
+                aria-label={passwordVisible ? "Ocultar contraseña" : "Mostrar contraseña"}
+                className="absolute inset-y-1 right-1 min-h-11 rounded-lg px-3 text-sm font-bold text-red-700 focus-visible:outline-2 focus-visible:outline-red-700">
+                {passwordVisible ? "Ocultar" : "Mostrar"}
+              </button>
+            </div>
+            {mode !== "login" && <p id="bolt-password-hint" className="mt-1 text-xs text-slate-600">Usa al menos 12 caracteres. Puedes escribir una frase.</p>}
+          </div>
+        )}
+        <button type="submit" disabled={registrationBlocked} className={`${button} ${providers.length
+          ? "border border-red-700 bg-white text-red-800 hover:bg-red-50"
+          : "bg-red-700 text-white hover:bg-red-800"}`}>
+          {busy ? "Un momento…" : submitText[mode]}
+        </button>
+      </fieldset>
+    </form>
+  );
+
   return (
-    <Frame>
+    <Frame showBack={!registering}>
       <div className="flex items-center gap-3 rounded-2xl bg-red-700 p-3 text-white">
         <img src="/assets/aistudio/Bolt_Pets_logo_original__1__ce47c0d5.jpg" alt="" width="44" height="44"
           className="size-11 rounded-xl border-2 border-amber-300 object-cover" />
@@ -262,16 +314,12 @@ export function AccountPage() {
       <h1 ref={heading} tabIndex={-1} className="mt-5 text-3xl font-black tracking-tight sm:text-4xl">
         {accessCopy[mode].title}
       </h1>
-      <p className="mt-2 text-sm leading-relaxed text-slate-700">{accessCopy[mode].description}</p>
+      {accessCopy[mode].description && <p className="mt-2 text-sm leading-relaxed text-slate-700">{accessCopy[mode].description}</p>}
+      {config?.google && (registering || mode === "login") && (
+        <p id="bolt-google-hint" className="mt-2 text-sm text-slate-700">Usa tu cuenta de Gmail.</p>
+      )}
       {notice && <p role="status" className="my-4 rounded-xl bg-blue-50 p-4 text-sm text-slate-900">{notice}</p>}
       {failure && <p role="alert" className="my-4 rounded-xl bg-red-50 p-4 text-sm text-red-800">{failure}</p>}
-
-      {registering && (
-        <p className="mt-3 flex flex-wrap items-center gap-x-2 text-sm text-slate-700">
-          ¿Ya tienes cuenta?
-          <button type="button" disabled={busy} onClick={() => showMode("login")} className="min-h-11 font-bold text-red-700 underline">Iniciar sesión</button>
-        </p>
-      )}
       {!customer.loading && !config?.configured && (
         <p role="status" className="my-4 rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
           El acceso a cuentas está en preparación. Puedes seguir comprando como invitado.
@@ -282,63 +330,30 @@ export function AccountPage() {
           El registro de cuentas nuevas sigue en preparación. Si ya tienes cuenta, puedes iniciar sesión.
         </p>
       )}
-
-      {registering && <Consent terms={terms} privacy={privacy} marketing={marketing} disabled={busy || !canRegister}
-        onTerms={setTerms} onPrivacy={setPrivacy} onMarketing={setMarketing} />}
-      {providers.length > 0 && (
-        <div className="mt-4 space-y-2">
-          {providers.map(provider => (
-            <button key={provider} type="button" disabled={busy || registrationBlocked} onClick={() => void social(provider)}
-              aria-describedby={provider === "google" ? "bolt-google-hint" : undefined}
-              className={`${button} border-2 border-slate-400 bg-white text-slate-900 hover:bg-slate-50`}>
-              {registering ? "Registrarme con" : "Continuar con"} {provider === "google" ? "Google" : "Apple"}
-            </button>
-          ))}
-          {config?.google && <p id="bolt-google-hint" className="text-center text-sm text-slate-700">Usa tu cuenta de Gmail.</p>}
-        </div>
+      {registering && <Consent accepted={accepted} disabled={busy || !canRegister} onChange={setAccepted} />}
+      {googleRegistration ? (
+        <>
+          <div className="mt-4">{providerButton("google")}</div>
+          {(config.email || config.apple) && (
+            <details className="mt-2 text-sm text-slate-700">
+              <summary className="min-h-11 cursor-pointer content-center font-semibold">Más opciones de registro</summary>
+              {config.apple && providerButton("apple")}
+              {config.email && emailForm}
+            </details>
+          )}
+        </>
+      ) : (
+        <>
+          {providers.length > 0 && <div className="mt-4 space-y-2">{providers.map(providerButton)}</div>}
+          {emailForm}
+        </>
       )}
-      {mode !== "verify" && (
-        <form className={providers.length ? "mt-5 border-t border-slate-200 pt-4" : "mt-4"}
-          aria-busy={busy} onSubmit={event => { event.preventDefault(); void submit(); }}>
-          <fieldset className="space-y-4" disabled={busy || !config?.email || (registering && !canRegister)}>
-            {providers.length > 0 && <legend className="mb-3 text-sm font-semibold text-slate-700">O usa tu correo y contraseña</legend>}
-            {registering && (
-              <label className="block text-sm font-semibold">
-                Nombre
-                <input className={input} name="name" value={name} onChange={event => setName(event.target.value)} autoComplete="name" maxLength={100} required />
-              </label>
-            )}
-            {mode !== "reset" && (
-              <label className="block text-sm font-semibold">
-                Correo electrónico
-                <input className={input} type="email" name="email" value={email} onChange={event => setEmail(event.target.value)}
-                  autoComplete={mode === "login" ? "username" : "email"} autoCapitalize="none" maxLength={254} required />
-              </label>
-            )}
-            {mode !== "forgot" && (
-              <div>
-                <label htmlFor="bolt-access-password" className="block text-sm font-semibold">Contraseña</label>
-                <div className="relative">
-                  <input id="bolt-access-password" className={`${input} pr-24`} name="password" type={passwordVisible ? "text" : "password"}
-                    value={password} onChange={event => setPassword(event.target.value)} autoCapitalize="none" spellCheck={false}
-                    autoComplete={mode === "login" ? "current-password" : "new-password"}
-                    aria-describedby={mode === "login" ? undefined : "bolt-password-hint"} minLength={mode === "login" ? 1 : 12} maxLength={128} required />
-                  <button type="button" onClick={() => setPasswordVisible(visible => !visible)} aria-controls="bolt-access-password"
-                    aria-label={passwordVisible ? "Ocultar contraseña" : "Mostrar contraseña"}
-                    className="absolute inset-y-1 right-1 min-h-11 rounded-lg px-3 text-sm font-bold text-red-700 focus-visible:outline-2 focus-visible:outline-red-700">
-                    {passwordVisible ? "Ocultar" : "Mostrar"}
-                  </button>
-                </div>
-                {mode !== "login" && <p id="bolt-password-hint" className="mt-1 text-xs text-slate-600">Usa al menos 12 caracteres. Puedes escribir una frase.</p>}
-              </div>
-            )}
-            <button type="submit" disabled={registrationBlocked} className={`${button} ${providers.length
-              ? "border border-red-700 bg-white text-red-800 hover:bg-red-50"
-              : "bg-red-700 text-white hover:bg-red-800"}`}>
-              {busy ? "Un momento…" : submitText[mode]}
-            </button>
-          </fieldset>
-        </form>
+
+      {registering && (
+        <p className="flex flex-wrap items-center gap-x-2 text-sm text-slate-700">
+          ¿Ya tienes cuenta?
+          <button type="button" disabled={busy} onClick={() => showMode("login")} className="min-h-11 font-bold text-red-700 underline">Iniciar sesión</button>
+        </p>
       )}
 
       {mode === "login" && (
@@ -363,70 +378,41 @@ export function AccountPage() {
   );
 }
 function Consent(p: {
-  terms: boolean;
-  privacy: boolean;
-  marketing: boolean;
+  accepted: boolean;
   disabled: boolean;
-  onTerms: (v: boolean) => void;
-  onPrivacy: (v: boolean) => void;
-  onMarketing: (v: boolean) => void;
+  onChange: (value: boolean) => void;
 }) {
   return (
-    <fieldset disabled={p.disabled} className="mt-5 space-y-4 text-sm">
-      <legend className="font-bold mb-2">Antes de crear tu cuenta</legend>
-      <label className="flex gap-3 items-start">
-        <input
-          type="checkbox"
-          checked={p.terms}
-          onChange={(e) => p.onTerms(e.target.checked)}
-          className="size-5 shrink-0 accent-red-600"
-        />{" "}
-        <span>
-          He leído y acepto los{" "}
-          <a
-            target="_blank"
-            rel="noopener"
-            className="underline text-red-700"
-            href="/legal/terminos"
-          >
-            Términos y Condiciones
-          </a>
-          .
-        </span>
-      </label>
-      <label className="flex gap-3 items-start">
-        <input
-          type="checkbox"
-          checked={p.privacy}
-          onChange={(e) => p.onPrivacy(e.target.checked)}
-          className="size-5 shrink-0 accent-red-600"
-        />
-        <span>
-          Autorizo el tratamiento de mis datos personales conforme a la{" "}
-          <a
-            target="_blank"
-            rel="noopener"
-            className="underline text-red-700"
-            href="/legal/privacidad"
-          >
-            Política de Privacidad
-          </a>
-          .
-        </span>
-      </label>
-      <label className="flex gap-3 items-start">
-        <input
-          type="checkbox"
-          checked={p.marketing}
-          onChange={(e) => p.onMarketing(e.target.checked)}
-          className="size-5 shrink-0 accent-red-600"
-        />
-        <span>
-          Quiero recibir promociones y novedades de Bolt.{" "}
-          <span className="text-slate-500">Opcional.</span>
-        </span>
-      </label>
-    </fieldset>
+    <label className="mt-4 flex min-h-11 items-start gap-3 text-sm leading-relaxed">
+      <input
+        type="checkbox"
+        checked={p.accepted}
+        disabled={p.disabled}
+        onChange={(e) => p.onChange(e.target.checked)}
+        className="mt-0.5 size-5 shrink-0 accent-red-600"
+      />
+      <span>
+        Acepto los{" "}
+        <a
+          target="_blank"
+          rel="noopener"
+          className="underline text-red-700"
+          href="/legal/terminos"
+        >
+          Términos y Condiciones
+        </a>
+        {" "}y autorizo el tratamiento de mis datos según la{" "}
+        <a
+          target="_blank"
+          rel="noopener"
+          className="underline text-red-700"
+          href="/legal/privacidad"
+        >
+          Política de Privacidad
+        </a>
+        .
+      </span>
+    </label>
   );
 }
 function AccountHome({ returnToCheckout }: { returnToCheckout: boolean }) {

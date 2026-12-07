@@ -49,6 +49,8 @@ export async function mountCustomerAccounts(
       config,
       db,
       override?.sendMail || mail.enqueue,
+      undefined,
+      reportMailFailure,
     );
     if (!override) {
       const worker = setInterval(() => {
