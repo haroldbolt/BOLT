@@ -62,7 +62,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   selectedScheduledWindow: selectedScheduledWindowProp,
   onSelectScheduledWindow,
 }) => {
-  const {user:account}=useCustomer();
+  const {user:account, config:accountConfig}=useCustomer();
   const [customerName, setCustomerName] = useState(demoCashReview ? 'Cliente de prueba' : account?.name || '');
   const [customerPhone, setCustomerPhone] = useState(demoCashReview ? '3000000000' : account?.phone || '');
   const [customerEmail, setCustomerEmail] = useState(demoCashReview ? 'checkout@rdi.invalid' : account?.email || '');
@@ -299,6 +299,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               Sede propuesta: {deliveryQuote?.warehouse?.customerName || 'Sede pendiente de confirmar'} • {deliveryConfirmed ? `Peso: ${totalWeightKg.toFixed(1)} kg` : 'Entrega pendiente de confirmación'}
             </p>
             {deliveryQuote?.warehouse?.address && <p className="text-[11px] text-slate-500 mt-1">{deliveryQuote.warehouse.address}</p>}
+            {asPage && !account && accountConfig?.configured && !isSubmitting && <a href="/cuenta?volver=checkout"
+              className="mt-1 inline-flex min-h-11 items-center text-sm font-bold text-red-700 underline">
+              Crear cuenta o iniciar sesión
+            </a>}
           </div>
           {!asPage && <button
             aria-label={demoCashReview ? 'Cambiar de sede' : 'Cerrar checkout'}

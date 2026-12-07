@@ -335,6 +335,7 @@ try {
     403,
   );
   pass("reset redirect cannot leave configured origin");
+  const requestedAt = Date.now();
   await bob.request("/api/customer-auth/request-password-reset", {
     email: "b@example.invalid",
     redirectTo: "/cuenta",
@@ -351,6 +352,13 @@ try {
     origin,
   ).searchParams.get("token");
   assert.ok(token);
+  const verification = await db.selectFrom("customer_verification")
+    .select("expiresAt")
+    .where("identifier", "=", `reset-password:${token}`)
+    .executeTakeFirstOrThrow();
+  const resetExpires = new Date(verification.expiresAt).getTime();
+  assert.ok(resetExpires >= requestedAt + 15 * 60_000 - 1_000);
+  assert.ok(resetExpires <= Date.now() + 15 * 60_000);
   assert.equal(
     (
       await bob.request("/api/customer-auth/reset-password", {

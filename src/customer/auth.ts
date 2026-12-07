@@ -238,6 +238,7 @@ export function createCustomerAuth(
       maxPasswordLength: 128,
       requireEmailVerification: true,
       autoSignIn: false,
+      resetPasswordTokenExpiresIn: 15 * 60,
       revokeSessionsOnPasswordReset: true,
       sendResetPassword: async ({ user, url }) =>
         deliver({
