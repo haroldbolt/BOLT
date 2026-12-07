@@ -1,11 +1,11 @@
 {
-  "version": "2026-11-27-draft-2",
-  "status": "draft",
+  "version": "2026-12-07-demo-1",
+  "status": "approved-demo",
   "documents": {
-    "terminos": "723f86018ab9924cd8b514467b24c827228e36ec212a9f3a839c7e710b893d55",
-    "privacidad": "f0c70625c790319cb6f3686d8ee73ba222e3ebbd710e1c2767a0ffc3f1165511",
-    "eliminacion": "f1058bd0f86d041b8b691e39a0d39f8b01798285838018cbc7e68255b037e030"
+    "terminos": "0667aeb3b75f2378b0334317f25138f16a2503d2ba3deed1f16849af8c28dc70",
+    "privacidad": "89853082d659da3f6bbf47d0d4acd0a91bf1601d729459b4b70706a3bfbc734a",
+    "eliminacion": "3985b6dd6c550114eefb0b114c2f590d194d24fa1ad6807997f1c25e2d0968f6"
   },
   "source": "src/customer/legal.ts",
-  "note": "SHA-256 sobre JSON.stringify de cada documento; generar nueva versión al modificar textos aprobados."
+  "note": "SHA-256 sobre JSON.stringify de cada documento; autorización limitada a BOLT demo reunión."
 }

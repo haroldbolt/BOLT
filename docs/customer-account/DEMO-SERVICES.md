@@ -44,7 +44,11 @@ El state de Apple lleva SameSite=None/Secure, necesario para su retorno POST; la
 
 ## Activación y verificación final
 
-No establecer `BOLT_LEGAL_APPROVED_VERSION` hasta que la empresa apruebe esa versión exacta y complete la revisión pendiente. La implementación no elimina ese bloqueo para aparentar un registro operativo. Los textos son borradores; configurar servicios no equivale a revisión jurídica. Antes de aprobarlos se debe actualizar su inventario de proveedores con los servicios de demo que ya están configurados (PostgreSQL/Railway, Google y Resend), precisar los contratos y países aplicables y emitir la versión legal correspondiente; Apple sigue pendiente. La empresa confirmó que la revisión continúa pendiente.
+El alta para la prueba privada de BOLT demo reunión se autorizó para `2026-12-07-demo-1`. El servidor exige el modo de cuentas de demo y que `BOLT_LEGAL_APPROVED_VERSION` coincida con esa versión. La protección de entrada de la reunión sigue aplicando.
+
+Railway aloja PostgreSQL en la región `sfo`. Google verifica la identidad y Resend entrega los mensajes de verificación y recuperación. Se consultaron las condiciones públicas de los tres proveedores para ajustar el texto que verá el participante. [Tratamiento de datos en Railway](https://railway.com/legal/dpa) · [Privacidad de Google](https://policies.google.com/privacy?hl=es) · [Tratamiento de datos en Resend](https://resend.com/legal/dpa)
+
+La cuenta se usa durante el ensayo y se solicita su eliminación al terminar mediante Mi cuenta. La revisión de las condiciones para la operación comercial se gestiona en su propia versión.
 
 Comprobar en HTTPS con el titular presente:
 

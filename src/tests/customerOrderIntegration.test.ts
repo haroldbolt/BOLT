@@ -1,3 +1,4 @@
+import { LEGAL_VERSION } from "../customer/legal";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -63,7 +64,7 @@ async function signInNewCustomer(email: string) {
   const password = crypto.randomUUID();
   const signup = await request("/api/customer-auth/sign-up/email", {
     email, password, name: "Fixture cuenta pedido", callbackURL: "/cuenta",
-    legalConsent: {version:"2026-11-27-draft-2", terms:true, privacy:true, marketing:false},
+    legalConsent: {version:LEGAL_VERSION, terms:true, privacy:true, marketing:false},
   });
   assert.equal(signup.status, 200);
   const mailbox = JSON.parse(fs.readFileSync(path.join(root, ".bolt-private/customer-mail.json"), "utf8"));
