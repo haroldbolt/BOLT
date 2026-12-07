@@ -46,26 +46,30 @@ export async function customerRequest(
   if (isBoltSplitDeployment()) throw Error(splitCustomerAccountNotice);
   const options: RequestInit = {
     method,
+    mode: "same-origin",
     credentials: "same-origin",
     cache: "no-store",
+    // WebKit sends Origin: null for same-origin writes under no-referrer.
+    // Keep the origin for the gateway check without exposing the page path or query.
+    ...(!["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()) && {
+      referrerPolicy: "strict-origin",
+    }),
     headers: {
+      Accept: "application/json",
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(expectedAccountId ? { "X-Customer-Id": expectedAccountId } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   };
-  const response = await fetch(path, firstPartySessions() ? firstPartyOptions(path, options) : options);
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(
-      data.error?.message ||
-        data.error ||
-        data.message ||
-        "No se pudo completar la solicitud",
-    ) as Error & { status: number; code: string };
-    error.status = response.status;
-    error.code = data.code;
-    throw error;
+  const response = await fetch(path, firstPartySessions() ? firstPartyOptions(path, options) : options)
+    .catch(() => { throw Error("No pudimos conectar con BOLT. Revisa tu conexión e inténtalo de nuevo."); });
+  const data = await response.json().catch(() => undefined);
+  if (!response.ok || data === undefined) {
+    const fallback = response.status === 403
+      ? "BOLT no pudo validar la solicitud. Vuelve a abrir la página e inténtalo de nuevo."
+      : "No se pudo completar la solicitud. Inténtalo de nuevo.";
+    const message = [data?.error?.message, data?.error, data?.message].find(value => typeof value === "string" && value);
+    throw Object.assign(Error(message ?? fallback), { status: response.status, code: data?.code });
   }
   return data;
 }

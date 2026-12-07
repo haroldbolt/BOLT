@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AccountPage } from '../customer/AccountPages';
+import { customerRequest } from '../customer/client';
+import { initializeSessions } from '../lib/browserSessionPolicy';
 
 test('la pantalla explica la verificación de Google y conserva los otros métodos de acceso', () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -31,4 +33,23 @@ test('la pantalla explica la verificación de Google y conserva los otros métod
     if (original) Object.defineProperty(globalThis, 'window', original);
     else Reflect.deleteProperty(globalThis, 'window');
   }
+});
+
+test('el registro preserva el origen para la demo y traduce el rechazo del proxy', async ({ mock }) => {
+  const route = '/api/customer-auth/sign-in/social';
+  const request = mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    if (path === '/api/v1/session-policy') return Response.json({ firstPartySessions: true });
+    assert.equal(path, route);
+    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.referrerPolicy, 'strict-origin');
+    assert.equal(new Headers(options.headers).get('X-Bolt-CSRF'), '1');
+    return new Response('Origen no autorizado.', { status: 403 });
+  });
+
+  await initializeSessions();
+  await assert.rejects(customerRequest(route, { provider: 'google' }), {
+    status: 403,
+    message: /BOLT no pudo validar la solicitud/,
+  });
+  assert.equal(request.mock.callCount(), 2);
 });
