@@ -1,7 +1,7 @@
 import { firstPartySessions } from './lib/browserSessionPolicy';
 import { backendFetch, isBoltSplitDeployment, customerNavigationPath, customerNavigationUrl } from './lib/backendRequest';
 import {BrandsView,BrandsShortcut} from './components/customer/BrandsView';
-import {activeCatalog,catalogBrands,customerCatalog,matchesBrand,type CatalogSection,type BrandEntry} from './lib/brandDirectory';
+import {activeCatalog,catalogBrands,customerCatalog,matchesBrand,normalizeBrand,type CatalogSection,type BrandEntry} from './lib/brandDirectory';
 import {matchesCatalogCategory} from './lib/catalogCategories';
 import {useCustomer} from './customer/client';
 import {FAVORITES_KEY} from './customer/data';
@@ -82,6 +82,41 @@ export default function App() {
   const [selectedBrandId,setSelectedBrandId]=useState<string|null>(null);
   const [currentTab, setCurrentTab] = useState<CustomerNavTab>('turbo');
   const [searchQuery, setSearchQuery] = useState('');
+  const hasSearch = Boolean(searchQuery.trim());
+  const homeFeed = useRef<HTMLDivElement>(null);
+  const [leavingHome, setLeavingHome] = useState(false);
+  const fadingHome = leavingHome && hasSearch && currentTab === 'turbo' && selectedCategory === 'Todo';
+
+  function changeSearch(value: string) {
+    if (!value.trim()) {
+      setLeavingHome(false);
+      document.getElementById('catalog-text-search')?.focus({ preventScroll: true });
+    } else if (!hasSearch && homeFeed.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setLeavingHome(true);
+    }
+    setSearchQuery(value);
+  }
+
+  useLayoutEffect(() => {
+    if (!leavingHome) return;
+    const home = homeFeed.current;
+    const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const finish = () => setLeavingHome(false);
+    if (!fadingHome || !home?.animate || motionPreference.matches) {
+      finish();
+      return;
+    }
+    const fade = home.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: 120, easing: 'ease-out', fill: 'forwards',
+    });
+    fade.addEventListener('finish', finish);
+    motionPreference.addEventListener('change', finish);
+    return () => {
+      motionPreference.removeEventListener('change', finish);
+      fade.removeEventListener('finish', finish);
+      fade.cancel();
+    };
+  }, [leavingHome, fadingHome]);
   const [isPhotoSearchOpen, setIsPhotoSearchOpen] = useState(false);
   const [productFilters, setProductFilters] = useState<ProductFilterState>(INITIAL_FILTER_STATE);
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
@@ -549,10 +584,13 @@ export default function App() {
     let list = browsingProducts;
 
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
+      const q = searchQuery.trim().toLocaleLowerCase('es');
+      const brandQuery = normalizeBrand(q);
+      const namedBrand = brandQuery && brandEntries.find(entry => normalizeBrand(entry.name) === brandQuery);
       list = list.filter(p =>
         p.name.toLowerCase().includes(q) ||
-        p.brand.toLowerCase().includes(q) ||
+        (brandQuery && normalizeBrand(p.brand).includes(brandQuery)) ||
+        (namedBrand && matchesBrand(p, namedBrand)) ||
         p.sku.toLowerCase().includes(q) ||
         (p.activeIngredient && p.activeIngredient.toLowerCase().includes(q)) ||
         (p.tags && p.tags.some(t => t.toLowerCase().includes(q)))
@@ -567,7 +605,7 @@ export default function App() {
       list = list.filter(p => matchesCatalogCategory(p, selectedCategory));
     }
     return list;
-  }, [products, browsingProducts, currentStore, searchQuery, currentTab, selectedCategory, selectedBrand, favorites]);
+  }, [products, browsingProducts, currentStore, searchQuery, currentTab, selectedCategory, selectedBrand, brandEntries, favorites]);
 
   // Apply advanced filters: price range, brands, weight range
   const filteredProducts = useMemo(() => {
@@ -686,7 +724,7 @@ export default function App() {
           setProductFilters(INITIAL_FILTER_STATE);setCurrentTab('turbo');
         }}
         searchQuery={searchQuery}
-        onSearchChange={(q) => setSearchQuery(q)}
+        onSearchChange={changeSearch}
         onOpenPhotoSearch={cartCatalog && !catalogError ? () => setIsPhotoSearchOpen(true) : undefined}
         activeOrdersCount={activeOrders.length}
         onOpenActiveOrders={() => {
@@ -739,9 +777,9 @@ export default function App() {
       )}
       <main className="max-w-7xl mx-auto px-3 sm:px-4 pl-safe pr-safe pt-3 space-y-4 pb-28 sm:pb-32">
         {/* If user selected Listas de Deseos tab */}
-        {currentTab === 'turbo' && selectedCategory === 'Marcas' && !selectedBrandId && !searchQuery.trim() ? (
+        {currentTab === 'turbo' && selectedCategory === 'Marcas' && !selectedBrandId && !hasSearch ? (
           <BrandsView entries={brandEntries} onSelect={selectBrand} loading={catalogLoading}/>
-        ) : currentTab === 'deseos' ? (
+        ) : currentTab === 'deseos' && !hasSearch ? (
           <WishlistView
             collections={wishlistCollections}
             products={products}
@@ -759,7 +797,7 @@ export default function App() {
               setSelectedCategory('Todo');
             }}
           />
-        ) : selectedCategory === 'Farmacia' ? (
+        ) : selectedCategory === 'Farmacia' && !hasSearch ? (
           <FarmaciaView
             products={browsingProducts}
             selectedStoreId={currentStore?.id || ''}
@@ -775,12 +813,12 @@ export default function App() {
             wishlistProductIds={wishlistProductIds}
             onOpenSaveToWishlist={handleOpenSaveToWishlist}
           />
-        ) : searchQuery.trim() || currentTab === 'favoritos' || currentTab === 'ofertas' || selectedCategory !== 'Todo' ? (
+        ) : (hasSearch && !fadingHome) || currentTab === 'favoritos' || currentTab === 'ofertas' || selectedCategory !== 'Todo' ? (
           /* Filtered Results / Search Results View */
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-extrabold text-slate-900">
-                {searchQuery.trim()
+                {hasSearch
                   ? `Resultados para "${searchQuery}"`
                   : currentTab === 'favoritos'
                   ? 'Tus Productos Favoritos'
@@ -900,7 +938,7 @@ export default function App() {
           </div>
         ) : (
           /* Turbo Home Default Feed with Horizontal Rails */
-          <div className="min-[669px]:flex min-[669px]:items-start gap-5">
+          <div ref={homeFeed} inert={fadingHome} className="min-[669px]:flex min-[669px]:items-start gap-5">
             {/* Panel izquierdo en iPhone Duo desplegado (>= 669px / 951px) */}
             <aside className="hidden min-[669px]:block w-60 lg:w-72 shrink-0 self-start sticky top-24 space-y-3.5">
               {/* Selector Rápido de Categorías */}
@@ -1367,9 +1405,9 @@ export default function App() {
           if (tab === 'turbo') setSelectedCategory('Todo');
         }}
         onTriggerSearch={() => {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-          const searchInput = document.querySelector('input[type="text"]') as HTMLInputElement;
-          if (searchInput) searchInput.focus();
+          const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
+          document.getElementById('catalog-text-search')?.focus({ preventScroll: true });
         }}
         cartCount={cartCount}
         cartTotal={cartTotal}
