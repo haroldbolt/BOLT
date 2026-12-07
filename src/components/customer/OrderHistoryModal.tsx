@@ -121,17 +121,17 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
         };
       case 'EN_ALISTAMIENTO':
         return {
-          text: '📦 Pendiente (En alistamiento)',
+          text: '📦 En preparación',
           classes: 'bg-blue-100 text-blue-800 font-bold',
         };
       case 'LISTO_PARA_DESPACHO':
         return {
-          text: '🛵 Pendiente (Listo despacho)',
+          text: '📦 Preparado para recoger',
           classes: 'bg-amber-100 text-amber-800 font-bold',
         };
       case 'REPARTIDOR_ASIGNADO':
         return {
-          text: '🛵 Pendiente (Repartidor asignado)',
+          text: '🛵 Repartidor asignado',
           classes: 'bg-amber-100 text-amber-800 font-bold',
         };
       case 'CANCELADO':
@@ -144,9 +144,11 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
           text: '⚠ Con incidencia',
           classes: 'bg-rose-100 text-rose-800 font-bold',
         };
+      case 'CONFIRMADO':
+        return { text: 'Confirmado', classes: 'bg-slate-100 text-slate-800 font-bold' };
       default:
         return {
-          text: 'Pendiente (Confirmado)',
+          text: 'Pendiente de confirmación',
           classes: 'bg-slate-100 text-slate-800 font-bold',
         };
     }

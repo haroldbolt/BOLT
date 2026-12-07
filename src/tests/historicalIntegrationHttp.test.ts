@@ -158,7 +158,13 @@ try {
   const tracking = await request('/orders/'+f.id+'/tracking','GET',undefined,'',authHeaders);
   assert.equal(tracking.status,200);
   assert.equal(tracking.data.status,f.fulfillmentStatus);
-  assert.equal(tracking.data.timing.dueAt,null,'Historical promises without a checkout quote never start a countdown');
+  if (f.id === 'AUDIT-onway' || f.id === 'AUDIT-onway_missing_pickup') {
+    assert.equal(tracking.data.timing.source, 'PHYSICAL_PICKUP');
+    assert.equal(tracking.data.timing.startedAt, now);
+    assert.equal(Date.parse(tracking.data.timing.dueAt), Date.parse(now) + 35 * 60_000);
+  } else {
+    assert.equal(tracking.data.timing.dueAt, null, 'Historical records without verified pickup have no Turbo deadline');
+  }
   assert.equal(tracking.data.telemetry,null,'Historical records do not invent a GPS location');
   assert.equal(tracking.data.simulation,false);
   if(f.fulfillmentStatus==='PENDIENTE_CONFIRMACION')assert.equal(tracking.data.timing.startedAt,null);

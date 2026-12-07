@@ -48,7 +48,7 @@ El script crea automáticamente **dos cuentas ficticias de Suba**, con IDs `SIM-
 1. Pulsar **Ingresar a la simulación**. En **Cuentas ficticias de conductor** están las credenciales locales generadas.
 2. Abrir una pestaña de `/conductor` para cada cuenta e iniciar sesión por separado; cada pestaña conserva su propia sesión.
 3. En el centro de pruebas pulsar **2 conductores propios** para iniciar disponibilidad y actualizar posiciones ficticias. Alternativamente, iniciar turno y enviar ubicación simulada desde cada conductor.
-4. Crear una compra de prueba y, en administración, iniciar preparación y marcar listas sus entregas. Los conductores reciben ofertas que deben aceptar.
+4. Crear la compra de prueba y comprobar en administración que sus entregas entran en preparación. Marcar cada una como preparada para recoger cuando termine su alistamiento. Los conductores reciben ofertas que deben aceptar.
 5. Confirmar llegada, cantidad de unidades recibidas y recogida. El cliente ve el PIN independiente de cada entrega; el conductor lo introduce al entregar. No se cobra dinero real.
 6. La ubicación expira según configuración: actualizarla si la prueba se interrumpe. No se simula disponibilidad permanente ni ubicación continua con la app cerrada.
 

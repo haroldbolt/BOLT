@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
 import { INITIAL_ORDERS } from '../data/seedData';
 import type { Order, Product, Store } from '../types';
+import { buildTrackingTiming } from './customerTracking';
 import type { DispatchRun } from '../types/dispatch';
 import { authorizeRecentMfa, staffToken } from './staffMfaRoutes';
 import { clearSessionCookie, firstPartySessionsEnabled } from './firstPartySession';
@@ -46,6 +47,7 @@ type Actor = {
 };
 
 type PendingDeliveryAction = (req: Request, res: Response, order: Order, actor: Actor) => void;
+type PreparationAction = (req: Request, res: Response, order: Order, actor: Actor, present: (order: Order) => unknown) => void;
 
 type PhotoEntry = { url: string } | { dataUrl: string; filename?: string };
 
@@ -77,8 +79,8 @@ type Options = {
   getOrder: (id: string) => Order | undefined;
   quote: PendingDeliveryAction;
   confirm: PendingDeliveryAction;
-  startPreparation: PendingDeliveryAction;
-  readyForDispatch: PendingDeliveryAction;
+  startPreparation: PreparationAction;
+  readyForDispatch: PreparationAction;
   demo?: {
     productId: string;
     editCatalog?: boolean;
@@ -95,7 +97,8 @@ function sessionActor({ email: _email, mfaMethod: _mfaMethod, ...actor }: Actor)
   return actor;
 }
 
-export function boltAdminOrder(order: Order, demoReadOnly = false) {
+export function boltAdminOrder(order: Order, demoReadOnly = false, getRun?: (id: string) => DispatchRun | undefined) {
+  const now = Date.now();
   const review = order.deliveryReview;
   const customerDemo = isBoltCustomerDemoOrder(order) || isCashReviewOrder(order);
   return {
@@ -108,9 +111,11 @@ export function boltAdminOrder(order: Order, demoReadOnly = false) {
     fulfillmentStatus: order.fulfillmentStatus,
     deliveryMode: order.deliveryMode,
     isSplitOrder: order.isSplitOrder,
-    childShipments: order.childShipments?.map(({ shipmentId, shipmentIndex, fulfillmentStatus, items }) => ({
-      shipmentId, shipmentIndex, fulfillmentStatus,
-      items: items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
+    timing: buildTrackingTiming(order, undefined, now, order.assignmentId ? getRun?.(order.assignmentId) : undefined),
+    childShipments: order.childShipments?.map(child => ({
+      shipmentId: child.shipmentId, shipmentIndex: child.shipmentIndex, fulfillmentStatus: child.fulfillmentStatus,
+      timing: buildTrackingTiming(order, child, now, child.assignmentId ? getRun?.(child.assignmentId) : undefined),
+      items: child.items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
     })),
     scheduledWindow: visibleWindow(order.scheduledWindow),
     deliveryReview: review && {
@@ -212,14 +217,17 @@ export function mountBoltAdmin(app: Express, options: Options) {
   // The checkout server generates the SHA-256 fingerprint. Seeded and standalone simulation orders use other formats.
   const isDemoCheckoutOrder = (order: Order) => !!options.demo && !!order.creationRequestId &&
     /^[a-f0-9]{64}$/.test(order.creationRequestFingerprint ?? '');
+  const canPrepareDemoCheckout = (order: Order) =>
+    isDemoCheckoutOrder(order) && order.demoStockPreparation === true;
   const isVisibleOrder = (order: Order) => isOperationalOrder(order) || isDemoCheckoutOrder(order);
   const presentOrder = (order: Order) => {
     const cashScenario = isCashScenario(order);
-    const run = order.assignmentId && (!options.demo || isBoltCustomerDemoOrder(order) || cashScenario || isCashReviewOrder(order))
+    const run = order.assignmentId && (!options.demo || isBoltCustomerDemoOrder(order) || cashScenario || isCashReviewOrder(order) || canPrepareDemoCheckout(order))
       ? options.getDispatchRun(order.assignmentId)
       : undefined;
     return {
-      ...boltAdminOrder(order, isDemoCheckoutOrder(order) && !cashScenario),
+      ...boltAdminOrder(order, isDemoCheckoutOrder(order) && !cashScenario, options.getDispatchRun),
+      ...(canPrepareDemoCheckout(order) && { demoCanPrepare: true }),
       ...(cashScenario && { demoCashCheckout: true }),
       ...(options.demo && order.fulfillmentStatus === 'PENDIENTE_CONFIRMACION' &&
         order.deliveryReview?.status === 'PENDING' && isDemoInventoryDeliveryOrder(order) && { canSimulateDelivery: true }),
@@ -296,7 +304,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     return store;
   }
 
-  function selectOrder(req: Request, res: Response, actor: Actor, forOperation = false) {
+  function selectOrder(req: Request, res: Response, actor: Actor, forOperation: boolean | 'preparation' = false) {
     const order = options.getOrder(req.params.orderId);
     if (!order || !isVisibleOrder(order)) {
       res.status(404).json({ error: 'Pedido no encontrado.' });
@@ -306,7 +314,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
       res.status(403).json({ error: 'Tu cuenta no tiene acceso al pedido de otra sede.' });
       return undefined;
     }
-    if (forOperation && !isOperationalOrder(order)) {
+    if (forOperation && !isOperationalOrder(order) && !(forOperation === 'preparation' && canPrepareDemoCheckout(order))) {
       res.status(403).json({ error: 'Los pedidos de BOLT Cliente están disponibles para consulta en esta demo.' });
       return undefined;
     }
@@ -496,16 +504,16 @@ export function mountBoltAdmin(app: Express, options: Options) {
     const actor = authorize(req, res);
     if (!actor) return;
     if (!actor.canConfirm) return res.status(403).json({ error: 'Tu cuenta no puede iniciar el alistamiento.' });
-    const order = selectOrder(req, res, actor, true);
-    if (order) options.startPreparation(req, res, order, actor);
+    const order = selectOrder(req, res, actor, 'preparation');
+    if (order) options.startPreparation(req, res, order, actor, presentOrder);
   });
 
   app.post(base + '/orders/:orderId/ready-for-dispatch', (req, res) => {
     const actor = authorize(req, res);
     if (!actor) return;
     if (!actor.canConfirm) return res.status(403).json({ error: 'Tu cuenta no puede preparar despachos.' });
-    const order = selectOrder(req, res, actor, true);
-    if (order) options.readyForDispatch(req, res, order, actor);
+    const order = selectOrder(req, res, actor, 'preparation');
+    if (order) options.readyForDispatch(req, res, order, actor, presentOrder);
   });
 
   if (options.demo?.startCustomerDispatch) {

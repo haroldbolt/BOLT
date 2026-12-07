@@ -7,6 +7,7 @@ import type { createServiceMonitoring } from '../../lib/serviceMonitoring';
 import type { DeliveryQuote } from '../../lib/deliveryService';
 import type { BoltAdminSalesReport, SalesPeriod } from '../../lib/boltAdminSales';
 import type { ChildShipment, Order } from '../../types';
+import type { CustomerTrackingTiming } from '../../types/customerTracking';
 
 type ServiceSnapshot = ReturnType<ReturnType<typeof createServiceMonitoring>['snapshot']>;
 export type ServiceDrillReport = Awaited<ReturnType<typeof import('../../../deployment/availability-drill.mjs').runAvailabilityDrill>>;
@@ -59,12 +60,15 @@ export type AdminOrder = Pick<Order, 'id' | 'orderNumber' | 'purchaseCode' | 'cr
   deliveryAddress?: Pick<Order['deliveryAddress'], 'address' | 'details' | 'locality'>;
   payment?: Pick<Order['payment'], 'status' | 'method' | 'cashToCollect'>;
   demoCashCheckout?: boolean;
+  timing?: CustomerTrackingTiming;
   childShipments?: Array<Pick<ChildShipment, 'shipmentId' | 'shipmentIndex' | 'fulfillmentStatus'> & {
+    timing?: CustomerTrackingTiming;
     items: Array<Pick<Order['items'][number], 'productId' | 'name' | 'presentation' | 'quantity'>>;
   }>;
   demoCustomerCheckout?: boolean;
   dispatch?: { id: string; code: string; providerId?: string; status: string; driverName?: string };
   demoReadOnly?: boolean;
+  demoCanPrepare?: boolean;
   canSimulateDelivery?: boolean;
 };
 

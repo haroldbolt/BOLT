@@ -298,7 +298,7 @@ async function verifyUnifiedNoChargeCheckout() {
   const confirmed = await admin(path + '/confirm', confirmation);
   assert.equal(confirmed.id, order.id);
   assert.equal(confirmed.purchaseCode, order.purchaseCode);
-  assert.equal(confirmed.fulfillmentStatus, 'CONFIRMADO');
+  assert.equal(confirmed.fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal(confirmed.payment.cashToCollect, 0);
   assert.equal((await admin(path + '/confirm', confirmation)).id, order.id);
   await admin(path + '/demo-dispatch', { ...ops, expected: 409 });
@@ -309,6 +309,9 @@ async function verifyUnifiedNoChargeCheckout() {
   const ready = await admin(path + '/ready-for-dispatch', ops);
   assert.equal(ready.fulfillmentStatus, 'LISTO_PARA_DESPACHO');
   assert.ok(ready.timestamps.prepCompletedAt);
+  const beforePickup = await api('/api/v1' + path + '/tracking', { guestToken: guestAccessToken });
+  assert.equal(beforePickup.timing.startedAt, null);
+  assert.equal(beforePickup.timing.dueAt, null);
   assert.equal((await admin(path + '/ready-for-dispatch', ops)).timestamps.prepCompletedAt, ready.timestamps.prepCompletedAt);
   const [first, retry] = await Promise.all([
     admin(path + '/demo-dispatch', ops),
@@ -327,6 +330,8 @@ async function verifyUnifiedNoChargeCheckout() {
   assert.equal(tracking.simulation, true);
   assert.equal(tracking.locationStatus, 'LIVE');
   assert.ok(tracking.telemetry && tracking.timing.dueAt);
+  assert.equal(tracking.timing.source, 'PHYSICAL_PICKUP');
+  assert.equal(Date.parse(tracking.timing.dueAt) - Date.parse(tracking.timing.startedAt), 35 * 60_000);
   assert.deepEqual(tracking.dispatches.map(row => row.cashToCollect), [0]);
   assert.deepEqual((await admin('/sales?storeId=HUB_SUBA', { token: suba })).summary, baseline.summary);
   assert.deepEqual(await inventory(suba), after);
@@ -563,14 +568,14 @@ try {
   };
   await admin(orderUrl + '/confirm', { method: 'POST', token: suba, body: { ...confirmation, customerAccepted: false }, expected: 400 });
   const accepted = await admin(orderUrl + '/confirm', { method: 'POST', token: suba, body: confirmation, expected: [200, 201] });
-  assert.equal((accepted.order || accepted).fulfillmentStatus, 'CONFIRMADO');
+  assert.equal((accepted.order || accepted).fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal((accepted.order || accepted).items[0].price, pendingItem.price);
   const repeated = await admin(orderUrl + '/confirm', { method: 'POST', token: suba, body: confirmation, expected: [200, 201] });
   assert.equal((repeated.order || repeated).id, fixture.orderId);
   assert.equal((await admin('/orders?storeId=HUB_SUBA', { token: suba })).orders.length, 1);
   assert.deepEqual(await inventory(), before, 'Confirmar y reintentar no duplican la reserva');
   const customer = await api('/api/v1' + orderUrl, { guestToken: fixture.guestAccessToken });
-  assert.equal(customer.fulfillmentStatus, 'CONFIRMADO');
+  assert.equal(customer.fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal(customer.payment.status, 'PENDIENTE');
   assert.equal(customer.payment.transactionId, undefined);
   assert.equal(customer.payment.cashToCollect, 0);

@@ -56,7 +56,7 @@ try {
   const other = await buy(otherQuote.confirmationToken, 'otro@rdi.invalid', slot);
   assert.ok(created.guestAccessToken && other.guestAccessToken && created.guestAccessToken !== other.guestAccessToken);
   assert.equal(created.storeId, suba.id);
-  assert.equal(created.fulfillmentStatus, 'CONFIRMADO');
+  assert.equal(created.fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.deepEqual(app.cargoCalls(), []);
 
   // The vehicle used by checkout leaves its shift before the goods are prepared.
@@ -96,8 +96,17 @@ try {
   await reconcile();
   app.setCargoStatus({ state: 'on_the_route', storeKeeper: courier });
   await reconcile();
-  assert.equal((await app.request<CustomerTracking>(route, guestCredentials)).cargoLocation, undefined);
-  await app.request('/admin/dispatch/' + id + '/cargo/pickup', { token, body: {} });
+  const beforePickup = await app.request<CustomerTracking>(route, guestCredentials);
+  assert.equal(beforePickup.cargoLocation, undefined);
+  assert.equal(beforePickup.timing.startedAt, null, 'un aviso de Cargo no verifica una hora de recogida');
+  const pickupRoute = '/admin/dispatch/' + id + '/cargo/pickup';
+  await app.request(pickupRoute, { token, body: {}, status: 409 });
+  await app.request(pickupRoute, { token, body: { witnessedNow: true } });
+  const pickedUp = (await app.request<CustomerTracking>(route, guestCredentials)).timing;
+  assert.equal(pickedUp.source, 'PHYSICAL_PICKUP');
+  assert.equal(Date.parse(pickedUp.dueAt!) - Date.parse(pickedUp.startedAt!), 35 * 60_000);
+  await app.request(pickupRoute, { token, body: { witnessedNow: true } });
+  assert.equal((await app.request<CustomerTracking>(route, guestCredentials)).timing.startedAt, pickedUp.startedAt);
   const timestamp = new Date().toISOString();
   const coordinates = { lat: 4.721, lng: -74.06 };
   app.setCargoStatus({

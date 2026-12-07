@@ -26,8 +26,8 @@ type Snapshot = { order: Order; tracking: CustomerTracking; receivedAt: number }
 const headings: Record<FulfillmentStatus, string> = {
   PENDIENTE_CONFIRMACION: 'Recibimos tu solicitud',
   CONFIRMADO: 'Tu pedido está confirmado',
-  EN_ALISTAMIENTO: 'Preparando tu pedido…',
-  LISTO_PARA_DESPACHO: 'Tu pedido está listo para recoger',
+  EN_ALISTAMIENTO: 'Tu pedido está en preparación',
+  LISTO_PARA_DESPACHO: 'Tu pedido está preparado para recoger',
   REPARTIDOR_ASIGNADO: 'Ya tienes repartidor',
   EN_CAMINO: 'Tu pedido está en camino',
   ENTREGADO: '¡Tu pedido fue entregado!',
@@ -38,7 +38,7 @@ const headings: Record<FulfillmentStatus, string> = {
 const stages: { label: string; time: TrackingStage }[] = [
   { label: 'Confirmado', time: 'confirmedAt' },
   { label: 'En preparación', time: 'prepStartedAt' },
-  { label: 'Listo para recoger', time: 'prepCompletedAt' },
+  { label: 'Preparado para recoger', time: 'prepCompletedAt' },
   { label: 'Repartidor asignado', time: 'assignedAt' },
   { label: 'En camino', time: 'pickedUpAt' },
   { label: 'Entregado', time: 'deliveredAt' },
@@ -233,7 +233,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
       </div>
       <p className="text-sm font-semibold text-slate-600">Pedido {order.purchaseCode || order.orderNumber}</p>
       <h1 className="text-2xl font-black">Recorrido de prueba aprobado</h1>
-      <p className="text-sm text-slate-700">Sigue el cronómetro Turbo y la ubicación simulada del repartidor. Cobro de la prueba: {formatCOP(0)}.</p>
+      <p className="text-sm text-slate-700">Sigue una recogida y un trayecto simulados de cuatro minutos. Cobro de la prueba: {formatCOP(0)}.</p>
       <button type="button" onClick={() => void startDemoTracking()} disabled={startingDemo || !tracking?.timing.serverTime}
         className="min-h-11 rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-50">
         {startingDemo ? 'Iniciando…' : 'Iniciar recorrido de prueba'}</button>
@@ -251,6 +251,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
   const incident = status === 'CON_INCIDENCIA';
   const terminal = done || cancelled;
   const timing = tracking?.timing;
+  const canCancel = tracking && (tracking.canCancel ?? (status === 'PENDIENTE_CONFIRMACION' || status === 'CONFIRMADO'));
   const mode = tracking?.deliveryMode ?? order.deliveryMode;
   const dispatches: PublicDispatch[] = (order as Order & { dispatches?: PublicDispatch[] }).dispatches ?? [];
   const dispatch = approvedDemo ? undefined : dispatches.find(entry => entry.shipmentId === child?.shipmentId);
@@ -394,7 +395,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
         {!approvedDemo && (order.demoCustomerCheckout || cashToCollect > 0) && <p className="mt-2 text-sm font-semibold">
           {order.demoCustomerCheckout ? 'Total a cobrar' : 'Pago contra entrega'}: {formatCOP(cashToCollect)}</p>}
         {!approvedDemo && <div className="mt-3 flex justify-between border-t border-slate-100 pt-3 font-bold"><span>{order.demoCustomerCheckout ? 'Total de prueba' : 'Total del pedido'}</span><span>{formatCOP(order.totals.total)}</span></div>}
-        {!adminView && !approvedDemo && (status === 'PENDIENTE_CONFIRMACION' || status === 'CONFIRMADO') && <button type="button" disabled={cancelling}
+        {!adminView && !approvedDemo && canCancel && <button type="button" disabled={cancelling}
           onClick={() => void cancel()} className="mt-3 min-h-11 rounded-xl border border-red-200 px-3 text-sm font-bold text-red-800">
           {cancelling ? 'Cancelando…' : child ? 'Cancelar esta entrega' : 'Cancelar pedido'}</button>}
         {cancelError && <p role="alert" className="mt-2 text-sm text-red-800">{cancelError}</p>}

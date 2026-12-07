@@ -1,3 +1,4 @@
+import { TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
 import {useCustomer} from '../../customer/client';
 import {COVERAGE_MUNICIPALITIES, coverageMunicipality, normalizeTerritoryString} from '../../data/coverageConfig';
 import type {AddressSearchCandidate} from '../../lib/addressSearch';
@@ -630,7 +631,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                           </span>
                           <span className="text-xs font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
                             <Clock className="w-3 h-3" />
-                            Aprox. {quote.estimatedMinutes} min desde que esté listo
+                            {TURBO_PICKUP_MINUTES} min desde la recogida
                           </span>
                         </>
                       )}
@@ -642,7 +643,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                           </span>
                           <span className="text-xs font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
                             <Clock className="w-3 h-3" />
-                            {quote.turboDividido?.shipmentCount} entregas · aprox. {quote.estimatedMinutes} min desde que cada una esté lista
+                            {quote.turboDividido?.shipmentCount} entregas · {TURBO_PICKUP_MINUTES} min desde cada recogida
                           </span>
                         </>
                       )}
@@ -666,7 +667,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                     </div>
 
                     <p className="text-xs font-semibold mt-1.5 leading-snug">
-                      {quote.message}
+                      {isTurbo ? 'El repartidor recoge el pedido en la sede y lo lleva a tu dirección.' : quote.message}
                     </p>
 
                     {quote.assignedStoreName && (
@@ -682,7 +683,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                     onClick={() => setShowBreakdown(!showBreakdown)}
                     className="text-[10px] font-bold text-emerald-800 underline hover:text-emerald-950 shrink-0"
                   >
-                    {showBreakdown ? 'Ocultar desglose' : 'Ver desglose ETA'}
+                    {showBreakdown ? 'Ocultar desglose' : 'Ver cálculo de cobertura'}
                   </button>
                 )}
               </div>
@@ -691,7 +692,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
               <div className="mt-2.5 pt-2 border-t border-slate-200/60 flex flex-wrap gap-2 text-[11px]">
                 {quote.availableModes.turbo && (
                   <span className="bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-md">
-                    ✓ Turbo 25 min habilitado
+                    ✓ Turbo habilitado
                   </span>
                 )}
                 {quote.availableModes.turboDividido && (
@@ -737,7 +738,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                     <strong>{quote.etaComponents.operationalBufferSeconds}s</strong>
                   </div>
                   <div className="flex justify-between pt-1 border-t border-slate-200 font-extrabold text-slate-900">
-                    <span>Total tiempo calculado:</span>
+                    <span>Estimación para evaluar la cobertura:</span>
                     <span>{quote.etaComponents.totalSeconds} segundos ({quote.estimatedMinutes} minutos ≤ 1.500s)</span>
                   </div>
                 </div>
@@ -757,7 +758,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
             ) : !isAddressSynced && (reverseFailure || geocodeError) ? (
               <span className="text-amber-700 font-bold">Punto pendiente de validar</span>
             ) : isTurbo ? (
-              <span className="text-emerald-700 font-bold">✓ Cumple radio de 6 km y límite de 25 min</span>
+              <span className="text-emerald-700 font-bold">✓ Cumple los criterios de cobertura Turbo</span>
             ) : isTurboDividido ? (
               <span className="text-amber-800 font-bold">✓ Distribución por capacidad verificada para esta compra</span>
             ) : isScheduledOnly ? (

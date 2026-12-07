@@ -1,7 +1,9 @@
 import type { ChildShipment, GPSTelemetry, Order, Store } from '../types';
 import type { DispatchRun } from '../types/dispatch';
 import type { CustomerTracking, CustomerTrackingCoordinates, CustomerTrackingTiming } from '../types/customerTracking';
+import { TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
 import { orderWarehouse, visibleWindow } from './orderViews';
+import { customerMayCancelDelivery, dispatchBlocksCancellation } from './orderCancellation';
 
 export const CUSTOMER_TRACKING_TRAIL_POINTS = 24;
 const TRAIL_MAX_AGE_MS = 5 * 60_000;
@@ -50,25 +52,46 @@ function bookedWindow(order: Order, startedAt: string) {
   return new Date(closing).toISOString();
 }
 
-export function turboDeadline(order: Order, readyAt: string) {
-  const quote = order.deliveryQuoteSnapshot;
-  const eta = quote?.estimatedMinutes;
-  const deadline = dateMillis(order.originalPromiseWindow?.end);
-  const windowStart = dateMillis(order.originalPromiseWindow?.start);
-  if (!order.transportConfirmation || !quote?.quoteId || quote.assignedStoreId !== order.storeId ||
-    !Number.isFinite(quote.totalSeconds) || quote.totalSeconds <= 0 || typeof eta !== 'number' ||
-    !Number.isFinite(eta) || eta <= 0 || !deadline || !windowStart || deadline <= windowStart) return null;
-  // The checkout derives the saved promise from this estimate. Allow rounding and writes across a clock tick.
-  if (Math.abs(deadline - windowStart - eta * 60_000) > 10_000) return null;
-  // The quote fixes the duration. The warehouse readiness transition fixes the clock origin.
-  const due = new Date(Date.parse(readyAt) + eta * 60_000);
-  return Number.isFinite(due.getTime()) ? { dueAt: due.toISOString(), estimatedMinutes: eta } : null;
+export function buildTrackingTiming(order: Order, child: ChildShipment | undefined, now: number, run?: DispatchRun): CustomerTrackingTiming {
+  const tracked = child ?? order;
+  const selected = child ? child.parentOrderId === order.id : !(order.isSplitOrder || order.childShipments?.length || order.deliveryMode === 'TURBO_DIVIDIDO');
+  const matchingRun = selected && run?.id === tracked.assignmentId && run?.orderId === order.id && run.shipmentId === child?.shipmentId ? run : undefined;
+  // Historical reconciliations can store verified pickup evidence on the run alone.
+  const runPickup = matchingRun?.pickedUpAt;
+  const stages: CustomerTrackingTiming['stages'] = {
+    confirmedAt: isoDate(tracked.timestamps?.confirmedAt ?? order.timestamps?.confirmedAt, now),
+    prepStartedAt: isoDate(tracked.timestamps?.prepStartedAt, now),
+    prepCompletedAt: isoDate(tracked.timestamps?.prepCompletedAt, now),
+    assignedAt: isoDate(tracked.timestamps?.assignedAt, now),
+    pickedUpAt: isoDate(tracked.timestamps?.pickedUpAt, now) ??
+      (typeof runPickup === 'number' && Number.isSafeInteger(runPickup) && runPickup > 0 && runPickup <= now ? new Date(runPickup).toISOString() : null),
+    deliveredAt: isoDate(tracked.timestamps?.deliveredAt, now),
+    cancelledAt: isoDate(tracked.timestamps?.cancelledAt, now),
+  };
+  const timing: CustomerTrackingTiming = {
+    serverTime: new Date(now).toISOString(), startedAt: null, dueAt: null, source: null, stages,
+  };
+  if (order.deliveryReview?.status === 'PENDING' || tracked.fulfillmentStatus === 'PENDIENTE_CONFIRMACION') return timing;
+  if (order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO') {
+    if (selected && stages.pickedUpAt && ['EN_CAMINO', 'CON_INCIDENCIA', 'ENTREGADO', 'CANCELADO'].includes(tracked.fulfillmentStatus)) {
+      timing.startedAt = stages.pickedUpAt;
+      timing.dueAt = new Date(Date.parse(stages.pickedUpAt) + TURBO_PICKUP_MINUTES * 60_000).toISOString();
+      timing.source = 'PHYSICAL_PICKUP';
+    }
+  } else {
+    timing.startedAt = isoDate(order.timestamps?.confirmedAt, now) ?? stages.confirmedAt;
+    if (timing.startedAt && order.deliveryMode === 'PROGRAMADO') {
+      timing.dueAt = bookedWindow(order, timing.startedAt);
+      if (timing.dueAt) timing.source = 'BOOKED_WINDOW';
+    }
+  }
+  return timing;
 }
 
 export function buildCustomerTracking({
   order, child, store, run, telemetry, telemetryHistory = [], getCargoLocation, maxAgeSeconds, simulation, now = Date.now(),
 }: TrackingEvidence): CustomerTracking {
-  const isSplitOrder = !!order.isSplitOrder || !!order.childShipments?.length;
+  const isSplitOrder = !!order.isSplitOrder || !!order.childShipments?.length || order.deliveryMode === 'TURBO_DIVIDIDO';
   const tracked = child || order;
   const { warehouse, warehouseAssignment } = orderWarehouse(order, store);
   const hideWarehouseAddress = store?.showAddressToCustomer === false;
@@ -80,38 +103,10 @@ export function buildCustomerTracking({
   } : null;
   const destination = { address: order.deliveryAddress.address, coordinates: coordinates(order.deliveryAddress.coordinates) };
 
-  const stages: CustomerTrackingTiming['stages'] = {
-    confirmedAt: isoDate(tracked.timestamps?.confirmedAt ?? order.timestamps?.confirmedAt, now),
-    prepStartedAt: isoDate(tracked.timestamps?.prepStartedAt, now),
-    prepCompletedAt: isoDate(tracked.timestamps?.prepCompletedAt, now),
-    assignedAt: isoDate(tracked.timestamps?.assignedAt, now),
-    pickedUpAt: isoDate(tracked.timestamps?.pickedUpAt, now),
-    deliveredAt: isoDate(tracked.timestamps?.deliveredAt, now),
-    cancelledAt: isoDate(tracked.timestamps?.cancelledAt, now),
-  };
+  const timing = buildTrackingTiming(order, child, now, run);
   const pending = order.deliveryReview?.status === 'PENDING' || tracked.fulfillmentStatus === 'PENDIENTE_CONFIRMACION';
   const isSelectedShipment = !isSplitOrder || !!child;
   const isTurbo = order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO';
-  const preparing = tracked.fulfillmentStatus === 'CONFIRMADO' || tracked.fulfillmentStatus === 'EN_ALISTAMIENTO';
-  const clockOrigin = isTurbo
-    ? (isSelectedShipment && !preparing ? stages.prepCompletedAt : null)
-    : isoDate(order.timestamps?.confirmedAt, now) ?? stages.confirmedAt;
-  const startedAt = pending ? null : clockOrigin;
-  let dueAt: string | null = null;
-  let source: CustomerTrackingTiming['source'] = null;
-  let estimatedMinutes: number | undefined;
-  if (startedAt && order.deliveryMode === 'PROGRAMADO') {
-    dueAt = bookedWindow(order, startedAt);
-    if (dueAt) source = 'BOOKED_WINDOW';
-  } else if (startedAt && isTurbo) {
-    const estimate = turboDeadline(order, startedAt);
-    if (estimate) {
-      source = 'VERIFIED_QUOTE';
-      dueAt = estimate.dueAt;
-      estimatedMinutes = estimate.estimatedMinutes;
-    }
-  }
-
   const shipmentId = child?.shipmentId;
   const isInTransit = isSelectedShipment && !pending && tracked.fulfillmentStatus === 'EN_CAMINO';
   const isMatchingAssignment = !!run && isSelectedShipment && run.id === tracked.assignmentId &&
@@ -150,8 +145,10 @@ export function buildCustomerTracking({
 
   return {
     orderId: order.id, orderNumber: order.orderNumber, shipmentId, status: tracked.fulfillmentStatus,
-    deliveryMode: order.deliveryMode, scheduledWindow: dueAt && source === 'BOOKED_WINDOW' ? visibleWindow(order.scheduledWindow) : undefined,
-    timing: { serverTime: new Date(now).toISOString(), startedAt, dueAt, source, stages },
+    canCancel: isSelectedShipment && customerMayCancelDelivery(tracked) &&
+      (!run || (isMatchingAssignment && !dispatchBlocksCancellation(run))),
+    deliveryMode: order.deliveryMode, scheduledWindow: timing.source === 'BOOKED_WINDOW' ? visibleWindow(order.scheduledWindow) : undefined,
+    timing,
     locationStatus: !isInTransit ? 'NOT_IN_TRANSIT' : freshPoint ? 'LIVE' : lastPoint ? 'STALE' : 'UNAVAILABLE',
     locationStale: !!lastPoint && !freshPoint,
     lastLocationAt: lastPoint ? new Date(lastPoint.timestamp).toISOString() : null,
@@ -177,6 +174,6 @@ export function buildCustomerTracking({
     isSplitOrder, shipmentCount: order.childShipments?.length || order.shipmentCount || 1,
     childShipments: order.childShipments?.map(({ shipmentId, shipmentIndex, fulfillmentStatus }) =>
       ({ shipmentId, shipmentIndex, fulfillmentStatus })),
-    estimatedMinutes,
+    estimatedMinutes: timing.source === 'PHYSICAL_PICKUP' ? TURBO_PICKUP_MINUTES : undefined,
   };
 }

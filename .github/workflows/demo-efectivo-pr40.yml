@@ -1,5 +1,7 @@
 name: Demo BOLT · Checkout móvil en efectivo
 on:
+  pull_request:
+    branches: [codex/checkout-cliente-demo]
   push:
     branches: [codex/demo-pr40-efectivo-tres-sedes]
 permissions:
@@ -25,6 +27,7 @@ jobs:
       - name: Comprobar por HTTP las reservas de la demo en las tres sedes
         run: |
           node --import tsx src/tests/demoCashReviewHttp.test.ts
+          npm run test:demo-recogida
           BOLT_TEST_FIRST_PARTY=1 node --import tsx src/tests/customerOrderIntegration.test.ts
       - name: Probar Cliente y Admin en móvil con efectivo simulado
         run: |

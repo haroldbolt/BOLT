@@ -26,7 +26,11 @@ Guardar las credenciales de compra como secretos. Excluir de telemetría, enlace
 
 El checkout abre el seguimiento privado en `/pedido/:orderId`. Cliente escucha `GET /orders/:orderId/events` con la misma credencial de la compra. Administración escucha `GET /bolt-admin/orders/events?storeId=…` con su sesión de sede. Ambos reciben avisos `text/event-stream` y vuelven a leer su vista autorizada al conectar, reconectar o recibir un cambio. Los avisos se emiten después de guardar y contienen únicamente `data: changed`.
 
-En Turbo, `timing.startedAt` y `dueAt` permanecen vacíos durante la preparación. Después de «Listo», el inicio es `prepCompletedAt` de esa entrega y el vencimiento usa la duración cotizada. Un reintento o recarga conserva ambos instantes. En una compra dividida cada entrega tiene su propio reloj. Programado muestra la franja reservada.
+Al confirmar una compra con existencias suficientes en Álamos, Kennedy o Suba, el servidor reserva las unidades en la sede asignada y pasa cada entrega a `EN_ALISTAMIENTO`. Si la compra requiere una fórmula veterinaria que aún carece de aprobación, queda en `CONFIRMADO`. La sede registra el fin de la preparación en `prepCompletedAt`. En Turbo, `timing.startedAt` y `timing.dueAt` permanecen en `null` mientras la entrega espera la recogida, incluso con un repartidor asignado.
+
+Con la recogida física confirmada, `timing.source` vale `PHYSICAL_PICKUP`, `timing.startedAt` coincide con `timing.stages.pickedUpAt` y `timing.dueAt` queda 35 minutos después. Reintentar o volver a consultar el seguimiento conserva la hora de recogida. Para una compra dividida, consulta cada `shipmentId` por separado. Si a una entrega histórica le falta evidencia de recogida, su inicio y vencimiento siguen en `null`. Programado conserva su franja reservada.
+
+Para revisar un caso de soporte, el listado y el detalle de BOLT Admin incluyen `timing` por entrega dentro del alcance de sede del operador. Si el despacho es de Cargo, Coordinación puede acreditar la recogida en `POST /admin/dispatch/:id/cargo/pickup`. Envía `witnessedNow: true` al presenciar la recogida cuando Cargo ya la reporta. Para una recogida anterior, envía `pickupEvidence.pickedUpAt` con zona horaria y `pickupEvidence.sourceReference` con la referencia del soporte. [Procedimiento de recogida con Cargo](RAPPI-CARGO-OPERACION.md)
 
 ## Rutas por función
 
@@ -54,6 +58,16 @@ Las rutas de la tabla son relativas a `/api/v1`. Los nombres de campos y método
 - **Wompi.** El checkout rechaza tarjeta, PSE y Bancolombia con 400 y `PAYMENT_UNAVAILABLE`. Coordinación puede consultar `GET /admin/orders/:orderId/payments/wompi` para un pedido con transacción Wompi ya vinculada. La comprobación coteja comercio, ID, referencia del pedido, método, moneda COP e importe en centavos. El backend necesita `BOLT_WOMPI_LOOKUP_ENV`, `BOLT_WOMPI_MERCHANT_ID` y `BOLT_WOMPI_PRIVATE_KEY` del mismo entorno. Una configuración ausente devuelve 503 y una discrepancia devuelve 409. La consulta solo lee el estado de la transacción. [Adaptador de consulta](../src/lib/wompiLookup.ts)
 - **Reparto externo.** En la base revisada de `main`, Rappi e inDrive figuran deshabilitados. El adaptador de Rappi Cargo de respaldo para Turbo está en el PR #38, un borrador independiente. El sandbox y la demo operan con servicios simulados. [Proveedores de esta versión](../src/lib/dispatchProviders.ts) · [PR #38](https://github.com/haroldbolt/BOLT/pull/38)
 - **Avisos al cliente.** La PWA muestra cambios de sede, preparación, pedido listo para recoger, asignación, avance o cancelación al recibir datos autorizados del pedido. Deduplica eventos para no anunciar como nuevas las transiciones históricas. El correo de cuentas usa el transporte configurado para verificación y recuperación. Las alertas de la interfaz no acreditan entrega de una notificación al teléfono con la PWA cerrada. [Avisos de pedido](../src/lib/notifications.ts) · [correo de cuentas](../src/customer/mail.ts)
+
+## Webhook saliente de etapas en simulación
+
+En una simulación aislada, BOLT puede enviar `POST /bolt/dispatch-stages` a un receptor privado en `127.0.0.1`. El puerto local se declara en `BOLT_DEMO_DISPATCH_WEBHOOK_PORT` y la clave de firma en `BOLT_DEMO_DISPATCH_WEBHOOK_SECRET` (al menos 32 bytes aleatorios codificados en base64). La configuración es opcional.
+
+El cuerpo JSON contiene `eventId`, `stage`, `occurredAt` en UTC, `storeId`, `orderId`, `dispatchId` y, para una compra dividida, `shipmentId`. Las etapas son `preparing` (inicio de preparación), `ready` (preparada para recoger) y `picked_up` (recogida física confirmada). La hora del hecho es `occurredAt`. Cada intento lleva su propia hora de envío en `X-Bolt-Sent-At`, en segundos Unix.
+
+El receptor verifica `X-Bolt-Signature` con el formato `sha256=<hex>`. Se calcula un HMAC-SHA256 con la clave decodificada sobre los bytes de `X-Bolt-Sent-At`, un punto y el cuerpo JSON original. El verificador admite cinco minutos de diferencia. BOLT registra el evento al guardar la transición y lo transmite después. Un reintento conserva el mismo `eventId`. El receptor guarda ese identificador junto con el efecto en una sola operación y responde con HTTP 2xx, también si ya procesó ese mismo evento. [Implementación del emisor y del verificador](../src/lib/dispatchStageWebhook.ts)
+
+Para comprobar la firma y los reintentos en una instalación temporal, ejecuta `node --import tsx --test src/tests/dispatchStageWebhook.test.ts`. [Prueba del webhook](../src/tests/dispatchStageWebhook.test.ts)
 
 ## Errores y compatibilidad
 

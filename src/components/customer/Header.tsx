@@ -1,4 +1,5 @@
 import { isBoltSplitDeployment } from '../../lib/backendRequest';
+import { TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
 import type { CatalogSection } from '../../lib/brandDirectory';
 import { CustomerCategoryNav } from './CustomerCategoryNav';
 import './TurboHeader.css';
@@ -126,14 +127,12 @@ export const Header: React.FC<HeaderProps> = ({
   const hasValidWindow = selectedScheduledWindow && deliveryQuote?.scheduledSlots.some(slot =>
     slot.slotId === selectedScheduledWindow.slotId && slot.date === selectedScheduledWindow.date &&
     slot.availableCapacity > 0 && !slot.cutoffPassed);
-  const eta = deliveryQuote?.estimatedMinutes;
-  const showEta = deliveryState === 'turbo' && typeof eta === 'number' && eta > 0;
   const deliveryLabels: Record<DeliveryState, string> = {
     address: 'Confirma tu dirección para ver las entregas',
     checking: 'Consultando opciones de entrega…',
     outside: COVERAGE_NOTICE.title,
     scheduled: 'Envío programado',
-    turbo: showEta ? 'Entrega en' : 'Turbo disponible',
+    turbo: 'Turbo',
     unavailable: 'Entrega no disponible',
   };
 
@@ -337,7 +336,10 @@ export const Header: React.FC<HeaderProps> = ({
                   deliveryState !== 'turbo' && <MapPin size={18} />}
               </span>
               <span>{deliveryLabels[deliveryState]}</span>
-              {showEta && <strong className="turbo-header__eta">{eta} min</strong>}
+              {deliveryState === 'turbo' && <>
+                <strong className="turbo-header__eta">{TURBO_PICKUP_MINUTES} min</strong>
+                <span className="turbo-header__window">desde la recogida</span>
+              </>}
               {deliveryState === 'scheduled' && <strong className="turbo-header__window">
                 {hasValidWindow && selectedScheduledWindow ? formatHeaderWindow(selectedScheduledWindow) :
                   `${deliveryQuote?.warehouse?.customerName || deliveryQuote?.assignedStoreName || 'Sede pendiente'} · Elige día y horario`}

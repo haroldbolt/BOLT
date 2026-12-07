@@ -293,6 +293,16 @@ try {
     assert.deepEqual(Object.keys(denied.data).sort(), ["code","error"]);
   }
   console.log("PASS cuentas verificadas con compras distintas de la misma sede reciben únicamente su propio seguimiento");
+  const ownPath = '/api/v1/orders/' + otherOrder.data.id;
+  assert.equal((await request(ownPath + '/tracking')).data.canCancel, true);
+  assert.equal((await request('/api/v1/orders/' + first.data.id + '/cancel', {})).status, 403);
+  const cancelled = await request(ownPath + '/cancel', {});
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.data.order.fulfillmentStatus, 'CANCELADO');
+  assert.equal(cancelled.data.order.payment.status, 'PENDIENTE');
+  assert.equal(cancelled.data.order.payment.cashToCollect, 0);
+  const remaining = (await request('/api/v1/catalog')).data.find((row: any) => row.id === p.id);
+  assert.equal(remaining.reservedStockByStore.HUB_SUBA, p.reservedStockByStore.HUB_SUBA);
 } finally {
   child.kill("SIGTERM");
   if (child.exitCode === null) await new Promise((r) => child.once("exit", r));

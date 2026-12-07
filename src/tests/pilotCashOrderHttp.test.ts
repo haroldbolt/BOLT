@@ -150,7 +150,7 @@ try {
   assert.equal(stalePrice.code, 'PRICE_CHANGED');
   const order = await call<Order & { guestAccessToken: string }>('/orders', { ...checkout, status: 201 });
   assert.equal(order.storeId, warehouse);
-  assert.equal(order.fulfillmentStatus, 'CONFIRMADO');
+  assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal(order.payment.method, 'CASH_ON_DELIVERY');
   assert.equal(order.payment.status, 'PENDIENTE');
   assert.equal(order.payment.cashToCollect, 69_000);
@@ -171,8 +171,9 @@ try {
   };
   assert.deepEqual(await inventory(), [4, 1, 3]);
   await call(adminOrder + '/ready-for-dispatch', { method: 'POST', body: {}, status: 401 });
-  await adminAction('ready-for-dispatch', 409);
-  assert.equal((await adminAction('start-preparation')).fulfillmentStatus, 'EN_ALISTAMIENTO');
+  const inPreparation = await adminAction('start-preparation');
+  assert.equal(inPreparation.fulfillmentStatus, 'EN_ALISTAMIENTO');
+  assert.equal(inPreparation.timestamps.prepStartedAt, order.timestamps.prepStartedAt);
   assert.equal((await adminAction('ready-for-dispatch')).fulfillmentStatus, 'LISTO_PARA_DESPACHO');
   assert.equal((await adminAction('ready-for-dispatch')).fulfillmentStatus, 'LISTO_PARA_DESPACHO');
 
