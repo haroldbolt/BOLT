@@ -1,4 +1,3 @@
-import { TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
 import {useCustomer} from '../../customer/client';
 import {COVERAGE_MUNICIPALITIES, coverageMunicipality, normalizeTerritoryString} from '../../data/coverageConfig';
 import type {AddressSearchCandidate} from '../../lib/addressSearch';
@@ -9,7 +8,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {AddressStreetMap} from './AddressStreetMap';
 import { APIProvider, APILoadingStatus, useApiLoadingStatus } from '@vis.gl/react-google-maps';
 import { 
-  MapPin, X, CheckCircle2, AlertTriangle, Clock, 
+  MapPin, X, CheckCircle2, AlertTriangle,
   Search, ChevronRight, Calendar, Info, Compass, Sparkles, Navigation, Loader2
 } from 'lucide-react';
 import { DeliveryQuote, LatLng, DELIVERY_CONFIG, TURBO_ALLOWED_LOCALITIES } from '../../lib/deliveryService';
@@ -629,10 +628,6 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                           <span className="text-xs font-black uppercase px-2 py-0.5 rounded-md bg-emerald-600 text-white">
                             Cobertura Turbo Confirmada
                           </span>
-                          <span className="text-xs font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {TURBO_PICKUP_MINUTES} min desde la recogida
-                          </span>
                         </>
                       )}
 
@@ -642,8 +637,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                             Turbo Dividido Disponible
                           </span>
                           <span className="text-xs font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {quote.turboDividido?.shipmentCount} entregas · {TURBO_PICKUP_MINUTES} min desde cada recogida
+                            {quote.turboDividido?.shipmentCount} entregas
                           </span>
                         </>
                       )}
@@ -666,9 +660,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                       )}
                     </div>
 
-                    <p className="text-xs font-semibold mt-1.5 leading-snug">
-                      {isTurbo ? 'El repartidor recoge el pedido en la sede y lo lleva a tu dirección.' : quote.message}
-                    </p>
+                    {!isTurbo && <p className="text-xs font-semibold mt-1.5 leading-snug">{quote.message}</p>}
 
                     {quote.assignedStoreName && (
                       <p className="text-[11px] mt-1 opacity-90">

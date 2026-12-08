@@ -44,6 +44,10 @@ try{
  const storefront=(await call(storefrontPath)).headers['set-cookie'][0].split(';')[0];
  const storefrontLogin=await call('/__demo/login','POST',{Origin:origin,Cookie:storefront},loginBody);
  assert.equal(storefrontLogin.headers.location,storefrontPath);
+ const termsPath='/legal/terminos';
+ const termsReturn=(await call(termsPath)).headers['set-cookie'][0].split(';')[0];
+ const termsLogin=await call('/__demo/login','POST',{Origin:origin,Cookie:termsReturn},loginBody);
+ assert.equal(termsLogin.headers.location,termsPath);
  const gate=login.headers['set-cookie'][0].split(';')[0];
  const portal=await call('/__demo','GET',{Cookie:gate});
  assert.equal(portal.headers['referrer-policy'],'strict-origin');

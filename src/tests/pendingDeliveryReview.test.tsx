@@ -77,15 +77,16 @@ const timing: CustomerTrackingTiming = {
 };
 for (const status of ['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'] as const) {
   const waiting = render(<OrderDeliveryTime mode="TURBO" status={status} timing={timing} now={now} />);
-  assert.match(waiting, /35 minutos de Turbo empiezan cuando el repartidor recoge/);
+  assert.match(waiting, /Hora estimada de llegada por confirmar/);
   assert.doesNotMatch(waiting, /<time\b|\d+:\d+/);
 }
 for (const mode of ['TURBO','TURBO_DIVIDIDO'] as const) {
   const running = render(<OrderDeliveryTime mode={mode} status="EN_CAMINO" timing={timing} now={now} />);
   assert.match(running, /<time\b[^>]*>34:00<\/time>/);
+  assert.doesNotMatch(running, /desde la recogida/);
   const missing = { ...timing, stages: { ...timing.stages, pickedUpAt: null } };
   const legacy = render(<OrderDeliveryTime mode={mode} status="EN_CAMINO" timing={missing} now={now} />);
-  assert.doesNotMatch(legacy, /<time\b|Tiempo desde la recogida/);
+  assert.doesNotMatch(legacy, /<time\b|Tiempo transcurrido/);
 }
 for (const status of ['CANCELADO', 'ENTREGADO'] as const) {
   const stop = new Date(pickup + 30_000).toISOString();
@@ -95,7 +96,7 @@ for (const status of ['CANCELADO', 'ENTREGADO'] as const) {
   assert.match(finished, /00:30/);
 }
 const turboSummary = render(<OrderConfirmation order={{...simulatedOrder, deliveryMode:'TURBO', fulfillmentStatus:'EN_ALISTAMIENTO'}} {...actions} />);
-assert.match(turboSummary, /35 minutos de Turbo empiezan cuando el repartidor recoge/);
+assert.match(turboSummary, /Hora estimada de llegada por confirmar/);
 assert.doesNotMatch(turboSummary, /<time\b|\d+:\d+/);
 const scheduledTime = render(<OrderDeliveryTime mode="PROGRAMADO" status="LISTO_PARA_DESPACHO"
   timing={{...timing,source:'BOOKED_WINDOW'}} scheduledWindow={simulatedOrder.scheduledWindow} now={now} />);

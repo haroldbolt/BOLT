@@ -1,4 +1,3 @@
-import { TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
 import {deliveryStatusMessage} from '../../lib/checkoutReadiness';
 import React from 'react';
 import type { DeliveryQuote } from '../../lib/deliveryService';
@@ -8,7 +7,7 @@ export function DeliveryPlanSummary({quote,onRefresh}:{quote?:DeliveryQuote|null
   if(!quote.transportPlan?.feasible) return <div role="status" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-950"><p>{deliveryStatusMessage(quote)}</p>{onRefresh && <button type="button" onClick={onRefresh} className="min-h-11 font-bold underline">Actualizar disponibilidad</button>}</div>;
   return <section aria-label="Organización de tu compra" className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-slate-800 space-y-2">
     <p className="font-bold">{quote.transportPlan.message}</p>
-    <p>{quote.recommendedMode==='PROGRAMADO'?`Programado · ${quote.transportWindow?.dateLabel || 'Selecciona una franja'} · ${quote.transportWindow?.displayWindowFull || ''}`:'Turbo · '+TURBO_PICKUP_MINUTES+' min desde la recogida'} · {quote.warehouse?.customerName || quote.assignedStoreName}</p>
+    <p>{quote.recommendedMode==='PROGRAMADO'?`Programado · ${quote.transportWindow?.dateLabel || 'Selecciona una franja'} · ${quote.transportWindow?.displayWindowFull || ''}`:'Turbo'} · {quote.warehouse?.customerName || quote.assignedStoreName}</p>
     {quote.turboDividido?.shipments.map((s,i)=><div key={s.shipmentId} className="bg-white rounded-xl p-2">
       <p className="font-bold">Entrega {i+1} · {s.weightKg.toLocaleString('es-CO')} kg de productos</p>
       <ul className="mt-1 space-y-1">{s.items.map(item=><li key={item.productId}>{item.quantity} × {item.name}</li>)}</ul>

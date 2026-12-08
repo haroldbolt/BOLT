@@ -1,5 +1,4 @@
-import { TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
-import { turboPickupNotice } from './OrderDeliveryTime';
+import { TURBO_TERMS_URL } from '../../customer/legal';
 import { CheckoutAttemptNeedsReview, finishCheckout } from '../../lib/checkoutAttemptClient';
 import { CheckoutAttemptReview } from './CheckoutAttemptReview';
 import {canRequestDeliveryReview,hasConfirmedDeliveryQuote,visibleDeliveryCharges} from '../../lib/checkoutReadiness';
@@ -11,7 +10,7 @@ import { pushService } from '../../lib/notifications';
 import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, ArrowLeft, MapPin, Banknote, FileText, CheckCircle2,
-  ShieldCheck, ArrowRight, Upload, Phone, User, Building, Clock, 
+  ShieldCheck, ArrowRight, Upload, Phone, User, Building,
   Edit3, Calendar, Sparkles, AlertTriangle, Truck
 } from 'lucide-react';
 import { CartItem, Store, PorteriaPolicy, DeliveryMode, PaymentMethod, ScheduledDeliveryWindow, Order } from '../../types';
@@ -288,12 +287,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   ? 'Confirmar Turbo Dividido'
                   : 'Confirmar Pedido Turbo'}
               </Heading>
-              {deliveryConfirmed && selectedMode !== 'PROGRAMADO' && (
-                <span className="text-[11px] font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
-                  <Clock className="w-3 h-3" />
-                  {TURBO_PICKUP_MINUTES} min desde la recogida
-                </span>
-              )}
             </div>
             <p className="text-xs text-slate-500">
               Sede propuesta: {deliveryQuote?.warehouse?.customerName || 'Sede pendiente de confirmar'} • {deliveryConfirmed ? `Peso: ${totalWeightKg.toFixed(1)} kg` : 'Entrega pendiente de confirmación'}
@@ -375,9 +368,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       ⚡ Entrega Turbo
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {turboPickupNotice}
-                  </p>
                 </div>
               )}
 
@@ -402,9 +392,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       {deliveryQuote.turboDividido?.shipmentCount} entregas
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-600 mt-1">
-                    Tu compra de {totalWeightKg.toLocaleString('es-CO')} kg: {deliveryQuote.turboDividido?.shipmentCount} entregas. Cada entrega tiene {TURBO_PICKUP_MINUTES} minutos desde que el repartidor la recoge.
-                  </p>
                 </div>
               )}
 
@@ -727,6 +714,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           {cartBlockReason && <p role="status" className="text-sm text-amber-800">{cartBlockReason} {demoCashReview && <button type="button" className="font-bold underline" onClick={onRefreshCatalog}>Actualizar cotización</button>}</p>}
           {asPage && !cartBlockReason && !cartItems.length && <p role="status" className="text-sm text-slate-700">Tu carrito está vacío.</p>}
           {errorMessage && <button type="button" className="text-sm font-bold text-red-600 underline" onClick={onRefreshCatalog}>Actualizar carrito y volver a confirmar</button>}
+          <p className="text-sm text-slate-700">
+            Antes de continuar, lee los{" "}
+            <a href={TURBO_TERMS_URL} target="_blank" rel="noopener noreferrer" className="font-bold text-red-700 underline">
+              Términos y Condiciones
+            </a>.
+          </p>
           <button
             type="submit"
             disabled={isSubmitting || !!reviewAttempt || (!isEligibleForAny && !requestReview) || !!cartBlockReason || !cartItems.length || (!requestReview && selectedMode==='PROGRAMADO' && !selectedSlot)}

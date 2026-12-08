@@ -1,6 +1,5 @@
 import { COVERAGE_MUNICIPALITIES, coverageMunicipality, scheduledServiceReady, type CoverageMunicipality } from '../data/coverageConfig';
 import { applyTransportQuote } from './transportQuote';
-import { TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
 import { DEFAULT_TRANSPORT_CONFIG, type TransportContext, type TransportPlan } from './transportPlanner';
 import { WAREHOUSES } from '../data/warehouseConfig';
 import { validDestinationCoordinates } from './addressGeography';
@@ -1114,7 +1113,7 @@ function evaluateDeliveryQuoteInternal(
     quoteId,
     eligibilityStatus: DeliveryStatus.ELIGIBLE,
     reasonCode: 'SUCCESS',
-    message: `Entrega Turbo desde ${winner.store.name}. El plazo de ${TURBO_PICKUP_MINUTES} minutos empieza cuando el repartidor recoge el pedido.`,
+    message: `Entrega Turbo desde ${winner.store.name}.`,
     availableModes: {
       turbo: true,
       turboDividido: false,

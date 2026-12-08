@@ -16,8 +16,10 @@ import {
   BUSINESS,
   legalDocuments,
   LEGAL_VERSION,
+  TURBO_TERMS_SECTION,
   type LegalKind,
 } from "./legal";
+import { TURBO_PICKUP_MINUTES } from "../lib/customerTrackingTiming";
 import { ACCOUNT_KEYS } from "./data";
 import { customerRequest, useCustomer } from "./client";
 import { api } from "../lib/api";
@@ -59,6 +61,11 @@ function Frame({ children, showBack = true }: { children: React.ReactNode; showB
 export function LegalPage({ kind }: { kind: LegalKind }) {
   const doc = legalDocuments[kind];
   const { config } = useCustomer();
+  useEffect(() => {
+    if (kind === "terminos" && window.location.hash === `#${TURBO_TERMS_SECTION}`) {
+      document.getElementById(TURBO_TERMS_SECTION)?.scrollIntoView();
+    }
+  }, [kind]);
   return (
     <Frame>
       <h1 className="text-3xl font-black">{doc.title}</h1>
@@ -75,6 +82,14 @@ export function LegalPage({ kind }: { kind: LegalKind }) {
         </p>
       )}
       <div className="space-y-6 mt-6">
+        {kind === "terminos" && <section id={TURBO_TERMS_SECTION} className="scroll-mt-4 rounded-2xl bg-slate-50 p-4">
+          <h2 className="mb-2 text-lg font-bold">Tiempos de entrega Turbo en la demo</h2>
+          <p className="text-sm leading-7 text-slate-700">
+            Los minutos que ves en el catálogo estiman el trayecto desde la sede asignada hasta tu dirección.
+            El contador de seguimiento de {TURBO_PICKUP_MINUTES} minutos empieza cuando el repartidor recibe físicamente los productos en la sede.
+            Si tu pedido se divide, cada entrega tiene su propio contador. El plazo comercial se rige por los apartados de cobertura, entregas y retrasos de estos términos.
+          </p>
+        </section>}
         {doc.sections.map((section) => (
           <section key={section.title}>
             <h2 className="text-lg font-bold mb-2">{section.title}</h2>

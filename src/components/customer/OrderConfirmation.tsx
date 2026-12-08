@@ -1,7 +1,6 @@
 import { ArrowRight, Check, Clock3, CreditCard, MapPin, Package, X } from 'lucide-react';
 import { formatCOP } from '../../lib/formatters';
 import type { Order } from '../../types';
-import { turboPickupNotice } from './OrderDeliveryTime';
 import { ProductImage } from '../common/ProductImage';
 
 export type ConfirmationOrder = Pick<Order,
@@ -121,7 +120,7 @@ export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
                 <div className="mt-2 text-sm text-slate-700">
                   <p className="font-semibold text-slate-800">{mode}</p>
                   {scheduled && <p>{scheduled.dateLabel} · {scheduled.displayWindowShort || scheduled.displayWindow}</p>}
-                  {waitingForTurbo && <p>{turboPickupNotice}</p>}
+                  {waitingForTurbo && <p>Hora estimada de llegada por confirmar.</p>}
                 </div>
               )}
               {order.deliveryAddress.address && (

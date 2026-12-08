@@ -73,7 +73,7 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
         return state === 'pendiente' || state === 'confirmado' ? `${checkoutPreviewPath}?estado=${state}` : checkoutPreviewPath;
       }
       const storefrontAccess = u.pathname === '/' && ['registro', 'ingresar'].includes(u.searchParams.get('acceso'));
-      const customerPath = storefrontAccess || ['/cuenta', '/eliminar-cuenta'].includes(u.pathname) || u.pathname.startsWith('/api/customer-auth/');
+      const customerPath = storefrontAccess || ['/cuenta', '/eliminar-cuenta', '/legal/terminos'].includes(u.pathname) || u.pathname.startsWith('/api/customer-auth/');
       return customerEnabled && customerPath ? value : null;
     } catch { return null; }
   };

@@ -1,5 +1,5 @@
 import { Clock3 } from 'lucide-react';
-import { formatDeliveryClock, readDeliveryClock, TURBO_PICKUP_MINUTES } from '../../lib/customerTrackingTiming';
+import { formatDeliveryClock, readDeliveryClock } from '../../lib/customerTrackingTiming';
 import type { DeliveryMode, FulfillmentStatus, ScheduledDeliveryWindow } from '../../types';
 import type { CustomerTrackingTiming } from '../../types/customerTracking';
 
@@ -10,8 +10,6 @@ type Props = {
   scheduledWindow?: ScheduledDeliveryWindow;
   now: number;
 };
-
-export const turboPickupNotice = `Los ${TURBO_PICKUP_MINUTES} minutos de Turbo empiezan cuando el repartidor recoge esta entrega en la sede.`;
 
 export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }: Props) {
   const done = status === 'ENTREGADO';
@@ -32,7 +30,7 @@ export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }
   const isTurbo = mode === 'TURBO' || mode === 'TURBO_DIVIDIDO';
   if (!isTurbo) return null;
   if (['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(status)) {
-    return <p className="mt-3 text-sm text-slate-700">{turboPickupNotice}</p>;
+    return <p className="mt-3 text-sm text-slate-700">Hora estimada de llegada por confirmar.</p>;
   }
   const pickedUpAt = timing?.stages.pickedUpAt;
   const confirmedPickup = pickedUpAt && pickedUpAt === timing?.startedAt &&
@@ -43,7 +41,7 @@ export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }
   return <>
     {active && (clock.remainingSeconds !== null && !clock.overdue ? (
       <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-red-700 px-4 py-3 text-white">
-        <div><p className="font-black">{timing?.source === 'SIMULATION' ? 'Tiempo del recorrido simulado' : 'Tiempo Turbo'}</p><p className="text-xs">Tiempo restante desde la recogida</p></div>
+        <div><p className="font-black">{timing?.source === 'SIMULATION' ? 'Tiempo del recorrido simulado' : 'Tiempo Turbo'}</p><p className="text-xs">Tiempo restante</p></div>
         <time className="text-3xl font-black tabular-nums" aria-label="Tiempo estimado restante" dateTime={`PT${clock.remainingSeconds}S`}>{formatDeliveryClock(clock.remainingSeconds)}</time>
       </div>
     ) : (
@@ -51,7 +49,7 @@ export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }
     ))}
     {clock.elapsedSeconds !== null && <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-600">
       <Clock3 className="size-4 shrink-0" aria-hidden="true" />
-      <span>{terminal ? 'Duración desde la recogida' : 'Tiempo desde la recogida'} · <span className="font-bold tabular-nums text-slate-900">{formatDeliveryClock(clock.elapsedSeconds)}</span></span>
+      <span>{terminal ? 'Duración del trayecto' : 'Tiempo transcurrido'} · <span className="font-bold tabular-nums text-slate-900">{formatDeliveryClock(clock.elapsedSeconds)}</span></span>
     </p>}
   </>;
 }

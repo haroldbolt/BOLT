@@ -1,5 +1,7 @@
 /** Versioned legal documents. Changing any text requires a new approved version. */
 export const LEGAL_VERSION = "2026-12-07-demo-1";
+export const TURBO_TERMS_SECTION = "entregas-turbo";
+export const TURBO_TERMS_URL = `/legal/terminos#${TURBO_TERMS_SECTION}`;
 export const BUSINESS = {
   name: "Agrocentro Abastos S.A.S.",
   brand: "Bolt by Agrocentro",
