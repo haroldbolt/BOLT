@@ -1253,6 +1253,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       run: assignmentId && Object.hasOwn(state.runs, assignmentId) ? state.runs[assignmentId] : undefined,
       telemetry: telemetryHistory.at(-1),
       telemetryHistory,
+      getCargoLocation: (orderId, selectedShipmentId) => dispatchService.getCargoLocation(orderId, selectedShipmentId),
       maxAgeSeconds: state.config.locationMaxAgeSeconds,
       simulation: isDispatchSimulation,
     });

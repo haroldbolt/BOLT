@@ -88,7 +88,7 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       env: {
         PATH: process.env.PATH, NODE_ENV: 'production', BOLT_BIND_LOOPBACK_ONLY: '1', PORT: String(port),
         BOLT_DATA_DIR: dataDir, BOLT_TEST_EGRESS_LOG: egressLog, BOLT_PILOT_STORE_IDS: storeIds.join(','),
-        ...(options.respondAsCargo && { BOLT_TEST_CARGO_LOG: cargoLog }),
+        ...(options.respondAsCargo && { BOLT_TEST_CARGO_LOG: cargoLog, BOLT_CARGO_TRACKING_MAP_ENABLED: '1' }),
         ...staffFixture.env,
         ...(options.ownFleetOnly && { BOLT_PILOT_OWN_FLEET_ONLY: '1' }),
         ...(checkoutEnabled && { BOLT_PILOT_CHECKOUT_ENABLED: '1' }),
@@ -132,6 +132,10 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
   function cargoCalls(): { operation: string; reference?: string }[] {
     return fs.existsSync(cargoLog) ? fs.readFileSync(cargoLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   }
+  function setCargoStatus(response: Record<string, unknown>) {
+    assert.ok(options.respondAsCargo);
+    fs.writeFileSync(cargoLog + '.status.json', JSON.stringify(response));
+  }
   function verifyNoEgress() { assert.equal(fs.existsSync(egressLog), false, 'Hubo un intento de usar un servicio de red externo.'); }
   async function dispose() { try { await stop(); verifyNoEgress(); } finally { staffFixture.dispose(); fs.rmSync(runtime, { recursive: true, force: true }); } }
   try {
@@ -150,6 +154,6 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       stockByStore: Object.fromEntries(storeIds.map(id => [id, testStock])),
     };
     fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts: [product] }));
-    return { origin, adminCredentials, start, stop, request, login, registerFleet, cargoCalls, verifyNoEgress, dispose };
+    return { origin, adminCredentials, start, stop, request, login, registerFleet, cargoCalls, setCargoStatus, verifyNoEgress, dispose };
   } catch (error) { await dispose(); throw error; }
 }
