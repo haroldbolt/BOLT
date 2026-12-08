@@ -8,7 +8,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {AddressStreetMap} from './AddressStreetMap';
 import { APIProvider, APILoadingStatus, useApiLoadingStatus } from '@vis.gl/react-google-maps';
 import { 
-  MapPin, X, CheckCircle2, AlertTriangle, Clock, 
+  MapPin, X, CheckCircle2, AlertTriangle,
   Search, ChevronRight, Calendar, Info, Compass, Sparkles, Navigation, Loader2
 } from 'lucide-react';
 import { DeliveryQuote, LatLng, DELIVERY_CONFIG, TURBO_ALLOWED_LOCALITIES } from '../../lib/deliveryService';
@@ -628,10 +628,6 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                           <span className="text-xs font-black uppercase px-2 py-0.5 rounded-md bg-emerald-600 text-white">
                             Cobertura Turbo Confirmada
                           </span>
-                          <span className="text-xs font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            Aprox. {quote.estimatedMinutes} min desde que esté listo
-                          </span>
                         </>
                       )}
 
@@ -641,8 +637,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                             Turbo Dividido Disponible
                           </span>
                           <span className="text-xs font-black bg-yellow-400 text-red-950 px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {quote.turboDividido?.shipmentCount} entregas · aprox. {quote.estimatedMinutes} min desde que cada una esté lista
+                            {quote.turboDividido?.shipmentCount} entregas
                           </span>
                         </>
                       )}
@@ -665,9 +660,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                       )}
                     </div>
 
-                    <p className="text-xs font-semibold mt-1.5 leading-snug">
-                      {quote.message}
-                    </p>
+                    {!isTurbo && <p className="text-xs font-semibold mt-1.5 leading-snug">{quote.message}</p>}
 
                     {quote.assignedStoreName && (
                       <p className="text-[11px] mt-1 opacity-90">
@@ -682,7 +675,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                     onClick={() => setShowBreakdown(!showBreakdown)}
                     className="text-[10px] font-bold text-emerald-800 underline hover:text-emerald-950 shrink-0"
                   >
-                    {showBreakdown ? 'Ocultar desglose' : 'Ver desglose ETA'}
+                    {showBreakdown ? 'Ocultar desglose' : 'Ver cálculo de cobertura'}
                   </button>
                 )}
               </div>
@@ -691,7 +684,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
               <div className="mt-2.5 pt-2 border-t border-slate-200/60 flex flex-wrap gap-2 text-[11px]">
                 {quote.availableModes.turbo && (
                   <span className="bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-md">
-                    ✓ Turbo 25 min habilitado
+                    ✓ Turbo habilitado
                   </span>
                 )}
                 {quote.availableModes.turboDividido && (
@@ -737,7 +730,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                     <strong>{quote.etaComponents.operationalBufferSeconds}s</strong>
                   </div>
                   <div className="flex justify-between pt-1 border-t border-slate-200 font-extrabold text-slate-900">
-                    <span>Total tiempo calculado:</span>
+                    <span>Estimación para evaluar la cobertura:</span>
                     <span>{quote.etaComponents.totalSeconds} segundos ({quote.estimatedMinutes} minutos ≤ 1.500s)</span>
                   </div>
                 </div>
@@ -757,7 +750,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
             ) : !isAddressSynced && (reverseFailure || geocodeError) ? (
               <span className="text-amber-700 font-bold">Punto pendiente de validar</span>
             ) : isTurbo ? (
-              <span className="text-emerald-700 font-bold">✓ Cumple radio de 6 km y límite de 25 min</span>
+              <span className="text-emerald-700 font-bold">✓ Cumple los criterios de cobertura Turbo</span>
             ) : isTurboDividido ? (
               <span className="text-amber-800 font-bold">✓ Distribución por capacidad verificada para esta compra</span>
             ) : isScheduledOnly ? (

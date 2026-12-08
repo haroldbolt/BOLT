@@ -1,3 +1,5 @@
+import { LEGAL_VERSION } from "./legal";
+
 export interface CustomerConfig {
   origin: string;
   secret: string;
@@ -55,7 +57,7 @@ export function readCustomerConfig(
     origin: url.origin,
     secret: env.BOLT_CUSTOMER_SECRET,
     databaseURL: env.BOLT_CUSTOMER_DATABASE_URL,
-    legalApproved: env.BOLT_LEGAL_APPROVED_VERSION === "2026-11-27-draft-2",
+    legalApproved: env.BOLT_DEMO_CUSTOMER_ACCOUNTS === "1" && env.BOLT_LEGAL_APPROVED_VERSION === LEGAL_VERSION,
     smtp,
     resend,
     google:

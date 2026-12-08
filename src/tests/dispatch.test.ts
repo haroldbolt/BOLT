@@ -14,6 +14,7 @@ import {
 import {
   SimulatedDispatchProvider,
   type ProviderQuote,
+  type DispatchProvider,
 } from "../lib/dispatchProviders";
 import type { Order } from "../types";
 import { sameEnabledGpsArea } from "../lib/serverGeography";
@@ -31,6 +32,7 @@ function setup(
     simulation?: boolean;
     sessionEnv?: NodeJS.ProcessEnv;
     ownFleetOnly?: boolean;
+    externalBudgetCOP?: number;
     routeEstimate?: any;
   } = {},
 ) {
@@ -218,29 +220,61 @@ test("Route ETA overrides geographic distance; stale routes fall back explicitly
   assert.equal(x.repo.dispatchState.offers[r.offerId!].driverId, x.ids[1]);
   assert.equal(r.estimate!.seconds, 20);
 });
-test("Own-fleet Turbo dispatch uses the ready deadline and the trip remaining after reaching the warehouse", async () => {
-  let pickupSeconds = 360;
-  const now = Date.parse("2026-11-07T15:00:00Z");
-  const x = setup({
-    ownFleetOnly: true,
-    routeEstimate: async () => ({ kind: "ROUTE", seconds: pickupSeconds, meters: 500, source: "FIXTURE", observedAt: now }),
-  });
-  const driver = x.provision();
+test("Una reserva Turbo sigue asignable tras 50 minutos en bodega, siempre que el trayecto tras recoger sea viable", async () => {
+  const x = setup({ ownFleetOnly: true });
   const order = x.order();
   const run = x.runs(order)[0];
-  order.timestamps.prepCompletedAt = new Date(now).toISOString();
-  order.originalPromiseWindow = { start: new Date(now - 40 * 60_000).toISOString(), end: new Date(now - 20 * 60_000).toISOString() };
-  order.transportConfirmation = "fixture-only";
+  order.timestamps.prepCompletedAt = new Date(x.now()).toISOString();
+  order.originalPromiseWindow.end = new Date(x.now() + 20 * 60_000).toISOString();
   order.deliveryQuoteSnapshot = {
-    quoteId: "fixture-20-minutes", estimatedMinutes: 20, totalSeconds: 1200, afterArrivalAtWarehouseSeconds: 900,
-    geographicDistanceMeters: 400, roadDistanceMeters: 500, configVersion: "fixture", assignedStoreId: order.storeId,
+    quoteId: 'fixture', estimatedMinutes: 20, totalSeconds: 1200, afterPickupSeconds: 36 * 60,
+    geographicDistanceMeters: 400, roadDistanceMeters: 500, configVersion: 'fixture', assignedStoreId: order.storeId,
   };
   await x.service.search(run.id);
-  assert.equal(run.offerId, undefined, "six minutes to pickup plus fifteen to deliver exceeds the twenty-minute window");
-  pickupSeconds = 60;
+  x.advance(50 * 60_000);
   await x.service.search(run.id);
-  assert.ok(run.offerId, "a minute to pickup plus fifteen to deliver fits even after a long preparation");
-  assert.equal(x.service.respond(driver, run.offerId, "accept").ok, true);
+  assert.equal(run.status, 'SEARCH_EXHAUSTED', 'cada intento de búsqueda conserva su límite');
+  x.service.restart(run.id, 'coord');
+  const driver = x.provision();
+  await x.service.search(run.id);
+  assert.equal(run.offerId, undefined, 'un trayecto de 36 minutos desde la recogida sigue excediendo Turbo');
+  order.deliveryQuoteSnapshot.afterPickupSeconds = 15 * 60;
+  await x.service.search(run.id);
+  assert.ok(run.offerId);
+  assert.equal(x.service.respond(driver, run.offerId, 'accept').ok, true);
+  assert.equal(run.pickedUpAt, undefined);
+});
+test("Cargo puede recoger una reserva Turbo antigua con una cotización vigente para el trayecto", async () => {
+  const providers: DispatchProvider[] = [];
+  const x = setup({ providers, externalBudgetCOP: 6000 });
+  const order = x.order();
+  const run = x.runs(order)[0];
+  order.timestamps.prepCompletedAt = new Date(x.now()).toISOString();
+  order.originalPromiseWindow.end = new Date(x.now() + 10 * 60_000).toISOString();
+  x.advance(50 * 60_000);
+  const vehicle = x.config.vehicles.find(v => v.driverId === x.ids[0])!;
+  let etaMinutes = 36;
+  let bookings = 0;
+  providers.push({
+    id: 'rappi-cargo', name: 'Proveedor de prueba', simulation: false,
+    capabilities: { quote: true, request: true, cancel: true, status: true, cashCollection: true },
+    vehicleFor: () => vehicle,
+    quote: async () => ({
+      id: 'reserva-ficticia', providerId: 'rappi-cargo', simulation: false, vehicle,
+      expiresAt: x.now() + 60_000, costCOP: 5500, canCollectCash: true, deliveryEtaSeconds: etaMinutes * 60,
+      estimate: { kind: 'GEOGRAPHIC', meters: 700, source: 'FIXTURE', observedAt: x.now() },
+    }),
+    request: async () => { bookings++; return { status: 'ACCEPTED', reference: run.id }; },
+    status: async () => ({ status: 'ACCEPTED' }),
+    cancel: async () => assert.fail('no se cancela la prueba'),
+  });
+  await x.service.search(run.id);
+  assert.equal(bookings, 0, 'rechaza una cotización superior a 35 minutos');
+  etaMinutes = 15;
+  await x.service.search(run.id);
+  assert.equal(bookings, 1);
+  assert.equal(run.external?.status, 'ACCEPTED');
+  assert.equal(run.pickedUpAt, undefined);
 });
 test("Closer incompatible, unavailable and stale drivers are excluded", async () => {
   const x = setup();
@@ -314,6 +348,40 @@ test("Concurrent acceptance and retry cannot duplicate assignments, codes or res
     1,
   );
 });
+test("Cargo con aviso tardío exige hora acreditada, conserva origen y cierre tras reintento y reinicio", () => {
+  const x = setup();
+  const order = x.order();
+  const run = x.runs(order)[0];
+  run.external = {
+    key: run.id, reference: run.id, providerId: 'rappi-cargo', status: 'ACCEPTED', quoteId: 'fixture-quote',
+    costCOP: 0, startedAt: x.now(), updatedAt: x.now(), simulation: false,
+  };
+  x.advance(5000);
+  const physical = x.now();
+  const evidence = { pickedUpAt: new Date(physical).toISOString(), sourceReference: 'ACTA-SUBA-01' };
+  x.advance(10 * 60_000);
+  x.service.applyExternal(run.id, run.id, { status: 'ASSIGNED', stage: 'DELIVERED' });
+  x.advance(2 * 60_000);
+  const confirm = (input?: Parameters<typeof x.service.confirmCargoPickup>[2]) => x.service.confirmCargoPickup(run.id, 'coord', input);
+  assert.throws(() => confirm(), { code: 'PICKUP_EVIDENCE_REQUIRED' });
+  assert.throws(() => confirm({ witnessedNow: true }), { code: 'PICKUP_EVIDENCE_REQUIRED' });
+  assert.throws(() => confirm({ pickupEvidence: { ...evidence, pickedUpAt: new Date(x.now()).toISOString() } }), { code: 'INVALID_PICKUP_TIME' });
+  assert.equal(run.pickedUpAt, undefined);
+  confirm({ pickupEvidence: evidence });
+  assert.equal(run.pickedUpAt, physical);
+  assert.equal(order.timestamps.pickedUpAt, evidence.pickedUpAt);
+  assert.equal(order.statusHistory?.find(event => event.newStatus === 'EN_CAMINO')?.timestamp, evidence.pickedUpAt);
+  x.advance(60_000);
+  confirm({ pickupEvidence: evidence });
+  assert.throws(() => confirm({ pickupEvidence: { ...evidence, sourceReference: 'OTRA-ACTA' } }), { code: 'PICKUP_EVIDENCE_CONFLICT' });
+  assert.equal(x.repo.dispatchState.events.filter(event => event.type === 'PICKUP_CONFIRMED' && event.dispatchId === run.id).length, 1);
+  x.service.confirmCargoDelivery(run.id, order.secretDeliveryCode!, run.cashDue, '', 'coord');
+  const stored = x.restart();
+  assert.equal(stored.dispatchState.runs[run.id].pickedUpAt, physical);
+  assert.equal(stored.getOrderById(order.id)?.timestamps.deliveredAt, new Date(x.now()).toISOString());
+  assert.deepEqual(stored.dispatchState.runs[run.id].external?.pickupEvidence, evidence);
+});
+
 test("Authentication, privacy, assignment ownership and PIN attempt limit", async () => {
   const x = setup();
   x.provision();

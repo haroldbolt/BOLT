@@ -2,6 +2,7 @@
   "$schema": "https://railway.com/railway.schema.json",
   "build": { "builder": "DOCKERFILE", "dockerfilePath": "Dockerfile" },
   "deploy": {
+    "preDeployCommand": ["env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp npm run test:demo-recogida"],
     "startCommand": "node deployment/start-demo.mjs",
     "healthcheckPath": "/__demo/health",
     "healthcheckTimeout": 120,

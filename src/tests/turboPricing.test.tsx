@@ -17,6 +17,8 @@ for(const [subtotal,shipping] of [[59999,10000],[60000,0],[60001,0]]) {
  quote.confirmationToken='fixture';const html=render(<CartDrawer cartItems={[{product,quantity:1}]} currentStore={INITIAL_STORES[0]} isOpen onClose={()=>{}} onUpdateQuantity={()=>{}} onClearCart={()=>{}} onProceedToCheckout={()=>{}} deliveryQuote={quote}/>);
  assert.match(html,/Tarifa de servicio:/);assert.equal(html.split('¡GRATIS!').length-1,1);assert.equal(html.includes('Envío gratis'),shipping===0);
  const checkout=render(<CheckoutModal cartItems={[{product,quantity:1}]} currentStore={INITIAL_STORES[0]} isOpen onClose={()=>{}} onOrderSuccess={()=>{}} deliveryQuote={quote} customerAddress={destination.address} customerCoordinates={destination.coordinates}/>);
+ assert.match(checkout, /href="\/legal\/terminos#entregas-turbo"[^>]*>Términos y Condiciones<\/a>/);
+ assert.doesNotMatch(checkout, /desde la recogida|minutos de Turbo empiezan/);
  const paymentInputs=checkout.match(/<input[^>]*name="paymentMethod"[^>]*>/g) ?? [];
  assert.equal(paymentInputs.length,1);
  assert.match(paymentInputs[0], /value="CASH_ON_DELIVERY"/);

@@ -199,7 +199,7 @@ export class StaffMfa {
     const params = new URLSearchParams({issuer,secret,algorithm:'SHA1',digits:'6',period:'30'});
     return {secret, otpauthUri:'otpauth://totp/' + encodeURIComponent(issuer + ':' + owner.email) + '?' + params};
   }
-  complete(token: string, input: string): {email:string; backupCodes?:string[]; mfa?:PublicMfaChallenge} {
+  complete(token: string, input: string, recordLogin: (owner: FactorOwner) => boolean = () => true): {email:string; backupCodes?:string[]; mfa?:PublicMfaChallenge} {
     const {challenge, owner, key} = this.claim(token);
     if (typeof input !== 'string' || input.length > 100) return this.failed(owner);
     const code = input.trim(), state = this.current(owner);
@@ -209,7 +209,7 @@ export class StaffMfa {
       if (step === undefined) return this.failed(owner);
       const {codes,hashes} = makeBackups(owner);
       const sealed = this.encrypt(owner.id, challenge.seed);
-      this.write(owner.email,{revision:state.revision+1, factor:{sealed,lastStep:step,backups:hashes}},true);
+      this.write(owner.email,{revision:state.revision+1, factor:{sealed,lastStep:step,backups:hashes}},recordLogin(owner));
       this.remove(key);
       return {email:owner.email,backupCodes:codes};
     }
@@ -226,7 +226,7 @@ export class StaffMfa {
       this.remove(key);
       return {email:owner.email,mfa:this.open({...owner,mfa},true)};
     }
-    this.verifyCode(owner, code, true);
+    this.verifyCode(owner, code, recordLogin(owner));
     this.remove(key);
     return {email:owner.email};
   }

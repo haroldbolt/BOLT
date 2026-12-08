@@ -58,7 +58,7 @@ async function assertPanels() {
         assert.equal(tracking.timing.startedAt, null);
         assert.equal(tracking.timing.dueAt, null);
       }
-      assert.equal(tracking.status, 'CONFIRMADO');
+      assert.equal(tracking.status, 'EN_ALISTAMIENTO');
     }
     const sales = await request<{summary: {collectedCOP: number}}>('/bolt-admin/sales?storeId=' + id, { token: admin });
     assert.equal(sales.summary.collectedCOP, 0);
@@ -121,7 +121,7 @@ try {
       assert.ok(order.guestAccessToken && order.purchaseCode);
       assert.equal(order.deliveryMode, mode);
       assert.equal(order.storeId, id);
-      assert.equal(order.fulfillmentStatus, 'CONFIRMADO');
+      assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
       assert.equal(order.scheduledWindow?.slotId, selected?.slotId);
       assert.equal(order.totals.total, quote.charges.total);
       assert.equal(order.payment.method, 'CASH_ON_DELIVERY');
@@ -172,7 +172,7 @@ try {
   const panel = await own.request<{providers: {id: string; enabled: boolean}[]}>('/admin/dispatch', { token: coordinator });
   assert.equal(panel.providers.find(provider => provider.id === 'rappi')?.enabled, false);
   assert.equal((await quote()).reasonCode, 'NO_AVAILABLE_VEHICLES');
-  await own.registerFleet(coordinator);
+  const fleet = await own.registerFleet(coordinator);
   const approved = await quote();
   assert.equal(approved.recommendedMode, 'TURBO');
   assert.ok(approved.confirmationToken);
@@ -189,19 +189,37 @@ try {
   assert.equal((await getTracking()).timing.startedAt, null);
   await own.request(adminOrderPath + '/ready-for-dispatch', { token: coordinator, body: {} });
   const ready = await getTracking();
-  assert.ok(ready.timing.startedAt && ready.timing.dueAt);
-  assert.equal(ready.timing.stages.prepCompletedAt, ready.timing.startedAt);
-  assert.equal(Date.parse(ready.timing.dueAt) - Date.parse(ready.timing.startedAt), approved.estimatedMinutes! * 60_000);
-  assert.equal(ready.timing.source, 'VERIFIED_QUOTE');
+  assert.ok(ready.timing.stages.prepCompletedAt);
+  assert.equal(ready.timing.startedAt, null);
+  assert.equal(ready.timing.dueAt, null);
+  assert.equal(ready.timing.source, null);
   assert.equal(turbo.payment.status, 'PENDIENTE');
   await own.request(adminOrderPath + '/ready-for-dispatch', { token: coordinator, body: {} });
+  const driver = fleet.get('HUB_SUBA');
+  const dispatches = await own.request<{ orders: { id: string; dispatches: DispatchRun[] }[] }>('/admin/dispatch', { token: coordinator });
+  const run = dispatches.orders.find(row => row.id === turbo.id)?.dispatches[0];
+  assert.ok(driver && run);
+  await own.request('/admin/dispatch/' + run.id + '/search', { token: coordinator, body: {} });
+  const base = '/driver/assignments/' + run.id;
+  const assigned = await own.request<{ offer: { id: string }; sellablePackages: number }>(base, { token: driver });
+  await own.request(base + '/accept', { token: driver, body: { offerId: assigned.offer.id } });
+  assert.equal((await getTracking()).timing.startedAt, null);
+  const pickup = () => own.request(base + '/pickup', { token: driver, body: { sellablePackages: assigned.sellablePackages } });
+  await pickup();
+  const collected = (await getTracking()).timing;
+  assert.equal(collected.source, 'PHYSICAL_PICKUP');
+  assert.ok(collected.startedAt && collected.dueAt);
+  assert.equal(collected.startedAt, collected.stages.pickedUpAt);
+  assert.equal(Date.parse(collected.dueAt) - Date.parse(collected.startedAt), 35 * 60_000);
+  await pickup();
+  assert.equal((await getTracking()).timing.startedAt, collected.startedAt);
   await own.stop();
   await own.start(true);
   const afterRestart = await getTracking();
-  assert.equal(afterRestart.timing.startedAt, ready.timing.startedAt);
-  assert.equal(afterRestart.timing.dueAt, ready.timing.dueAt);
+  assert.equal(afterRestart.timing.startedAt, collected.startedAt);
+  assert.equal(afterRestart.timing.dueAt, collected.dueAt);
   own.verifyNoEgress();
-  console.log('PASS checkout con flota propia sin Cargo: cupo, pedido, visibilidad por sede y reloj desde Listo conservado tras reintento y reinicio.');
+  console.log('PASS checkout con flota propia y reloj de 35 minutos desde la recogida, conservado tras reintento y reinicio.');
 } finally {
   await own.dispose();
 }

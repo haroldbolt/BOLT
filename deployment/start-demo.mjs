@@ -5,7 +5,10 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { createDemoGateway } from './demo-gateway.mjs';
+import { createRecoveryDrill, isRecoveryDemo } from './demo-coordination-recovery.mjs';
 import { prepareDemoStaffMfa } from './demo-staff-mfa.mjs';
+import { createDemoAlertDrill } from './demo-alert-drill.mjs';
+import { configureDemoSilenceWatch } from './demo-monitor-silence-mail.mjs';
 import { demoCustomerEnvironment } from './customer-environment.mjs';
 
 const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,8 +52,28 @@ for (const name of ['server.js', 'storage-contract.json', 'dist', 'src', 'script
 const signingFile = path.join(runtime, '.bolt-private/demo-session-key');
 if (!fs.existsSync(signingFile)) fs.writeFileSync(signingFile, crypto.randomBytes(48).toString('base64url'), { mode: 0o600, flag: 'wx' });
 const customer = demoCustomerEnvironment(process.env, origin);
+const databaseAction = process.env.BOLT_DEMO_CUSTOMER_DB_ACTION;
+if (databaseAction) {
+  if (!['upgrade', 'rollback', 'status'].includes(databaseAction) || !customer.enabled) {
+    throw Error('La acción de base de datos requiere las cuentas habilitadas de esta demo y una operación reconocida.');
+  }
+  const privateBackupDir = path.join(runtime, '.bolt-private', 'backups');
+  execFileSync(process.execPath, ['--import', 'tsx', 'scripts/customer/demo-release-db.ts', databaseAction], {
+    cwd: source,
+    env: {
+      PATH: process.env.PATH, NODE_ENV: 'production', BOLT_DEMO_CUSTOMER_ACCOUNTS: '1',
+      BOLT_CUSTOMER_DATABASE_URL: customer.env.BOLT_CUSTOMER_DATABASE_URL,
+      BOLT_CUSTOMER_ORIGIN: origin, BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DEMO_VOLUME: root,
+      BOLT_DEMO_DB_BACKUP_DIR: privateBackupDir, BOLT_DEMO_CUSTOMER_DB_ACTION: databaseAction,
+    },
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  if (databaseAction === 'rollback') {
+    console.log('[Demo DB] Reversión terminada. Selecciona la versión compatible con el esquema v1.');
+    process.exit(0);
+  }
+}
 const firstPartySessions = process.env.BOLT_FIRST_PARTY_SESSIONS === '1';
-const gateway = createDemoGateway({ firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest });
 const childEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(BOLT_|SHOPIFY_|RAILWAY_)/.test(name)));
 // Forward only the photo search settings to the private server process.
 const photoSearchNames = [
@@ -60,6 +83,18 @@ const photoSearchNames = [
 for (const name of photoSearchNames) {
   if (process.env[name] !== undefined) childEnv[name] = process.env[name];
 }
+// Keep the combined forward/reverse limit across restarts on the private demo volume.
+const geocodeLimit = Number(process.env.BOLT_GEOCODE_DAILY_LIMIT);
+childEnv.BOLT_GEOCODE_DAILY_LIMIT = String(
+  Number.isSafeInteger(geocodeLimit) && geocodeLimit > 0 ? Math.min(geocodeLimit, 100) : 100
+);
+childEnv.BOLT_PILOT_VOLUME = root;
+if (process.env.BOLT_DEMO_BOGOTA_CADASTRE === '1') childEnv.BOLT_DEMO_BOGOTA_CADASTRE = '1';
+for (const name of ['BOLT_DEMO_DISPATCH_WEBHOOK_PORT', 'BOLT_DEMO_DISPATCH_WEBHOOK_SECRET']) {
+  if (process.env[name]) childEnv[name] = process.env[name];
+}
+const approvalOrderId = process.env.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID;
+if (approvalOrderId) childEnv.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID = approvalOrderId;
 if (firstPartySessions) {
   childEnv.BOLT_FIRST_PARTY_SESSIONS = '1';
   childEnv.BOLT_SESSION_ENV = 'demo';
@@ -71,16 +106,62 @@ if (reviewStaffFile) {
   childEnv.BOLT_DEMO_R4_STAFF = '1';
   childEnv.BOLT_ADMIN_MFA_REQUIRED = '1';
   childEnv.BOLT_ADMIN_MFA_KEY = process.env.BOLT_ADMIN_MFA_KEY;
+  if (process.env.BOLT_DEMO_COORD_EMAIL_LOGIN === '1') {
+    if (!firstPartySessions) throw Error('El ingreso de Coordinación por correo requiere sesiones privadas de la demo.');
+    childEnv.BOLT_DEMO_COORD_EMAIL_LOGIN = '1';
+    for (const name of ['BOLT_DEMO_COORDINATION_EMAIL_TO', 'BOLT_RESEND_API_KEY', 'BOLT_CUSTOMER_MAIL_FROM']) {
+      if (!process.env[name]) throw Error('Completa el destinatario y el remitente de Coordinación en la demo.');
+      childEnv[name] = process.env[name];
+    }
+  }
   if (firstPartySessions && process.env.BOLT_DEMO_R6_DRILL === '1') childEnv.BOLT_DEMO_R6_DRILL = '1';
   if (firstPartySessions && process.env.BOLT_DEMO_R5_DRIVER_KEY) childEnv.BOLT_DEMO_R5_DRIVER_KEY = process.env.BOLT_DEMO_R5_DRIVER_KEY;
 }
 if (process.env.BOLT_DEMO_EDIT_CATALOG === '1') childEnv.BOLT_DEMO_EDIT_CATALOG = '1';
+// Run the isolated rehearsal once. Reading its snapshot never starts a drill or creates a staff session.
+let r6Report;
+let acceptancePage;
+if (childEnv.BOLT_DEMO_R6_DRILL === '1') {
+  try {
+    const { runAvailabilityDrill } = await import('./availability-drill.mjs');
+    r6Report = await runAvailabilityDrill();
+  } catch {
+    r6Report = null;
+    console.warn('No se pudo preparar el resultado del ensayo R6.');
+  }
+  try {
+    acceptancePage = fs.readFileSync(new URL('../docs/aceptacion-seguridad-piloto.html', import.meta.url), 'utf8');
+  } catch {
+    console.warn('La ficha de aceptación del piloto no está disponible en esta demo.');
+  }
+}
+let alertDrill;
+let silenceWatch;
+let silenceTimer;
+if (process.env.BOLT_DEMO_EMAIL_ALERTS === '1') {
+  try {
+    const privateDir = path.join(runtime, '.bolt-private');
+    try {
+      silenceWatch = configureDemoSilenceWatch(process.env, {origin, privateDir});
+    } catch {
+      console.warn('No se pudo configurar la vigilancia del monitor en la demo.');
+    }
+    alertDrill = createDemoAlertDrill({file:path.join(privateDir, 'demo-email-alert-drill.json'),
+      token:process.env.BOLT_DEMO_MONITOR_TOKEN, silenceWatch});
+  } catch {
+    console.warn('El ensayo por correo requiere una credencial de monitor de demo válida.');
+  }
+}
+const recoveryDrill = isRecoveryDemo(process.env, origin) ? createRecoveryDrill() : undefined;
+const cargoTrackingPreview = process.env.BOLT_DEMO_CARGO_TRACKING_PREVIEW !== '0';
+if (cargoTrackingPreview) childEnv.BOLT_DEMO_CARGO_TRACKING_PREVIEW = '1';
+const gateway = createDemoGateway({ cargoTrackingPreview, recoveryDrill, alertDrill, firstPartySessions, customerAuth: customer, origin, password, sessionKey: fs.readFileSync(signingFile, 'utf8'), upstreamPort, allowLocalHttp: localTest, r6Report, acceptancePage });
 Object.assign(childEnv, customer.env, { NODE_ENV: 'production', PORT: String(upstreamPort), BOLT_DISPATCH_SIMULATION: '1', BOLT_DEMO_PUBLIC_ORIGIN: origin, BOLT_DATA_DIR: data });
 // The compatible storage check above is the same check used by the normal launcher.
 // Own the actual server PID so graceful container restarts can release only its locks.
 const child = spawn(process.execPath, [path.join(runtime, 'server.js')], { cwd: runtime, env: childEnv, stdio: ['ignore', 'inherit', 'inherit'] });
 let stopping = false;
-function stop() { if (stopping) return; stopping = true; gateway.close(); child.kill('SIGTERM'); }
+function stop() { if (stopping) return; stopping = true; clearInterval(silenceTimer); gateway.close(); child.kill('SIGTERM'); }
 process.on('SIGINT', stop); process.on('SIGTERM', stop);
 child.on('error', () => { console.error('Demo process could not start.'); stop(); process.exitCode = 1; });
 child.on('exit', code => {
@@ -88,6 +169,14 @@ child.on('exit', code => {
     const lock = path.join(directory, '.bolt-private/catalog-writer.lock');
     if (fs.existsSync(lock) && fs.readFileSync(lock, 'utf8') === String(child.pid)) fs.unlinkSync(lock);
   }
-  gateway.close(); process.exitCode = stopping ? 0 : code || 1;
+  clearInterval(silenceTimer); gateway.close(); process.exitCode = stopping ? 0 : code || 1;
 });
-gateway.listen(port, localTest ? '127.0.0.1' : '0.0.0.0', () => console.log('Private BOLT demo gateway started. Waiting for backend health.'));
+gateway.listen(port, localTest ? '127.0.0.1' : '0.0.0.0', () => {
+  console.log('Private BOLT demo gateway started. Waiting for backend health.');
+  if (alertDrill && silenceWatch) {
+    const check = () => silenceWatch.tick().catch(() => console.warn('La vigilancia del monitor de demo requiere revisión.'));
+    silenceTimer = setInterval(check, 30_000);
+    silenceTimer.unref();
+    check();
+  }
+});

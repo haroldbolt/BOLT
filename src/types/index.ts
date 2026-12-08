@@ -295,6 +295,7 @@ export interface ChildShipment {
   subtotal: number;
   cashToCollect: number;
   fulfillmentStatus: FulfillmentStatus;
+  automaticPreparation?: true;
   secretDeliveryCode: string;
   estimatedDeliveryMinutes: number;
   driver?: {
@@ -331,7 +332,9 @@ export interface WarehouseAssignmentEvent {
 }
 
 export interface Order {
+  demoTrackingPreview?: true;
   demoCustomerCheckout?: true;
+  demoStockPreparation?: true;
   deliveryReview?: {
     status: 'PENDING' | 'CONFIRMED' | 'SIMULATED';
     requestedAt: string;
@@ -405,6 +408,7 @@ export interface Order {
   };
   prescriptionReview: PrescriptionReviewData;
   fulfillmentStatus: FulfillmentStatus;
+  automaticPreparation?: true;
   secretDeliveryCode: string; // 4-digit code given to the customer
   estimatedDeliveryMinutes: number;
   originalPromiseWindow: {
@@ -447,6 +451,7 @@ export interface Order {
     geographicDistanceMeters: number;
     roadDistanceMeters: number;
     afterArrivalAtWarehouseSeconds?: number;
+    afterPickupSeconds?: number;
     totalSeconds: number;
     estimatedMinutes: number;
     configVersion: string;

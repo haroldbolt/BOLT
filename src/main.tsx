@@ -3,7 +3,9 @@ import { DispatchSimulation } from './components/dispatch/DispatchSimulation';
 import { SessionPolicyGate } from './components/common/SessionPolicyGate';
 import { BoltLoading } from './components/common/BoltLoading';
 import { createRoot } from 'react-dom/client';
+import { lazy, Suspense } from 'react';
 import App from './App.tsx';
+import { DemoCashReview } from './components/customer/DemoCashReview';
 import { CHECKOUT_PREVIEW_PATH, CheckoutPreview } from './components/customer/CheckoutPreview';
 import {CustomerProvider} from './customer/client';
 import {AccountPage,LegalPage} from './customer/AccountPages';
@@ -23,17 +25,24 @@ console.error = (...args: unknown[]) => {
   }
 };
 
+const DemoCargoTracking = lazy(() => import('./components/customer/DemoCargoTracking').then(module => ({ default: module.DemoCargoTracking })));
 const path=window.location.pathname;
 const isCustomerSurface = document.documentElement.dataset.boltSurface === 'cliente';
 const legalKind=path==='/eliminar-cuenta'?'eliminacion':path.startsWith('/legal/')?path.split('/')[2]:null;
 const validLegal=['terminos','privacidad','eliminacion'].includes(legalKind||'');
-const page = path === CHECKOUT_PREVIEW_PATH
+const cashReviewPath = path.replace(/\/$/, '');
+const cargoPreview = path === '/demo/seguimiento-cargo';
+const page = cargoPreview
+  ? <Suspense fallback={<p role="status">Cargando seguimiento…</p>}><DemoCargoTracking /></Suspense>
+  : cashReviewPath === '/demo/efectivo' || cashReviewPath === '/demo/efectivo-suba'
+  ? <DemoCashReview startInSuba={cashReviewPath === '/demo/efectivo-suba'} />
+  : path === CHECKOUT_PREVIEW_PATH
   ? <CheckoutPreview />
   : path === '/conductor' ? <DriverPanel />
   : path === '/simulacion' ? <DispatchSimulation />
   : <CustomerProvider>{validLegal?<LegalPage kind={legalKind as LegalKind}/>:path==='/cuenta'?<AccountPage/>:<App/>}</CustomerProvider>;
 createRoot(document.getElementById('root')!).render(
-  path === CHECKOUT_PREVIEW_PATH || validLegal
+  cargoPreview || path === CHECKOUT_PREVIEW_PATH || validLegal
     ? page
     : <SessionPolicyGate pending={isCustomerSurface ? <BoltLoading /> : undefined}>{page}</SessionPolicyGate>,
 );

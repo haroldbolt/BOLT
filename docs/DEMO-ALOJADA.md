@@ -22,6 +22,12 @@ El primer arranque reutiliza `createIntegrationReview.ts` y `dispatch-simulation
 
 `--local-test` solo permite HTTP sobre 127.0.0.1 y con NODE_ENV distinto de production. No utilizarlo en Railway. Se permite únicamente para pruebas aisladas de este launcher.
 
+## Verificación de la recogida Turbo
+
+1. En la demo, Railway ejecuta `npm run test:demo-recogida` en el paso previo al despliegue. El ensayo usa pedidos ficticios y almacenamiento temporal. Consulta el resultado de ese paso para la revisión que vas a evaluar.
+2. Para la comprobación personal, entra a BOLT Admin, selecciona Álamos, Kennedy o Suba y abre el detalle de una entrega Turbo ficticia de esa sede. Comprueba el estado y la hora de recogida de esa entrega.
+3. Antes de la recogida, el reloj espera. Una vez confirmada la recogida física en el ensayo, verifica que el vencimiento sea 35 minutos posterior. Si la compra tiene dos entregas, comprueba cada una por separado y registra el resultado observado en tu dispositivo.
+
 ## Recorrido de la reunión (30 minutos)
 
 1. **Acceso (3 min).** Abrir la URL HTTPS en celular y computador, introducir la clave, entrar a Cliente. En un navegador nuevo deben estar vacíos dirección, complemento, contacto y carrito.

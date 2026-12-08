@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { providerQuota } from './providerQuota';
+import { validCargoCoordinates, type CargoLocationSample } from './cargoLocation';
 import type { DispatchProvider, ProviderQuote, ProviderResult, ProviderShipmentContext } from './dispatchProviders';
 import type { TransportVehicle } from '../types/transport';
 
@@ -36,7 +37,24 @@ const referenceValid = (value: string) => /^[\w.:-]{1,255}$/.test(value);
 const draftHash = (dispatchId: string, value: Json) =>
   createHash('sha256').update(JSON.stringify([dispatchId, value])).digest('hex');
 
-function externalStatus(payload: Json, reference: string): ProviderResult {
+function readCargoPosition(courier: Json, eta: unknown): CargoLocationSample | undefined {
+  const { lat, lng, timestamp } = courier;
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !validCargoCoordinates(lat, lng) ||
+      typeof timestamp !== 'string') return;
+  // Cargo's sample must identify its time zone. A poll time is never a substitute.
+  const iso = /^(\d{4}-\d{2}-\d{2})[T ]([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
+  const time = iso.exec(timestamp);
+  if (!time) return;
+  const date = Date.parse(time[1] + 'T00:00:00Z');
+  if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== time[1]) return;
+  const measuredAt = Date.parse(timestamp.replace(' ', 'T'));
+  if (!Number.isFinite(measuredAt)) return;
+  return {latitude: lat, longitude: lng, measuredAt,
+    ...(typeof eta === 'number' && Number.isFinite(eta) && eta >= 0 && {etaMinutes: eta})};
+}
+
+export function normalizeRappiCargoStatus(payload: Json, reference: string): ProviderResult {
+  if (payload.external_order_id !== reference) return { status: 'UNKNOWN', reference };
   const courier = payload.storeKeeper;
   const driver = isJson(courier) && positiveMoney(courier.id)
     ? {
@@ -54,8 +72,10 @@ function externalStatus(payload: Json, reference: string): ProviderResult {
     case 'in_store':
       return { ...result, status: driver ? 'ASSIGNED' : 'ACCEPTED' };
     case 'on_the_route':
-    case 'arrive':
-      return { ...result, status: 'ASSIGNED', stage: 'PICKED_UP' };
+    case 'arrive': {
+      const point = driver && isJson(courier) ? readCargoPosition(courier, payload.current_eta) : undefined;
+      return { ...result, status: 'ASSIGNED', stage: 'PICKED_UP', ...(point && { cargoLocation: point }) };
+    }
     case 'delivered_to_user':
       return { ...result, status: 'ASSIGNED', stage: 'DELIVERED' };
     case 'pending_review':
@@ -230,7 +250,7 @@ export class RappiCargoProvider implements DispatchProvider {
     if (referenceValid(reference)) {
       try {
         const result = await this.post('order-status', reference, { external_order_id: reference }, 200);
-        if (result.external_order_id === reference) return externalStatus(result, reference);
+        return normalizeRappiCargoStatus(result, reference);
       } catch {
         // An HTTP failure is not evidence that this booking can be replaced.
       }

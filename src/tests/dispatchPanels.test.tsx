@@ -3,7 +3,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CustomerDispatches } from "../components/dispatch/CustomerDispatches";
 import { DriverPanel } from "../components/dispatch/DriverPanel";
-import { DispatchManager } from "../components/dispatch/DispatchManager";
+import { CargoReconciliation, DispatchManager } from "../components/dispatch/DispatchManager";
 import { PushNotificationService } from "../lib/notifications";
 import { INITIAL_ORDERS } from "../data/seedData";
 import { api, bindPageAdminToken } from "../lib/api";
@@ -93,6 +93,19 @@ const order: any = {
 const html = renderToStaticMarkup(
   <CustomerDispatches order={order} onSelect={() => {}} />,
 );
+const cargoFixture = { id: 'demo-cargo', status: 'ASSIGNED', fulfillmentStatus: 'REPARTIDOR_ASIGNADO',
+  cashDue: 0, cashCollected: 0, external: { providerId: 'rappi-cargo', simulation: false, status: 'ASSIGNED' as const } };
+for (const providerStage of [undefined, 'PICKED_UP', 'DELIVERED'] as const) {
+  const cargo = renderToStaticMarkup(<CargoReconciliation busy={false} action={() => {}} dispatch={{
+    ...cargoFixture, external: { ...cargoFixture.external, providerStage },
+  }} />);
+  assert.match(cargo, /Referencia del soporte de recogida/);
+  assert.equal(cargo.includes('Confirmar recogida física ahora'), providerStage === 'PICKED_UP');
+}
+for (const external of [{ ...cargoFixture.external, cancellationPending: true }, { ...cargoFixture.external, simulation: true }]) {
+  const cargo = renderToStaticMarkup(<CargoReconciliation busy={false} action={() => {}} dispatch={{ ...cargoFixture, external }} />);
+  assert.doesNotMatch(cargo, /Registrar una recogida anterior|Confirmar recogida física ahora/);
+}
 assert.match(html, /1 de 2 entregas completadas/);
 assert.match(html, /Repartidor pendiente de confirmar/);
 assert(!html.includes(order.secretDeliveryCode));

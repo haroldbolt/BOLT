@@ -7,6 +7,7 @@ import type { createServiceMonitoring } from '../../lib/serviceMonitoring';
 import type { DeliveryQuote } from '../../lib/deliveryService';
 import type { BoltAdminSalesReport, SalesPeriod } from '../../lib/boltAdminSales';
 import type { ChildShipment, Order } from '../../types';
+import type { CustomerTrackingTiming } from '../../types/customerTracking';
 
 type ServiceSnapshot = ReturnType<ReturnType<typeof createServiceMonitoring>['snapshot']>;
 export type ServiceDrillReport = Awaited<ReturnType<typeof import('../../../deployment/availability-drill.mjs').runAvailabilityDrill>>;
@@ -30,7 +31,7 @@ export interface AdminActor {
 
 export interface AdminMfaChallenge {
   challenge: string;
-  stage: 'enroll' | 'verify';
+  stage: 'enroll' | 'verify' | 'email';
   ticketRequired: boolean;
   expiresAt: string;
 }
@@ -45,6 +46,7 @@ export type StaffSignInResult = StaffSignIn | { mfa: AdminMfaChallenge };
 
 export interface AdminSession {
   mfaRequired?: boolean;
+  mfaMethod?: 'email';
   mode: 'demo' | 'live';
   actor: AdminActor | null;
   stores: { id: string; name: string }[];
@@ -57,12 +59,17 @@ export type AdminOrder = Pick<Order, 'id' | 'orderNumber' | 'purchaseCode' | 'cr
   customer?: Pick<Order['customer'], 'name' | 'phone' | 'email'>;
   deliveryAddress?: Pick<Order['deliveryAddress'], 'address' | 'details' | 'locality'>;
   payment?: Pick<Order['payment'], 'status' | 'method' | 'cashToCollect'>;
+  demoCashCheckout?: boolean;
+  timing?: CustomerTrackingTiming;
   childShipments?: Array<Pick<ChildShipment, 'shipmentId' | 'shipmentIndex' | 'fulfillmentStatus'> & {
+    timing?: CustomerTrackingTiming;
     items: Array<Pick<Order['items'][number], 'productId' | 'name' | 'presentation' | 'quantity'>>;
   }>;
   demoCustomerCheckout?: boolean;
   dispatch?: { id: string; code: string; providerId?: string; status: string; driverName?: string };
   demoReadOnly?: boolean;
+  demoCanPrepare?: boolean;
+  canSimulateDelivery?: boolean;
 };
 
 export type InventoryScope = 'store' | 'catalog';
@@ -76,6 +83,7 @@ export interface InventoryItem extends PriceItem {
   available: number;
   countedAt: string | null;
   demoReadOnly?: boolean;
+  canSimulateDelivery?: boolean;
   canEditStock: boolean;
   canEditPrice: boolean;
   canEditPhoto: boolean;
@@ -188,6 +196,14 @@ export const boltAdmin = {
     request<{ secret: string; otpauthUri: string }>(`${apiBase}/auth/mfa/enroll`, null, { body: { challenge, ticket }, signal }),
   verifyMfa: (challenge: string, code: string, signal: AbortSignal) =>
     request<StaffSignInResult>(`${apiBase}/auth/mfa/verify`, null, { body: { challenge, code }, signal }),
+  verifyEmailCode: (challenge: string, code: string, signal: AbortSignal) =>
+    request<StaffSignIn>(`${apiBase}/auth/mfa/email/verify`, null, { body: { challenge, code }, signal }),
+  resendEmailCode: (token: string | null, challenge: string, signal: AbortSignal) =>
+    request<{ mfa: AdminMfaChallenge }>(`${apiBase}/auth/mfa/email/resend`, token, { body: { challenge }, signal }),
+  startEmailStepUp: (token: string, signal: AbortSignal) =>
+    request<{ mfa: AdminMfaChallenge }>(`${apiBase}/auth/mfa/email/step-up/start`, token, { body: {}, signal }),
+  verifyEmailStepUp: (token: string, challenge: string, code: string, signal: AbortSignal) =>
+    request<void>(`${apiBase}/auth/mfa/email/step-up/verify`, token, { body: { challenge, code }, signal }),
   stepUp: (token: string, code: string, signal: AbortSignal) =>
     request<void>(`${apiBase}/auth/mfa/step-up`, token, { body: { code }, signal }),
   regenerateBackupCodes: (token: string, signal: AbortSignal) =>
@@ -230,4 +246,7 @@ export const boltAdmin = {
   demoDispatch: (token: string | null, orderId: string) => request<{ order: AdminOrder }>(`${orderPath(orderId)}/demo-dispatch`, token, { body: {} }),
   startPreparation: (token: string | null, orderId: string, shipmentId?: string) => request<AdminOrder>(`${orderPath(orderId)}/start-preparation`, token, { body: { shipmentId } }),
   readyForDispatch: (token: string | null, orderId: string, shipmentId?: string) => request<AdminOrder>(`${orderPath(orderId)}/ready-for-dispatch`, token, { body: { shipmentId } }),
+  simulateInventoryDelivery: (token: string | null, orderId: string) => request<AdminOrder>(
+    `${orderPath(orderId)}/simulate-inventory-delivery`, token, { body: {} },
+  ),
 };

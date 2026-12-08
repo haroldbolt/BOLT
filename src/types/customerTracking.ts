@@ -1,5 +1,6 @@
 import type { DeliveryMode, FulfillmentStatus, Order, ScheduledDeliveryWindow } from './index';
 import type { DispatchService } from '../lib/dispatchService';
+import type { CargoLocationView } from '../lib/cargoLocation';
 
 export type CustomerTrackingCoordinates = { lat: number; lng: number };
 
@@ -10,7 +11,7 @@ export interface CustomerTrackingTiming {
   serverTime: string;
   startedAt: string | null;
   dueAt: string | null;
-  source: 'BOOKED_WINDOW' | 'VERIFIED_QUOTE' | null;
+  source: 'BOOKED_WINDOW' | 'PHYSICAL_PICKUP' | 'VERIFIED_QUOTE' | 'SIMULATION' | null;
   stages: Record<TrackingStage, string | null>;
 }
 
@@ -33,6 +34,7 @@ export interface CustomerTracking {
   orderNumber: string;
   shipmentId?: string;
   status: FulfillmentStatus;
+  canCancel?: boolean;
   deliveryMode?: DeliveryMode;
   scheduledWindow?: ScheduledDeliveryWindow;
   timing: CustomerTrackingTiming;
@@ -42,6 +44,7 @@ export interface CustomerTracking {
   locationMaxAgeSeconds: number;
   simulation: boolean;
   telemetry: CustomerTrackingTelemetry | null;
+  cargoLocation?: CargoLocationView;
   trail?: { coordinates: CustomerTrackingCoordinates[]; source: 'RECORDED_GPS' };
   origin: { name: string; address?: string; coordinates: CustomerTrackingCoordinates | null } | null;
   destination: { address: string; coordinates: CustomerTrackingCoordinates | null };

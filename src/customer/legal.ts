@@ -1,5 +1,7 @@
-/** Versioned drafts. Changing any text requires a new version and legal approval. */
-export const LEGAL_VERSION = "2026-11-27-draft-2";
+/** Versioned legal documents. Changing any text requires a new approved version. */
+export const LEGAL_VERSION = "2026-12-07-demo-1";
+export const TURBO_TERMS_SECTION = "entregas-turbo";
+export const TURBO_TERMS_URL = `/legal/terminos#${TURBO_TERMS_SECTION}`;
 export const BUSINESS = {
   name: "Agrocentro Abastos S.A.S.",
   brand: "Bolt by Agrocentro",
@@ -18,7 +20,7 @@ export const legalDocuments: Record<
     sections: [
       {
         title: "Responsable y alcance",
-        text: "Bolt by Agrocentro es una plataforma de comercio electrónico de productos para mascotas y coordinación de entregas. Agrocentro Abastos S.A.S., NIT 901079198-8, es responsable comercial y de facturación. Domicilio informado: Carrera 79F #2-10, Bogotá D. C. Atención: agroabastossas@gmail.com. Este borrador requiere aprobación empresarial y revisión jurídica antes de habilitar registros reales.",
+        text: "Bolt by Agrocentro es una plataforma de comercio electrónico de productos para mascotas y coordinación de entregas. Agrocentro Abastos S.A.S., NIT 901079198-8, es responsable comercial y de facturación. Domicilio informado: Carrera 79F #2-10, Bogotá D. C. Atención: agroabastossas@gmail.com. Esta versión aplica a BOLT demo reunión, el entorno privado para personas invitadas. Los pedidos, pagos y entregas de esta demostración se simulan. Los apartados sobre compras describen el recorrido que se prueba.",
       },
       {
         title: "Registro y uso",
@@ -26,7 +28,7 @@ export const legalDocuments: Record<
       },
       {
         title: "Identidad y seguridad",
-        text: "Los métodos de correo, Google y Apple solo estarán disponibles cuando estén configurados. Una cuenta Google o Apple no se vincula a otra únicamente por compartir correo. La identidad del cliente es independiente de administración y conductores. El número visible de compra no concede acceso privado a su seguimiento. La recuperación de pedidos anteriores exige prueba de titularidad por el mecanismo seguro de BOLT o revisión asistida.",
+        text: "Puedes crear tu cuenta de prueba con Google o por correo verificado. Si usas Gmail, puedes elegir el botón de Google. Google gestiona la recuperación del acceso a tu cuenta de Google. Una cuenta Google o Apple no se vincula a otra únicamente por compartir correo. La identidad del cliente es independiente de administración y conductores. El número visible de compra no concede acceso privado a su seguimiento. La recuperación de pedidos anteriores exige prueba de titularidad por el mecanismo seguro de BOLT o revisión asistida.",
       },
       {
         title: "Productos, precios y disponibilidad",
@@ -67,11 +69,11 @@ export const legalDocuments: Record<
     sections: [
       {
         title: "Responsable, contacto y estado",
-        text: "Agrocentro Abastos S.A.S., NIT 901079198-8, opera Bolt by Agrocentro. Domicilio informado: Carrera 79F #2-10, Bogotá D. C. Canal informado para atención y privacidad: agroabastossas@gmail.com. Contacto de aprobación empresarial: Harold Herra. Texto sujeto a revisión jurídica y confirmación de los datos pendientes. Se aplican la Ley 1581 de 2012, su reglamentación y las demás normas colombianas pertinentes.",
+        text: "Agrocentro Abastos S.A.S., NIT 901079198-8, opera Bolt by Agrocentro. Domicilio informado: Carrera 79F #2-10, Bogotá D. C. Canal informado para atención y privacidad: agroabastossas@gmail.com. Contacto de aprobación empresarial: Harold Herra. Esta política aplica a la prueba privada de cuentas en BOLT demo reunión. Se aplican la Ley 1581 de 2012, su reglamentación y las demás normas colombianas pertinentes.",
       },
       {
         title: "Datos de cuenta y acceso",
-        text: "Tratamos identificador estable, nombre real o elegido, correo, proveedor de acceso, fecha de creación y evidencias de consentimiento. El teléfono es opcional hasta que una operación justifique solicitarlo. Para correo y contraseña se conserva un hash seguro, no la contraseña legible. Google o Apple pueden aportar identificador, correo verificado y nombre; Apple puede proporcionar un correo privado y el nombre solo en la primera autorización. No se solicita acceso a contactos, archivos o correos del proveedor. Los métodos sin configurar permanecen deshabilitados.",
+        text: "Tratamos identificador estable, nombre real o elegido, correo, proveedor de acceso, fecha de creación y evidencias de consentimiento. El teléfono es opcional hasta que una operación justifique solicitarlo. Para correo y contraseña se conserva un hash seguro, no la contraseña legible. Google puede aportar el identificador de la cuenta, el correo verificado, el nombre y la foto de perfil cuando esté disponible. BOLT solicita los permisos de identidad, correo y perfil para crear y proteger la cuenta y cifra los tokens del proveedor que conserva. Esto no concede acceso al contenido de Gmail.",
       },
       {
         title: "Direcciones y ubicación",
@@ -91,11 +93,11 @@ export const legalDocuments: Record<
       },
       {
         title: "Encargados y proveedores",
-        text: "La app utiliza su backend y alojamiento configurado para operar. Google Maps participa en búsqueda de direcciones y mapas cuando está habilitado. La demo utiliza Railway; no debe cargarse información sensible de clientes reales en una simulación. PostgreSQL, el proveedor de correo transaccional y Google/Apple para acceso aún requieren contratación o configuración; no se afirma que ya reciban datos de cuentas reales. Antes de activar cada servicio se deben registrar proveedor, país de tratamiento, finalidad, contrato, medidas y condiciones de transmisión o transferencia internacional aplicables. Rappi e inDrive no están activados como proveedores logísticos reales. La habilitación de un proveedor no amplía la cobertura autorizada.",
+        text: "Railway aloja la demo y su base PostgreSQL privada en la región de San Francisco, Estados Unidos. Google verifica la identidad cuando eliges entrar con Google. Resend recibe la dirección de destino y el contenido necesario para enviar correos de verificación y recuperación. Los proveedores pueden tratar datos fuera de Colombia conforme a sus condiciones aplicables. Google Maps participa en la búsqueda de direcciones y mapas cuando está habilitado. Utiliza direcciones y pedidos ficticios durante la prueba.",
       },
       {
         title: "Seguridad y conservación",
-        text: "Aplicamos controles de acceso por usuario y función, verificación del servidor, sesiones con vencimiento, secretos solo en servidor y minimización de datos. Ningún sistema garantiza riesgo cero. No deben registrarse contraseñas, tokens de recuperación, PIN ni secretos OAuth en informes. Los datos de perfil, favoritos y direcciones se conservan mientras la cuenta esté activa y se eliminan al completarse una solicitud verificada, salvo necesidad legal documentada. Los documentos comerciales que deban conservarse se separan del perfil y se restringe su uso. El plazo de diez años para libros y papeles comerciales del artículo 28 de la Ley 962 de 2005 no se aplica indiscriminadamente a fotos, ubicaciones o perfiles. La matriz final de retención, respaldos, incidentes y supresión debe ser aprobada antes de operación real.",
+        text: "Aplicamos controles de acceso por usuario y función, verificación del servidor, sesiones con vencimiento, secretos solo en servidor y minimización de datos. Ningún sistema garantiza riesgo cero. No deben registrarse contraseñas, tokens de recuperación, PIN ni secretos OAuth en informes. La cuenta de prueba se conserva durante la prueba. Al terminar, solicita su eliminación desde Mi cuenta o por el canal de privacidad. Tras verificar la solicitud, se eliminan el perfil, los favoritos y las direcciones, salvo los datos cuya conservación esté justificada conforme a la política de eliminación. Los documentos comerciales que deban conservarse se separan del perfil y se restringe su uso. El plazo de diez años para libros y papeles comerciales del artículo 28 de la Ley 962 de 2005 no se aplica indiscriminadamente a fotos, ubicaciones o perfiles. Si necesitas conocer el tratamiento de una copia técnica o una excepción de conservación, escríbenos al canal de privacidad.",
       },
       {
         title: "Derechos y procedimiento",
@@ -112,7 +114,7 @@ export const legalDocuments: Record<
     sections: [
       {
         title: "Cómo solicitarla",
-        text: "Puedes iniciar la eliminación permanente desde Mi cuenta → Eliminar cuenta o desde esta página pública mediante el acceso a tu cuenta. Si perdiste el acceso, utiliza recuperación de contraseña o escribe a agroabastossas@gmail.com para verificación asistida. No se exige conservar la app instalada. No envíes contraseñas, códigos de entrega o tokens privados por correo. Se comprueba la sesión y se requiere una verificación reciente antes de una operación irreversible.",
+        text: "Al terminar la prueba, inicia la eliminación de la cuenta desde Mi cuenta → Eliminar cuenta o desde esta página mediante el acceso a tu cuenta. Si perdiste el acceso, utiliza recuperación de contraseña o escribe a agroabastossas@gmail.com para verificación asistida. No se exige conservar la app instalada. No envíes contraseñas, códigos de entrega o tokens privados por correo. Se comprueba la sesión y se requiere una verificación reciente antes de una operación irreversible.",
       },
       {
         title: "Verificación y ejecución",
@@ -128,7 +130,7 @@ export const legalDocuments: Record<
       },
       {
         title: "Estado y reclamaciones",
-        text: "El sistema informa si la solicitud está recibida, pendiente de una acción necesaria o completada. Si no puedes verificarla automáticamente, se ofrece asistencia por el canal de privacidad. La empresa debe confirmar la supresión realizada y explicar las retenciones. NIT 901079198-8; Carrera 79F #2-10, Bogotá D. C. Texto en borrador, pendiente de aprobación empresarial por Harold Herra y revisión jurídica.",
+        text: "El sistema informa si la solicitud está recibida, pendiente de una acción necesaria o completada. Si no puedes verificarla automáticamente, se ofrece asistencia por el canal de privacidad. La empresa debe confirmar la supresión realizada y explicar las retenciones. NIT 901079198-8; Carrera 79F #2-10, Bogotá D. C. Esta versión aplica a la eliminación de cuentas de prueba de BOLT demo reunión.",
       },
     ],
   },

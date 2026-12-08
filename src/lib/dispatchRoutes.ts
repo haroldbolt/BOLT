@@ -258,7 +258,7 @@ export function mountDispatchRoutes(
     ),
   );
   app.post("/api/v1/admin/dispatch/:id/cargo/pickup",
-    handler(req => s.confirmCargoPickup(req.params.id, aid(req))));
+    handler(req => s.confirmCargoPickup(req.params.id, aid(req), req.body ?? {})));
   app.post("/api/v1/admin/dispatch/:id/cargo/delivery",
     handler(req => s.confirmCargoDelivery(req.params.id, req.body.deliveryCode, req.body.collectedCOP, req.body.collectionReference, aid(req))));
   app.post("/api/v1/admin/dispatch/:id/cargo/return",

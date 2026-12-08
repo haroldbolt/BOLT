@@ -16,6 +16,7 @@ import type { OrdersRepository } from "./ordersRepository";
 import type { TransportRepository } from "./transportRepository";
 import { planTransport } from "./transportPlanner";
 import { getCheckoutPreviewOrder } from "./checkoutPreview";
+import { demoCargoSnapshot } from "./demoCargoTracking";
 import { staffOrderDetail } from "./orderViews";
 const marker = path.join(
   process.cwd(),
@@ -216,6 +217,16 @@ export function mountDispatchSimulation(
           .status(e instanceof DispatchError ? e.status : 400)
           .json({ error: e.message }),
       );
+  if (process.env.BOLT_DEMO_CARGO_TRACKING_PREVIEW === '1') {
+    app.get('/api/v1/simulation/seguimiento-cargo', (req, res) => {
+      res.set('Cache-Control', 'private, no-store');
+      const { entrega, posicion } = req.query;
+      if ((entrega !== '1' && entrega !== '2') || (posicion !== 'reciente' && posicion !== 'por-vencer' && posicion !== 'caducada')) {
+        return res.status(400).json({ error: 'Selecciona una entrega y un escenario de la demo.' });
+      }
+      return res.json(demoCargoSnapshot(entrega, posicion));
+    });
+  }
   app.get("/api/v1/simulation/checkout-preview", (q, r) => {
     const state = q.query.estado;
     r.set("Cache-Control", "no-store");

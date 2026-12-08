@@ -28,18 +28,20 @@ export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }
   }
 
   const isTurbo = mode === 'TURBO' || mode === 'TURBO_DIVIDIDO';
-  if (isTurbo && (status === 'CONFIRMADO' || status === 'EN_ALISTAMIENTO')) {
-    return <p className="mt-3 text-sm text-slate-700">El Tiempo Turbo comenzará cuando la sede marque tu pedido como listo.</p>;
+  if (!isTurbo) return null;
+  if (['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(status)) {
+    return <p className="mt-3 text-sm text-slate-700">Hora estimada de llegada por confirmar.</p>;
   }
-
-  const readyAt = timing?.stages.prepCompletedAt;
-  const clock = readDeliveryClock(isTurbo && readyAt && readyAt === timing?.startedAt ? timing : undefined, now,
+  const pickedUpAt = timing?.stages.pickedUpAt;
+  const confirmedPickup = pickedUpAt && pickedUpAt === timing?.startedAt &&
+    (timing.source === 'PHYSICAL_PICKUP' || timing.source === 'SIMULATION');
+  const clock = readDeliveryClock(confirmedPickup ? timing : undefined, now,
     terminal ? (done ? timing?.stages.deliveredAt : timing?.stages.cancelledAt) ?? null : undefined);
 
   return <>
     {active && (clock.remainingSeconds !== null && !clock.overdue ? (
       <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-red-700 px-4 py-3 text-white">
-        <div><p className="font-black">Tiempo Turbo</p><p className="text-xs">Tiempo estimado restante</p></div>
+        <div><p className="font-black">{timing?.source === 'SIMULATION' ? 'Tiempo del recorrido simulado' : 'Tiempo Turbo'}</p><p className="text-xs">Tiempo restante</p></div>
         <time className="text-3xl font-black tabular-nums" aria-label="Tiempo estimado restante" dateTime={`PT${clock.remainingSeconds}S`}>{formatDeliveryClock(clock.remainingSeconds)}</time>
       </div>
     ) : (
@@ -47,7 +49,7 @@ export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }
     ))}
     {clock.elapsedSeconds !== null && <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-600">
       <Clock3 className="size-4 shrink-0" aria-hidden="true" />
-      <span>{terminal ? 'Duración desde que el pedido estuvo listo' : 'Tiempo desde que estuvo listo'}: <span className="font-bold tabular-nums text-slate-900">{formatDeliveryClock(clock.elapsedSeconds)}</span></span>
+      <span>{terminal ? 'Duración del trayecto' : 'Tiempo transcurrido'} · <span className="font-bold tabular-nums text-slate-900">{formatDeliveryClock(clock.elapsedSeconds)}</span></span>
     </p>}
   </>;
 }

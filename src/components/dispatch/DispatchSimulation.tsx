@@ -175,7 +175,7 @@ export function DispatchSimulation() {
               <p className="text-sm">
                 Total ficticio: $36.400 COP, incluido transporte y servicio. El
                 botón crea una compra nueva solo en esta instancia. Después,
-                marca sus entregas en alistamiento y listas en administración.
+                marca cada entrega como preparada para recoger en Administración.
               </p>
               <button
                 className={primary}

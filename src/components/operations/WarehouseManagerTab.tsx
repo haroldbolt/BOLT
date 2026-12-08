@@ -85,8 +85,8 @@ export const WarehouseManagerTab: React.FC<WarehouseManagerTabProps> = ({
   // Pedidos activos asignados a esta bodega
   const storeOrders = orders.filter(o => o.storeId === currentStore?.id);
   const pickingQueue = storeOrders.filter(o => o.fulfillmentStatus === 'EN_ALISTAMIENTO');
-  const readyQueue = storeOrders.filter(o => o.fulfillmentStatus === 'LISTO_PARA_DESPACHO');
-  const inTransitQueue = storeOrders.filter(o => o.fulfillmentStatus === 'EN_CAMINO' || o.fulfillmentStatus === 'REPARTIDOR_ASIGNADO');
+  const readyQueue = storeOrders.filter(o => ['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(o.fulfillmentStatus));
+  const inTransitQueue = storeOrders.filter(o => o.fulfillmentStatus === 'EN_CAMINO');
 
   // Filtrado de inventario por SKU o nombre
   const filteredProducts = products.filter(p => {
@@ -211,7 +211,7 @@ export const WarehouseManagerTab: React.FC<WarehouseManagerTabProps> = ({
             <span className="text-xs text-slate-500 font-semibold block">Regla Operativa Turbo</span>
             <div className="flex items-center justify-between mt-0.5">
               <span className="font-bold text-slate-900 text-sm">
-                {currentStore?.turboEnabled ? 'Turbo Activo (≤ 25 min)' : 'Excluido de Turbo'}
+                {currentStore?.turboEnabled ? 'Turbo activo' : 'Excluido de Turbo'}
               </span>
               <span className="text-xs font-bold text-slate-500">Radio 6 km</span>
             </div>
@@ -480,7 +480,7 @@ export const WarehouseManagerTab: React.FC<WarehouseManagerTabProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-3">
             <h4 className="font-extrabold text-slate-900 text-sm flex items-center justify-between">
-              <span>📦 En Alistamiento (Picking)</span>
+              <span>📦 En preparación</span>
               <span className="text-xs bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-mono">
                 {pickingQueue.length}
               </span>
@@ -505,7 +505,7 @@ export const WarehouseManagerTab: React.FC<WarehouseManagerTabProps> = ({
 
           <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-3">
             <h4 className="font-extrabold text-slate-900 text-sm flex items-center justify-between">
-              <span>⚡ Listo para Despacho</span>
+              <span>⚡ Preparado para recoger</span>
               <span className="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-mono">
                 {readyQueue.length}
               </span>

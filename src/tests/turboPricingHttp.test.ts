@@ -126,9 +126,10 @@ try {
  const loser = attempts.find(a => a !== winners[0])!;
  assert.equal(loser.status, 400);
  assert.ok(['INSUFFICIENT_STOCK','OUT_OF_STOCK_AUTO_SCHEDULED'].includes(loser.result.code) || /inventario insuficiente/i.test(loser.result.error), 'El rechazo debe deberse a existencias.');
+ assert.ok(loser.result.error.includes(lastUnit.name), 'El rechazo identifica la presentación agotada.');
  const created = winners[0].result;
  assert.equal(created.storeId, 'HUB_SUBA');
- assert.equal(created.fulfillmentStatus, 'CONFIRMADO');
+ assert.equal(created.fulfillmentStatus, 'EN_ALISTAMIENTO');
  const assertOnlyOneReserve = async () => {
    const rows = await call('/orders');
    const purchases = rows.filter((o:any) => o.items.some((item:any) => item.productId === lastUnit.id));

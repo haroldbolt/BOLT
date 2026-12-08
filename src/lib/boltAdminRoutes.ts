@@ -4,10 +4,15 @@ import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
 import { INITIAL_ORDERS } from '../data/seedData';
 import type { Order, Product, Store } from '../types';
+import { buildTrackingTiming } from './customerTracking';
 import type { DispatchRun } from '../types/dispatch';
 import { authorizeRecentMfa, staffToken } from './staffMfaRoutes';
 import { clearSessionCookie, firstPartySessionsEnabled } from './firstPartySession';
 import type { AdminAuthService } from './adminAuthService';
+import { isDemoCashCheckoutOrder } from './demoCashCheckout';
+import { isDemoInventoryDeliveryOrder } from './demoInventoryDelivery';
+import type { OrdersRepository } from './ordersRepository';
+import { CASH_REVIEW_SKU, isCashReviewOrder } from './demoCashReview';
 import { isBoltAdminDemoOrder, isBoltCustomerDemoOrder, type BoltAdminDemoMode } from './boltAdminDemo';
 import { DispatchError } from './dispatchService';
 import { buildBoltAdminSalesReport } from './boltAdminSales';
@@ -32,6 +37,7 @@ type Actor = {
   id: string;
   name: string;
   email: string;
+  mfaMethod?: 'email';
   role: 'COORDINACION' | 'SEDE';
   storeIds: string[];
   canConfirm: boolean;
@@ -41,6 +47,7 @@ type Actor = {
 };
 
 type PendingDeliveryAction = (req: Request, res: Response, order: Order, actor: Actor) => void;
+type PreparationAction = (req: Request, res: Response, order: Order, actor: Actor, present: (order: Order) => unknown) => void;
 
 type PhotoEntry = { url: string } | { dataUrl: string; filename?: string };
 
@@ -72,11 +79,13 @@ type Options = {
   getOrder: (id: string) => Order | undefined;
   quote: PendingDeliveryAction;
   confirm: PendingDeliveryAction;
-  startPreparation: PendingDeliveryAction;
-  readyForDispatch: PendingDeliveryAction;
+  startPreparation: PreparationAction;
+  readyForDispatch: PreparationAction;
   demo?: {
     productId: string;
     editCatalog?: boolean;
+    galleryProductId?: string;
+    completeInventoryDelivery: OrdersRepository['completeDemoInventoryDelivery'];
     isOrder: (order: Order) => boolean;
     createOrder: (requestId: string | undefined, requestedMode: BoltAdminDemoMode) => Order;
     guestToken: (order: Order) => string;
@@ -84,13 +93,14 @@ type Options = {
   };
 };
 
-function sessionActor({ email: _email, ...actor }: Actor) {
+function sessionActor({ email: _email, mfaMethod: _mfaMethod, ...actor }: Actor) {
   return actor;
 }
 
-export function boltAdminOrder(order: Order, demoReadOnly = false) {
+export function boltAdminOrder(order: Order, demoReadOnly = false, getRun?: (id: string) => DispatchRun | undefined) {
+  const now = Date.now();
   const review = order.deliveryReview;
-  const customerDemo = isBoltCustomerDemoOrder(order);
+  const customerDemo = isBoltCustomerDemoOrder(order) || isCashReviewOrder(order);
   return {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -101,9 +111,11 @@ export function boltAdminOrder(order: Order, demoReadOnly = false) {
     fulfillmentStatus: order.fulfillmentStatus,
     deliveryMode: order.deliveryMode,
     isSplitOrder: order.isSplitOrder,
-    childShipments: order.childShipments?.map(({ shipmentId, shipmentIndex, fulfillmentStatus, items }) => ({
-      shipmentId, shipmentIndex, fulfillmentStatus,
-      items: items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
+    timing: buildTrackingTiming(order, undefined, now, order.assignmentId ? getRun?.(order.assignmentId) : undefined),
+    childShipments: order.childShipments?.map(child => ({
+      shipmentId: child.shipmentId, shipmentIndex: child.shipmentIndex, fulfillmentStatus: child.fulfillmentStatus,
+      timing: buildTrackingTiming(order, child, now, child.assignmentId ? getRun?.(child.assignmentId) : undefined),
+      items: child.items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
     })),
     scheduledWindow: visibleWindow(order.scheduledWindow),
     deliveryReview: review && {
@@ -126,7 +138,7 @@ export function boltAdminOrder(order: Order, demoReadOnly = false) {
     payment: {
       method: order.payment.method,
       status: order.payment.status,
-      ...(!demoReadOnly && { cashToCollect: order.payment.cashToCollect }),
+      ...((!demoReadOnly || isCashReviewOrder(order)) && { cashToCollect: order.payment.cashToCollect }),
     },
     ...(customerDemo && { demoCustomerCheckout: true }),
     timestamps: visibleTimestamps(order.timestamps),
@@ -200,17 +212,25 @@ export function mountBoltAdmin(app: Express, options: Options) {
   const demoSessions = new Map<string, { actor: Actor; expiresAt: number }>();
   const demoProfilesEnabled = () => !firstPartySessionsEnabled() && !options.adminAuth.isMfaRequired();
   const activeStores = () => options.getStores().filter(store => store.isActive);
-  const isOperationalOrder = (order: Order) => !options.demo || options.demo.isOrder(order);
+  const isCashScenario = (order: Order) => !!options.demo && isDemoCashCheckoutOrder(order);
+  const isOperationalOrder = (order: Order) => !options.demo || options.demo.isOrder(order) || isCashScenario(order);
   // The checkout server generates the SHA-256 fingerprint. Seeded and standalone simulation orders use other formats.
   const isDemoCheckoutOrder = (order: Order) => !!options.demo && !!order.creationRequestId &&
     /^[a-f0-9]{64}$/.test(order.creationRequestFingerprint ?? '');
+  const canPrepareDemoCheckout = (order: Order) =>
+    isDemoCheckoutOrder(order) && order.demoStockPreparation === true;
   const isVisibleOrder = (order: Order) => isOperationalOrder(order) || isDemoCheckoutOrder(order);
   const presentOrder = (order: Order) => {
-    const run = order.assignmentId && (!options.demo || isBoltCustomerDemoOrder(order))
+    const cashScenario = isCashScenario(order);
+    const run = order.assignmentId && (!options.demo || isBoltCustomerDemoOrder(order) || cashScenario || isCashReviewOrder(order) || canPrepareDemoCheckout(order))
       ? options.getDispatchRun(order.assignmentId)
       : undefined;
     return {
-      ...boltAdminOrder(order, isDemoCheckoutOrder(order)),
+      ...boltAdminOrder(order, isDemoCheckoutOrder(order) && !cashScenario, options.getDispatchRun),
+      ...(canPrepareDemoCheckout(order) && { demoCanPrepare: true }),
+      ...(cashScenario && { demoCashCheckout: true }),
+      ...(options.demo && order.fulfillmentStatus === 'PENDIENTE_CONFIRMACION' &&
+        order.deliveryReview?.status === 'PENDING' && isDemoInventoryDeliveryOrder(order) && { canSimulateDelivery: true }),
       ...(run && run.orderId === order.id && { dispatch: {
         id: run.id, code: run.code, status: run.status, providerId: run.providerId,
         driverName: run.driverId && order.driver?.id === run.driverId ? order.driver.name : undefined,
@@ -219,21 +239,23 @@ export function mountBoltAdmin(app: Express, options: Options) {
   };
   const isActiveProduct = (product: Product) => !product.status || product.status === 'ACTIVE';
   const isDemoFixture = (product: Product) => (product.parentProductId ?? product.id) === options.demo?.productId;
+  const isDemoGalleryProduct = (product: Product) => (product.parentProductId ?? product.id) === options.demo?.galleryProductId;
   const canEditDemoProduct = (product: Product) =>
     options.demo?.editCatalog === true && !(product.parentProductId ?? product.id).startsWith('SIM-');
   const isStockProduct = (product: Product) =>
-    isDemoFixture(product) || ((!options.demo || canEditDemoProduct(product)) && isActiveProduct(product));
+    isDemoFixture(product) || (!!options.demo && product.id === CASH_REVIEW_SKU) || ((!options.demo || canEditDemoProduct(product)) && isActiveProduct(product));
   const isCatalogEditProduct = (product: Product) =>
     !options.demo || isDemoFixture(product) || canEditDemoProduct(product);
 
   function inventoryRow(product: Product, actor: Actor, store?: Store) {
     const canEditCatalog = actor.canAdjustPrices && isCatalogEditProduct(product);
+    const canEditPhoto = actor.canAdjustPrices && (canEditCatalog || isDemoGalleryProduct(product));
     const canEditStock = actor.canAdjustInventory && !!store && belongsToStore(product, store) && isStockProduct(product);
     return inventoryItem(product, store, {
-      demoReadOnly: !!options.demo && !canEditCatalog && !canEditStock,
+      demoReadOnly: !!options.demo && !canEditCatalog && !canEditStock && !canEditPhoto,
       canEditStock,
       canEditPrice: canEditCatalog,
-      canEditPhoto: canEditCatalog,
+      canEditPhoto,
     });
   }
 
@@ -255,6 +277,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     if (!coordinator && !stores.length) return null;
     return {
       id: staff.userId, name: staff.name, email: staff.email, role: coordinator ? 'COORDINACION' : 'SEDE',
+      ...(staff.mfaMethod && { mfaMethod: staff.mfaMethod }),
       ...(staff.rotationRecommended && { rotationRecommended: true }),
       storeIds: stores.map(store => store.id), canConfirm: true, canAdjustInventory: coordinator, canAdjustPrices: coordinator,
     };
@@ -281,7 +304,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     return store;
   }
 
-  function selectOrder(req: Request, res: Response, actor: Actor, forOperation = false) {
+  function selectOrder(req: Request, res: Response, actor: Actor, forOperation: boolean | 'preparation' = false) {
     const order = options.getOrder(req.params.orderId);
     if (!order || !isVisibleOrder(order)) {
       res.status(404).json({ error: 'Pedido no encontrado.' });
@@ -291,7 +314,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
       res.status(403).json({ error: 'Tu cuenta no tiene acceso al pedido de otra sede.' });
       return undefined;
     }
-    if (forOperation && !isOperationalOrder(order)) {
+    if (forOperation && !isOperationalOrder(order) && !(forOperation === 'preparation' && canPrepareDemoCheckout(order))) {
       res.status(403).json({ error: 'Los pedidos de BOLT Cliente están disponibles para consulta en esta demo.' });
       return undefined;
     }
@@ -311,7 +334,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     }
     const product = options.photos.getProductById(productId);
     const variant = product?.presentaciones?.find(item => item.varianteId === variantId);
-    if (!product || product.id !== productId || !isCatalogEditProduct(product) ||
+    if (!product || product.id !== productId || (!isCatalogEditProduct(product) && !isDemoGalleryProduct(product)) ||
         (!variant && (product.presentaciones?.length || variantId !== product.id))) {
       res.status(404).json({ error: 'La presentación no está disponible para editar fotos.' });
       return;
@@ -333,6 +356,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
       stores: stores.map(({ id, name }) => ({ id, name })),
       profiles: options.demo && demoProfilesEnabled() ? demoProfiles : [],
       mfaRequired: options.adminAuth.isMfaRequired(),
+      ...(actor?.mfaMethod && {mfaMethod:actor.mfaMethod}),
     });
   });
 
@@ -422,7 +446,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     }
     const demo = !!options.demo;
     const allOrders = options.getOrders();
-    const orders = allOrders.filter(order => demo ? isOperationalOrder(order) && !isBoltCustomerDemoOrder(order) :
+    const orders = allOrders.filter(order => demo ? isOperationalOrder(order) && !isBoltCustomerDemoOrder(order) && !isCashScenario(order) :
       !seedOrderIds.has(order.id) && order.creationRequestFingerprint !== 'SIMULATION' && !isBoltAdminDemoOrder(order));
     res.json(buildBoltAdminSalesReport({
       period, stores, orders, catalog: options.getProducts(), runs: demo ? [] : options.getDispatchRuns(), demo,
@@ -447,6 +471,20 @@ export function mountBoltAdmin(app: Express, options: Options) {
     if (order) res.json({ order: presentOrder(order) });
   });
 
+  if (options.demo) {
+    const demo = options.demo;
+    app.post(base + '/orders/:orderId/simulate-inventory-delivery', (req, res) => {
+      const actor = authorize(req, res);
+      if (!actor) return;
+      if (actor.role !== 'COORDINACION') return res.status(403).json({ error: 'Solo Coordinación puede simular esta entrega.' });
+      const order = selectOrder(req, res, actor);
+      if (!order) return;
+      const result = demo.completeInventoryDelivery(order.id, { id: actor.id, name: actor.name, role: 'ADMINISTRADOR' });
+      if (!result.success || !result.order) return res.status(result.code ?? 409).json({ error: result.error });
+      res.json(presentOrder(result.order));
+    });
+  }
+
   app.post(base + '/orders/:orderId/quote', (req, res) => {
     const actor = authorize(req, res);
     if (!actor) return;
@@ -466,16 +504,16 @@ export function mountBoltAdmin(app: Express, options: Options) {
     const actor = authorize(req, res);
     if (!actor) return;
     if (!actor.canConfirm) return res.status(403).json({ error: 'Tu cuenta no puede iniciar el alistamiento.' });
-    const order = selectOrder(req, res, actor, true);
-    if (order) options.startPreparation(req, res, order, actor);
+    const order = selectOrder(req, res, actor, 'preparation');
+    if (order) options.startPreparation(req, res, order, actor, presentOrder);
   });
 
   app.post(base + '/orders/:orderId/ready-for-dispatch', (req, res) => {
     const actor = authorize(req, res);
     if (!actor) return;
     if (!actor.canConfirm) return res.status(403).json({ error: 'Tu cuenta no puede preparar despachos.' });
-    const order = selectOrder(req, res, actor, true);
-    if (order) options.readyForDispatch(req, res, order, actor);
+    const order = selectOrder(req, res, actor, 'preparation');
+    if (order) options.readyForDispatch(req, res, order, actor, presentOrder);
   });
 
   if (options.demo?.startCustomerDispatch) {
@@ -517,8 +555,8 @@ export function mountBoltAdmin(app: Express, options: Options) {
       .filter(order => order.storeId === store.id && isDemoCheckoutOrder(order))
       .flatMap(order => order.items.map(item => item.productId)) : []);
     const products = options.getProducts().filter(product => {
-      const visible = scope === 'catalog' ? isCatalogEditProduct(product) : !!store && belongsToStore(product, store) &&
-        (isStockProduct(product) || checkoutProductIds.has(product.id));
+      const visible = scope === 'catalog' ? isCatalogEditProduct(product) || isDemoGalleryProduct(product) : !!store && belongsToStore(product, store) &&
+        (isStockProduct(product) || isDemoGalleryProduct(product) || checkoutProductIds.has(product.id));
       return visible && (!query || normalizeQuery([product.name, product.brand, product.sku, product.presentation].join(' ')).includes(query));
     });
     res.json({ items: products.slice(offset, offset + limit).map(product => inventoryRow(product, actor, store)),
