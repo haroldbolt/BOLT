@@ -1,5 +1,7 @@
 import type { CustomerTrackingTiming } from '../types/customerTracking';
 
+export const TURBO_PICKUP_MINUTES = 35;
+
 function readDate(value: string | null | undefined) {
   const time = value ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? time : null;
@@ -14,7 +16,7 @@ export function readDeliveryClock(
   const end = terminalAt === undefined ? now : readDate(terminalAt);
   const elapsedSeconds = start === null || end === null || !Number.isFinite(end) || end < start
     ? null : Math.floor((end - start) / 1000);
-  const due = timing?.source === 'VERIFIED_QUOTE' || timing?.source === 'BOOKED_WINDOW'
+  const due = timing?.source === 'PHYSICAL_PICKUP' || timing?.source === 'BOOKED_WINDOW' || timing?.source === 'SIMULATION'
     ? readDate(timing.dueAt) : null;
   const remainingSeconds = terminalAt !== undefined || start === null || due === null || !Number.isFinite(now) || now < start || due < start
     ? null : Math.max(0, Math.ceil((due - now) / 1000));

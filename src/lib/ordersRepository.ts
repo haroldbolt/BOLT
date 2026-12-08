@@ -1,5 +1,8 @@
+import { isDemoInventoryDeliveryOrder } from './demoInventoryDelivery';
 import { sameCheckoutAttempt } from './checkoutAttempt';
+import { customerMayCancelDelivery } from './orderCancellation';
 import {FulfillmentStorage} from './fulfillmentStorage';
+import { captureDispatchStages } from './dispatchStageWebhook';
 import {newDispatchState, type DispatchState} from '../types/dispatch';
 import { makeWarehouseAssignment } from './warehouseAssignment';
 import { WAREHOUSES } from '../data/warehouseConfig';
@@ -82,6 +85,7 @@ export class OrdersRepository {
   private transactionReservations: (() => void)[] = [];
   private unified = false;
   private committedRevision = 0;
+  private trackDemoDispatchStages = false;
   private commitListeners = new Set<() => void>();
   public onCommit(listener: () => void) {
     this.commitListeners.add(listener);
@@ -104,8 +108,26 @@ export class OrdersRepository {
   }
   private restore(s:any) {this.orders=s.orders;this.drivers=s.drivers;this.auditHistory=s.audit;this.telemetryHistory=s.telemetry;this.dispatchState=s.dispatch}
   private persistUnified() {
-    new FulfillmentStorage(this.dataDir).commit(this.currentState());this.unified=true;
+    const snapshot = this.currentState();
+    const outbox = this.trackDemoDispatchStages && snapshot.dispatch.demoStageOutbox;
+    if (outbox) {
+      // Some legacy writers call flush outside a transaction. A failed disk write
+      // must never make a new notification visible to a worker already retrying.
+      snapshot.dispatch = {...snapshot.dispatch, demoStageOutbox: {...outbox, events: {...outbox.events}}};
+      captureDispatchStages(snapshot.orders, snapshot.dispatch);
+    }
+    new FulfillmentStorage(this.dataDir).commit(snapshot);
+    if (outbox) this.dispatchState.demoStageOutbox = snapshot.dispatch.demoStageOutbox;
+    this.unified=true;
     this.didCommit();
+  }
+  public enableDispatchStageOutbox() {
+    this.trackDemoDispatchStages = true;
+    if (this.dispatchState.demoStageOutbox) return;
+    this.transaction(() => {
+      this.dispatchState.demoStageOutbox = {activatedAt: Date.now(), events: {}};
+      captureDispatchStages(this.orders, this.dispatchState, true);
+    });
   }
   /** One synchronous writer (server lock). All dispatch/order/driver changes commit in one atomic rename. */
   public transaction<T>(fn:()=>T):T {
@@ -317,6 +339,7 @@ export class OrdersRepository {
     }
     return this.transaction(() => {
       order.prescriptionReview = { ...order.prescriptionReview, ...review };
+      if (review?.status === 'APROBADA' && order.transportConfirmation) this.startReservedPreparation(order);
       return { success: true as const, order };
     });
   }
@@ -366,7 +389,7 @@ export class OrdersRepository {
   // CREACIÓN DE PEDIDO CON RESERVA ATÓMICA
   // ==========================================
 
-  public createOrder(orderData: Order, catalogProducts?: Product[], warehouse?: Store): { success: boolean; order?: Order; error?: string; code?: string } {
+  public createOrder(orderData: Order, catalogProducts?: Product[], warehouse?: Store): { success: boolean; created?: boolean; order?: Order; error?: string; code?: string } {
     if (orderData.creationRequestId) {
       const prior = this.getOrderByCreationRequest(orderData.creationRequestId);
       if (prior) {
@@ -407,7 +430,8 @@ export class OrdersRepository {
         if (!Number.isSafeInteger(availableToSell) || availableToSell < quantity) {
           return {
             success: false,
-            error: `Inventario insuficiente para ${prod.name} en la bodega seleccionada. Disponibles: ${Number.isSafeInteger(availableToSell) ? Math.max(0, availableToSell) : 0}`,
+            code: 'INSUFFICIENT_STOCK',
+            error: `Inventario insuficiente para ${prod.name} (${prod.sku}) en ${orderData.storeName}. Disponibles: ${Number.isSafeInteger(availableToSell) ? Math.max(0, availableToSell) : 0}`,
           };
         }
         reservations.push({ product: prod, before: prod.reservedStockByStore, quantity: currentReserved + quantity });
@@ -473,7 +497,30 @@ export class OrdersRepository {
     }
     this.saveAudit();
 
-    return { success: true, order: orderData };
+    return { success: true, created: true, order: orderData };
+  }
+
+  /** Called inside the reservation, accepted delivery review, or prescription approval transaction. */
+  public startReservedPreparation(order: Order) {
+    if (order.fulfillmentStatus !== 'CONFIRMADO' || order.deliveryReview?.status === 'PENDING') return;
+    const review = order.prescriptionReview?.status;
+    if (review === 'PENDIENTE_REVISION' || review === 'RECHAZADA' || (order.items.some(item => item.requiresPrescription) && review !== 'APROBADA')) return;
+    const deliveries = order.childShipments?.length ? order.childShipments : [order];
+    const confirmedAt = order.timestamps.confirmedAt ?? new Date().toISOString();
+    order.timestamps.confirmedAt = confirmedAt;
+    for (const delivery of deliveries) {
+      if (delivery.fulfillmentStatus !== 'CONFIRMADO') continue;
+      delivery.timestamps.confirmedAt ??= confirmedAt;
+      const result = this.transitionStatus(order.id, 'EN_ALISTAMIENTO', { role: 'SISTEMA' }, {
+        shipmentId: 'shipmentId' in delivery ? delivery.shipmentId : undefined,
+        reason: 'Inventario reservado en la sede. Alistamiento iniciado.',
+      });
+      if (!result.success) throw new Error(result.error);
+      delivery.automaticPreparation = true;
+    }
+    if (order.childShipments?.length && deliveries[0].timestamps.prepStartedAt) {
+      order.timestamps.prepStartedAt ??= deliveries[0].timestamps.prepStartedAt;
+    }
   }
 
   // ==========================================
@@ -488,6 +535,7 @@ export class OrdersRepository {
       shipmentId?: string;
       reason?: string;
       deliveryCode?: string;
+      effectiveAt?: number;
       catalogProducts?: Product[];
       notes?: string;
     }
@@ -503,7 +551,7 @@ export class OrdersRepository {
       (order.prescriptionReview?.status === 'PENDIENTE_REVISION' || order.prescriptionReview?.status === 'RECHAZADA')) {
       return { success: false, code: 409, error: 'La fórmula veterinaria requiere aprobación antes de preparar o despachar el pedido.' };
     }
-    const nowIso = new Date().toISOString();
+    const nowIso = new Date(options?.effectiveAt ?? Date.now()).toISOString();
 
     // -------------------------------------------------------------
     if(order.isSplitOrder && order.childShipments?.length && !shipmentId) return {success:false,code:400,error:'Gestiona cada entrega por separado; el estado principal se calcula al completar todas.'};
@@ -541,7 +589,7 @@ export class OrdersRepository {
             code: 403,
           };
         }
-        if (currentStatus !== 'PENDIENTE_CONFIRMACION' && currentStatus !== 'CONFIRMADO') {
+        if (!customerMayCancelDelivery(child)) {
           return {
             success: false,
             error: 'No se puede cancelar el envío una vez iniciado el alistamiento o despacho.',
@@ -681,7 +729,7 @@ export class OrdersRepository {
           code: 403,
         };
       }
-      if (currentStatus !== 'PENDIENTE_CONFIRMACION' && currentStatus !== 'CONFIRMADO') {
+      if (!customerMayCancelDelivery(order)) {
         return {
           success: false,
           error: 'No se puede cancelar el pedido: la orden ya se encuentra en preparación o ruta.',
@@ -921,10 +969,11 @@ export class OrdersRepository {
   public confirmPickup(
     orderId: string,
     actor: OrderActor,
-    shipmentId?: string
+    shipmentId?: string,
+    effectiveAt?: number,
   ): { success: boolean; order?: Order; childShipment?: ChildShipment; error?: string; code?: number } {
     return this.transitionStatus(orderId, 'EN_CAMINO', actor, {
-      shipmentId,
+      shipmentId, effectiveAt,
       reason: 'Recogida física verificada en bodega con precintos intactos. Inicio de recorrido.',
     });
   }
@@ -938,13 +987,49 @@ export class OrdersRepository {
     deliveryCode: string,
     actor: OrderActor,
     shipmentId?: string,
-    catalogProducts?: Product[]
+    catalogProducts?: Product[],
+    effectiveAt?: number,
   ): { success: boolean; order?: Order; childShipment?: ChildShipment; error?: string; code?: number } {
     return this.transitionStatus(orderId, 'ENTREGADO', actor, {
-      shipmentId,
+      shipmentId, effectiveAt,
       deliveryCode,
       catalogProducts,
       reason: 'Entrega física completada y verificada mediante PIN secreto de 4 dígitos suministrado por el cliente.',
+    });
+  }
+
+  public completeDemoInventoryDelivery(orderId: string, actor: OrderActor) {
+    if (actor.role !== 'ADMINISTRADOR') {
+      return { success: false, code: 403, error: 'Solo Coordinación puede simular esta entrega.' };
+    }
+    const order = this.orders.find(candidate => candidate.id === orderId);
+    if (!order || !isDemoInventoryDeliveryOrder(order)) {
+      return { success: false, code: 404, error: 'Pedido de prueba no disponible.' };
+    }
+    if (order.fulfillmentStatus === 'ENTREGADO' && order.deliveryReview?.status === 'SIMULATED') {
+      return { success: true, order };
+    }
+    if (order.fulfillmentStatus !== 'PENDIENTE_CONFIRMACION' || order.deliveryReview?.status !== 'PENDING' ||
+        Object.values(this.dispatchState.runs).some(run => run.orderId === order.id)) {
+      return { success: false, code: 409, error: 'El pedido de prueba debe estar pendiente de confirmación y sin despacho.' };
+    }
+    const review = order.deliveryReview;
+    return this.transaction(() => {
+      const timestamp = new Date().toISOString();
+      const entry: OrderStatusHistoryEntry = {
+        id: `HIST-${order.id}-demo-delivery`, orderId: order.id,
+        previousStatus: order.fulfillmentStatus, newStatus: 'ENTREGADO',
+        timestamp, actor,
+        reason: 'Entrega simulada sin cobro para comprobar el descuento de inventario.',
+        metadata: { simulated: true },
+      };
+      order.fulfillmentStatus = 'ENTREGADO';
+      order.timestamps.deliveredAt = timestamp;
+      order.deliveryReview = { ...review, status: 'SIMULATED' };
+      (order.statusHistory ??= []).push(entry);
+      this.auditHistory.push(entry);
+      // El inventario se calcula desde el estado persistido del pedido.
+      return { success: true, order };
     });
   }
 

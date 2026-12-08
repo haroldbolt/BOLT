@@ -6,7 +6,7 @@ import { ProductImage } from '../common/ProductImage';
 export type ConfirmationOrder = Pick<Order,
   'id' | 'orderNumber' | 'purchaseCode' | 'fulfillmentStatus' | 'deliveryReview' |
   'deliveryMode' | 'scheduledWindow' | 'estimatedDeliveryMinutes' | 'deliveryAddress' |
-  'items' | 'totals' | 'payment' | 'demoCustomerCheckout'>;
+  'items' | 'totals' | 'payment' | 'demoCustomerCheckout'> & Partial<Pick<Order, 'storeName'>>;
 
 interface Props {
   order: ConfirmationOrder;
@@ -30,7 +30,7 @@ export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
   const unconfirmedTotal = pending || order.deliveryReview?.status === 'PENDING';
   const title = cancelled ? 'Pedido cancelado' : pending ? 'Recibimos tu pedido' : delivered ? 'Pedido entregado' : '¡Pedido confirmado!';
   const description = cancelled ? 'Consulta los detalles de la cancelación en tu pedido.'
-    : order.demoCustomerCheckout ? 'Consulta la reserva en Suba y el despacho simulado con este mismo número de pedido.'
+    : order.demoCustomerCheckout ? `Consulta la reserva en ${order.storeName || 'la sede asignada'} con este mismo número de pedido.`
     : pending ? 'La sede confirmará la entrega contigo.'
     : delivered ? 'Gracias por comprar en Bolt Pets.' : 'Consulta el avance de tu entrega desde el seguimiento.';
   const StatusIcon = cancelled ? X : pending ? Clock3 : Check;
@@ -40,7 +40,7 @@ export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
     : order.deliveryMode === 'TURBO' ? 'Entrega Turbo' : 'Entrega';
   const scheduled = order.deliveryMode === 'PROGRAMADO' ? order.scheduledWindow : undefined;
   const waitingForTurbo = (order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO') &&
-    (order.fulfillmentStatus === 'CONFIRMADO' || order.fulfillmentStatus === 'EN_ALISTAMIENTO');
+    ['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(order.fulfillmentStatus);
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 pb-10 pt-5 text-slate-950 sm:px-6 sm:pt-9">
@@ -120,7 +120,7 @@ export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
                 <div className="mt-2 text-sm text-slate-700">
                   <p className="font-semibold text-slate-800">{mode}</p>
                   {scheduled && <p>{scheduled.dateLabel} · {scheduled.displayWindowShort || scheduled.displayWindow}</p>}
-                  {waitingForTurbo && <p>El Tiempo Turbo comenzará cuando la sede marque tu pedido como listo.</p>}
+                  {waitingForTurbo && <p>Hora estimada de llegada por confirmar.</p>}
                 </div>
               )}
               {order.deliveryAddress.address && (

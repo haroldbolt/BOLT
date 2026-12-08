@@ -25,10 +25,11 @@ assert.throws(() => createDemoGateway({ origin: 'http://public.example', passwor
 assert.throws(() => createDemoGateway({ origin: 'https://demo.example/path', password, sessionKey: key, upstreamPort }));
 assert.throws(() => createDemoGateway({ origin: 'https://demo.example', password: 'short', sessionKey: key, upstreamPort }));
 const origin = 'https://demo.example';
-const gateway = createDemoGateway({ origin, password, sessionKey: key, upstreamPort });
+const config = { origin, password, sessionKey: key, upstreamPort };
+const gateway = createDemoGateway({ ...config, cargoTrackingPreview: true });
 const port = await listen(gateway);
-const request = (url, options = {}) => new Promise((resolve, reject) => {
-  const req = http.request({ hostname: '127.0.0.1', port, path: url, method: options.method || 'GET', headers: { Host: 'demo.example', ...options.headers } }, res => {
+const request = (url, options = {}, portOverride = port) => new Promise((resolve, reject) => {
+  const req = http.request({ hostname: '127.0.0.1', port: portOverride, path: url, method: options.method || 'GET', headers: { Host: 'demo.example', ...options.headers } }, res => {
     let body = ''; res.on('data', chunk => body += chunk); res.on('end', () => resolve({ status: res.statusCode, text: async () => body, headers: { get: name => Array.isArray(res.headers[name]) ? res.headers[name].join('; ') : res.headers[name] } }));
   });
   req.on('error', reject); req.end(options.body?.toString());
@@ -47,6 +48,28 @@ try {
   const cookie = setCookie.split(';')[0];
   const reviewPage=await (await request('/__demo', { headers: { Cookie: cookie } })).text();
   assert.match(reviewPage, /SIMULACIÓN/);
+  assert.ok(reviewPage.includes('href="/demo/seguimiento-cargo"'));
+  const cargoPreviewPage = '/demo/seguimiento-cargo';
+  const cargoPreviewApi = '/api/v1/simulation/seguimiento-cargo';
+  assert.match(await (await request(cargoPreviewPage)).text(), /Clave de la reunión/);
+  assert.equal((await request(cargoPreviewApi)).status, 401);
+  for (const preview of [cargoPreviewPage, cargoPreviewApi]) {
+    const allowed = await request(preview, { headers: { Cookie: cookie } });
+    assert.equal(allowed.status, 200);
+    assert.match(allowed.headers.get('cache-control'), /no-store/);
+    const post = await request(preview, { method: 'POST', headers: { Origin: origin, Cookie: cookie } });
+    assert.equal(post.status, 405);
+  }
+  const disabled = createDemoGateway(config);
+  const disabledPort = await listen(disabled);
+  try {
+    for (const path of [cargoPreviewPage, cargoPreviewApi]) {
+      const closed = await request(path, { headers: { Cookie: cookie } }, disabledPort);
+      assert.equal(closed.status, 404);
+    }
+  } finally {
+    disabled.closeAllConnections(); disabled.close();
+  }
   assert.match(reviewPage, /href="\/cuenta"/);
   assert.match(reviewPage, /href="\/demo\/pedido-suba"/);
   assert.match(reviewPage, /href="\/admin\/nuevo\/"/);
@@ -73,6 +96,9 @@ try {
     ['/operacion?tab=DESPACHOS', '/admin/nuevo/?view=dispatch'],
     ['/admin?view=scheduled&sede=HUB_SUBA&pedido=BP-000014&redirect=https://evil.example', '/admin/nuevo/?view=scheduled&sede=HUB_SUBA&pedido=BP-000014'],
     ['/demo/pedido-suba', '/demo/pedido-suba'],
+    ['/demo/seguimiento-cargo', '/demo/seguimiento-cargo'],
+    ['/demo/efectivo', '/demo/efectivo'],
+    ['/demo/efectivo-suba', '/demo/efectivo-suba'],
     ['/pedido/ORD-fixture', '/pedido/ORD-fixture'],
   ]) {
     const entry = await request(path);

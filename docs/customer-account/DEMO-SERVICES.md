@@ -44,7 +44,11 @@ El state de Apple lleva SameSite=None/Secure, necesario para su retorno POST; la
 
 ## Activación y verificación final
 
-No establecer `BOLT_LEGAL_APPROVED_VERSION` hasta que la empresa apruebe esa versión exacta y complete la revisión pendiente. La implementación no elimina ese bloqueo para aparentar un registro operativo. Los textos son borradores; configurar servicios no equivale a revisión jurídica. Antes de aprobarlos se debe actualizar su inventario de proveedores con los servicios de demo que ya están configurados (PostgreSQL/Railway, Google y Resend), precisar los contratos y países aplicables y emitir la versión legal correspondiente; Apple sigue pendiente. La empresa confirmó que la revisión continúa pendiente.
+El alta para la prueba privada de BOLT demo reunión se autorizó para `2026-12-07-demo-1`. El servidor exige el modo de cuentas de demo y que `BOLT_LEGAL_APPROVED_VERSION` coincida con esa versión. La protección de entrada de la reunión sigue aplicando.
+
+Railway aloja PostgreSQL en la región `sfo`. Google verifica la identidad y Resend entrega los mensajes de verificación y recuperación. Se consultaron las condiciones públicas de los tres proveedores para ajustar el texto que verá el participante. [Tratamiento de datos en Railway](https://railway.com/legal/dpa) · [Privacidad de Google](https://policies.google.com/privacy?hl=es) · [Tratamiento de datos en Resend](https://resend.com/legal/dpa)
+
+La cuenta se usa durante el ensayo y se solicita su eliminación al terminar mediante Mi cuenta. La revisión de las condiciones para la operación comercial se gestiona en su propia versión.
 
 Comprobar en HTTPS con el titular presente:
 
@@ -60,6 +64,14 @@ Las pruebas de protocolos firmados y correo HTTP simulado no se presentan como p
 ## Reversión
 
 Conservar el volumen de operaciones, PostgreSQL y el secreto estable. Desactivar nuevos registros y proveedores mediante configuración, manteniendo el backend que entiende propietarios de pedidos existentes. No volver a una versión que descarte cookies o `customerAccountId` para cuentas con compras sin un plan de acceso compatible. No restaurar una copia antigua sobre datos posteriores.
+
+
+### Actualización del esquema de cuentas en la demo privada del PR 40
+
+1. En Railway selecciona **BOLT demo reunión → demo → bolt-demo**. El servicio necesita su volumen habitual y la conexión privada de `bolt_customer_app` a `bolt_customers_demo`. Conserva el identificador del despliegue anterior y comprueba que el volumen disponga de espacio para la copia.
+2. Para el paso de versión 1 a 2, despliega esta rama con `BOLT_DEMO_CUSTOMER_DB_ACTION=upgrade`. Antes de cambiar las políticas, el proceso toma una copia completa, la restaura en un PostgreSQL temporal y guarda el archivo con permisos privados. El comprobante queda asociado a la transición. Un fallo detiene la actualización.
+3. Verifica el mensaje de copia restaurada, el resultado de la transición y la respuesta de `/__demo/health`. Comprueba el acceso privado de Cliente y Admin y la configuración de cuentas. Deja vacía `BOLT_DEMO_CUSTOMER_DB_ACTION` después del éxito. La copia contiene datos privados de cuentas y debe permanecer en el almacenamiento restringido.
+4. Para volver al lector de versión 1, detén la atención desde el lector de versión 2 y arranca el mantenimiento de esta rama con `BOLT_DEMO_CUSTOMER_DB_ACTION=rollback`. Verifica la reversión a versión 1 antes de volver a desplegar el código anterior y dejar vacía la variable. El proceso comprueba la copia y revierte las políticas y los metadatos de la transición sobre las filas actuales. Así se conservan altas y cambios posteriores. Si la estructura cambió o la copia falla su validación, detén la reversión y revisa el comprobante.
 
 ## Fuentes oficiales consultadas
 

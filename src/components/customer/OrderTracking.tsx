@@ -4,11 +4,12 @@ import type { FulfillmentStatus, Order } from '../../types';
 import type { CustomerTracking, TrackingStage } from '../../types/customerTracking';
 import type { PublicDispatch } from '../../lib/dispatchClient';
 import { BUSINESS } from '../../customer/legal';
+import { useCustomer } from '../../customer/client';
 import { api } from '../../lib/api';
 import { OrderDeliveryTime } from './OrderDeliveryTime';
 import { formatCOP, formatTimeBogota } from '../../lib/formatters';
 import { pushService } from '../../lib/notifications';
-import { LiveDeliveryMap } from './LiveDeliveryMap';
+import { CargoTrackingView, DeliveryMap } from './CargoTrackingView';
 import { OrderEntrancePhoto } from './OrderEntrancePhoto';
 import { PendingDeliveryReceipt } from './PendingDeliveryReceipt';
 import { WarehouseSummary } from './WarehouseSummary';
@@ -25,8 +26,8 @@ type Snapshot = { order: Order; tracking: CustomerTracking; receivedAt: number }
 const headings: Record<FulfillmentStatus, string> = {
   PENDIENTE_CONFIRMACION: 'Recibimos tu solicitud',
   CONFIRMADO: 'Tu pedido está confirmado',
-  EN_ALISTAMIENTO: 'Preparando tu pedido…',
-  LISTO_PARA_DESPACHO: 'Tu pedido está listo para recoger',
+  EN_ALISTAMIENTO: 'Tu pedido está en preparación',
+  LISTO_PARA_DESPACHO: 'Tu pedido está preparado para recoger',
   REPARTIDOR_ASIGNADO: 'Ya tienes repartidor',
   EN_CAMINO: 'Tu pedido está en camino',
   ENTREGADO: '¡Tu pedido fue entregado!',
@@ -37,7 +38,7 @@ const headings: Record<FulfillmentStatus, string> = {
 const stages: { label: string; time: TrackingStage }[] = [
   { label: 'Confirmado', time: 'confirmedAt' },
   { label: 'En preparación', time: 'prepStartedAt' },
-  { label: 'Listo para recoger', time: 'prepCompletedAt' },
+  { label: 'Preparado para recoger', time: 'prepCompletedAt' },
   { label: 'Repartidor asignado', time: 'assignedAt' },
   { label: 'En camino', time: 'pickedUpAt' },
   { label: 'Entregado', time: 'deliveredAt' },
@@ -63,15 +64,45 @@ function clientPhone(value?: string) {
   return /^3\d{9}$/.test(digits) ? '57' + digits : /^573\d{9}$/.test(digits) ? digits : null;
 }
 
-export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = false, onViewSummary }: OrderTrackingProps) {
+function demoTrackingKey(orderId: string) {
+  return 'bolt-demo-tracking-start:' + orderId;
+}
+
+function readDemoTrackingStart(orderId: string) {
+  try {
+    const startedAt = Number(sessionStorage.getItem(demoTrackingKey(orderId)));
+    return Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function OrderTracking(props: OrderTrackingProps) {
+  const { user } = useCustomer();
+  // Drop private in-memory snapshots immediately when the order or viewing identity changes.
+  return <TrackingSession key={JSON.stringify([props.orderId, !!props.adminView, !!props.guestOnly, user?.id])} {...props} />;
+}
+
+function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false, onViewSummary }: OrderTrackingProps) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [now, setNow] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const [startingDemo, setStartingDemo] = useState(false);
+  const demoStart = useRef<{ orderId: string; startedAt: number } | null>(null);
+  const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
   const requestVersion = useRef(0);
   const currentRequest = useRef<number | undefined>(undefined);
+  const retryDelay = useRef(0);
+  const retryAt = useRef(0);
+
+  const order = snapshot?.order.id === orderId ? snapshot.order : null;
+  const shipments = order?.isSplitOrder ? order.childShipments ?? [] : [];
+  const child = shipments[activeIndex];
+  const tracking = order && snapshot && snapshot.tracking.shipmentId === child?.shipmentId ? snapshot.tracking : null;
+  const terminalSelection = tracking?.status === 'ENTREGADO' || tracking?.status === 'CANCELADO';
 
   const load = useCallback(async (replace = false) => {
     if (!replace && currentRequest.current !== undefined) return;
@@ -81,13 +112,18 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
       const order = await api.getOrder(orderId, !adminView);
       if (version !== requestVersion.current) return;
       const shipmentId = order.isSplitOrder ? order.childShipments?.[activeIndex]?.shipmentId : undefined;
-      const tracking = await api.getTracking(orderId, shipmentId, !adminView);
+      const demoStartedAt = order.demoTrackingPreview
+        ? (demoStart.current?.orderId === orderId ? demoStart.current.startedAt : readDemoTrackingStart(orderId))
+        : undefined;
+      const tracking = await api.getTracking(orderId, shipmentId, !adminView, demoStartedAt);
       if (version !== requestVersion.current) return;
       const received = { order, tracking, receivedAt: performance.now() };
       setSnapshot(received);
       setNow(getClockTime(received));
       setLoadError('');
-      if (!adminView) {
+      retryDelay.current = 0;
+      retryAt.current = 0;
+      if (!adminView && !order.demoTrackingPreview) {
         pushService.notifyWarehouseAssignment(order);
         pushService.notifyFulfillmentChange(order);
         pushService.notifyDispatchEvents(order);
@@ -97,29 +133,45 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
       const status = (error as { status?: number })?.status;
       if (status === 401 || status === 403 || status === 404) setSnapshot(null);
       setLoadError(error instanceof Error ? error.message : 'No se pudo consultar el seguimiento.');
+      retryDelay.current = Math.min(30_000, Math.max(5000, retryDelay.current * 2));
+      retryAt.current = performance.now() + retryDelay.current;
     } finally {
       if (currentRequest.current === version) currentRequest.current = undefined;
     }
   }, [orderId, activeIndex, guestOnly, adminView]);
 
   useEffect(() => {
+    if (terminalSelection) return;
     void load(true);
+    const poll = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false && performance.now() >= retryAt.current) void load();
+    };
     const unsubscribe = guestOnly && !adminView
-      ? api.subscribeOrderChanges(orderId, () => { if (document.visibilityState === 'visible') void load(true); })
+      ? api.subscribeOrderChanges(orderId, poll)
       : undefined;
-    const refresh = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load();
-    }, 5000);
-    const visibility = () => { if (document.visibilityState === 'visible') void load(); };
-    document.addEventListener('visibilitychange', visibility);
+    const refresh = window.setInterval(poll, 5000);
+    document.addEventListener('visibilitychange', poll);
     return () => {
       ++requestVersion.current;
       currentRequest.current = undefined;
       unsubscribe?.();
       window.clearInterval(refresh);
-      document.removeEventListener('visibilitychange', visibility);
+      document.removeEventListener('visibilitychange', poll);
     };
-  }, [load, guestOnly, adminView, orderId]);
+  }, [load, guestOnly, adminView, orderId, terminalSelection]);
+
+  useEffect(() => {
+    const connection = () => {
+      setOffline(navigator.onLine === false);
+      if (navigator.onLine && !terminalSelection && document.visibilityState === 'visible') void load();
+    };
+    window.addEventListener('online', connection);
+    window.addEventListener('offline', connection);
+    return () => {
+      window.removeEventListener('online', connection);
+      window.removeEventListener('offline', connection);
+    };
+  }, [load, terminalSelection]);
 
   useEffect(() => {
     if (!snapshot || ['ENTREGADO', 'CANCELADO'].includes(snapshot.tracking.status) ||
@@ -133,13 +185,21 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
     };
   }, [snapshot]);
 
-  const order = snapshot?.order.id === orderId ? snapshot.order : null;
-  const shipments = order?.isSplitOrder ? order.childShipments ?? [] : [];
-  const child = shipments[activeIndex];
-  const tracking = order && snapshot && snapshot.tracking.shipmentId === child?.shipmentId ? snapshot.tracking : null;
+  const approvedDemo = order?.demoTrackingPreview === true;
+  const demoRunning = approvedDemo && tracking?.timing.source === 'SIMULATION';
+
+  const startDemoTracking = async () => {
+    if (!approvedDemo || startingDemo) return;
+    const startedAt = Date.parse(tracking?.timing.serverTime ?? '');
+    if (!Number.isSafeInteger(startedAt) || startedAt <= 0) return;
+    setStartingDemo(true);
+    demoStart.current = { orderId, startedAt };
+    try { sessionStorage.setItem(demoTrackingKey(orderId), String(startedAt)); } catch { /* The view keeps the timestamp in memory. */ }
+    try { await load(true); } finally { setStartingDemo(false); }
+  };
 
   const cancel = async () => {
-    if (!order) return;
+    if (!order || approvedDemo) return;
     setCancelling(true);
     setCancelError(null);
     try {
@@ -154,8 +214,9 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
   if (!order) return <Container className="min-h-screen bg-slate-50 p-6 text-slate-900">
     <div className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-5">
       <h1 className="text-lg font-bold">{adminView ? 'Seguimiento del pedido' : 'Seguimiento de tu pedido'}</h1>
-      <p className="mt-2 text-sm text-slate-600" role={loadError ? 'alert' : 'status'}>{loadError || 'Cargando los detalles de tu entrega…'}</p>
-      {loadError && <div className="mt-3 flex flex-wrap gap-3 text-sm font-semibold text-red-700">
+      <p className="mt-2 text-sm text-slate-600" role={loadError ? 'alert' : 'status'}>{offline
+        ? 'Sin conexión. Vuelve a conectarte para consultar tu entrega.' : loadError || 'Cargando los detalles de tu entrega…'}</p>
+      {(loadError || offline) && <div className="mt-3 flex flex-wrap gap-3 text-sm font-semibold text-red-700">
         <button type="button" onClick={() => void load(true)} className="min-h-11 underline">Reintentar</button>
         {!adminView && <a href="/recuperar-seguimiento" className="inline-flex min-h-11 items-center underline">Recuperar seguimiento privado</a>}
       </div>}
@@ -163,7 +224,24 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
     </div>
   </Container>;
 
-  if (!adminView && order.deliveryReview?.status === 'PENDING') return <PendingDeliveryReceipt order={order} onBack={onBack}
+  if (!adminView && approvedDemo && !demoRunning) return <main className="min-h-dvh bg-slate-50 p-4 text-slate-950 sm:p-8">
+    <section className="mx-auto max-w-xl space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+      <div className="flex flex-wrap justify-between gap-2">
+        <button type="button" onClick={onBack} className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-red-800">
+          <ArrowLeft className="size-4" aria-hidden="true" /> Volver a BOLT</button>
+        {onViewSummary && <button type="button" onClick={() => onViewSummary(order)} className="min-h-11 rounded-full border border-slate-200 px-3 text-sm font-bold">Resumen</button>}
+      </div>
+      <p className="text-sm font-semibold text-slate-600">Pedido {order.purchaseCode || order.orderNumber}</p>
+      <h1 className="text-2xl font-black">Recorrido de prueba aprobado</h1>
+      <p className="text-sm text-slate-700">Sigue una recogida y un trayecto simulados de cuatro minutos. Cobro de la prueba: {formatCOP(0)}.</p>
+      <button type="button" onClick={() => void startDemoTracking()} disabled={startingDemo || !tracking?.timing.serverTime}
+        className="min-h-11 rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-50">
+        {startingDemo ? 'Iniciando…' : 'Iniciar recorrido de prueba'}</button>
+      {loadError && <p role="alert" className="text-sm text-red-800">{loadError}</p>}
+    </section>
+  </main>;
+
+  if (!adminView && !approvedDemo && (order.deliveryReview?.status === 'PENDING' || order.deliveryReview?.status === 'SIMULATED')) return <PendingDeliveryReceipt order={order} onBack={onBack}
     onViewSummary={onViewSummary && (() => onViewSummary(order))}
     onRefresh={() => void load(true)} onCancel={() => void cancel()} cancelling={cancelling} error={cancelError} />;
 
@@ -173,11 +251,12 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
   const incident = status === 'CON_INCIDENCIA';
   const terminal = done || cancelled;
   const timing = tracking?.timing;
+  const canCancel = tracking && (tracking.canCancel ?? (status === 'PENDIENTE_CONFIRMACION' || status === 'CONFIRMADO'));
   const mode = tracking?.deliveryMode ?? order.deliveryMode;
   const dispatches: PublicDispatch[] = (order as Order & { dispatches?: PublicDispatch[] }).dispatches ?? [];
-  const dispatch = dispatches.find(entry => entry.shipmentId === child?.shipmentId);
+  const dispatch = approvedDemo ? undefined : dispatches.find(entry => entry.shipmentId === child?.shipmentId);
   const driver = tracking?.driver;
-  const contact = status === 'REPARTIDOR_ASIGNADO' || status === 'EN_CAMINO' ? clientPhone(driver?.phone) : null;
+  const contact = !approvedDemo && (status === 'REPARTIDOR_ASIGNADO' || status === 'EN_CAMINO') ? clientPhone(driver?.phone) : null;
   const locationAt = tracking?.lastLocationAt;
   const telemetry = tracking?.telemetry;
   const fresh = status === 'EN_CAMINO' && tracking?.locationStatus === 'LIVE' && telemetry &&
@@ -186,7 +265,7 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
   const provider = dispatch?.driverConfirmed ? dispatch.provider : null;
   const items = child?.items ?? order.items;
   const cashToCollect = dispatch?.cashToCollect ?? child?.cashToCollect ?? order.payment.cashToCollect ?? 0;
-  const pin = tracking?.secretDeliveryCode;
+  const pin = approvedDemo ? undefined : tracking?.secretDeliveryCode;
   const focusedStep = stepByStatus[status] ?? -1;
   const recordedStep = stages.reduce((last, stage, index) => timing?.stages[stage.time] ? index : last, -1);
   const progress = Math.max(focusedStep, recordedStep);
@@ -215,10 +294,18 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
                 {order.demoCustomerCheckout ? 'Prueba sin cobro' : 'Simulación'}
               </span>}
             </div>
-            <h1 aria-live="polite" className="text-2xl font-black leading-tight tracking-tight sm:text-3xl">{headings[status]}</h1>
+            <h1 aria-live="polite" className="text-2xl font-black leading-tight tracking-tight sm:text-3xl">{approvedDemo
+              ? done ? 'Recorrido de prueba completado' : 'Tu pedido de prueba está en camino'
+              : headings[status]}</h1>
+            {approvedDemo && <p className="mt-2 text-sm font-semibold text-slate-700">Cobro de la prueba: {formatCOP(0)}</p>}
             {dispatch?.code && shipments.length > 1 && <p className="mt-1 text-sm text-slate-600">Despacho {dispatch.code}</p>}
             <OrderDeliveryTime mode={mode} status={status} timing={timing} scheduledWindow={tracking?.scheduledWindow} now={now} />
-            {loadError && <p role="status" className="mt-2 text-sm text-amber-900">No se pudo actualizar. Mostramos el último estado disponible.</p>}
+            {approvedDemo && done && <button type="button" onClick={() => void startDemoTracking()} disabled={startingDemo}
+              className="mt-3 min-h-11 rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-50">
+              {startingDemo ? 'Iniciando…' : 'Repetir recorrido de prueba'}</button>}
+            {(loadError || offline) && <p role="status" className="mt-2 text-sm text-amber-900">
+              {offline ? 'Sin conexión.' : 'No se pudo actualizar.'} Mostramos el último estado disponible.
+            </p>}
           </section>
 
           {shipments.length > 1 && <nav className="flex flex-wrap gap-2" aria-label="Entregas de este pedido">
@@ -251,16 +338,20 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
         </div>
 
         <div className="min-w-0 space-y-4">
-          <LiveDeliveryMap key={child?.shipmentId ?? order.id}
-            origin={tracking?.origin}
-            destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking?.destination.coordinates }}
+          {!tracking ? <p role="status" className="rounded-2xl bg-white p-4 text-sm">Consultando esta entrega…</p>
+          : tracking.cargoLocation ? <CargoTrackingView key={child?.shipmentId ?? order.id} status={status} cargoLocation={tracking.cargoLocation}
+            locationMaxAgeSeconds={tracking.locationMaxAgeSeconds} serverTime={tracking.timing.serverTime} offline={offline}
+            origin={tracking.origin} destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking.destination.coordinates }} />
+          : <DeliveryMap key={child?.shipmentId ?? order.id}
+            origin={tracking.origin}
+            destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking.destination.coordinates }}
             route={fresh ? tracking?.trail : undefined}
             inTransit={status === 'EN_CAMINO'}
             courier={fresh ? { coordinates: { lat: telemetry.latitude, lng: telemetry.longitude }, updatedAt: telemetry.timestamp, freshness: 'live' }
-              : stale ? { updatedAt: locationAt, freshness: 'stale' } : null} />
+              : stale ? { updatedAt: locationAt, freshness: 'stale' } : null} />}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="flex items-start gap-1.5 text-sm text-slate-600"><MapPin className="mt-0.5 size-4 shrink-0" aria-hidden="true" />{order.deliveryAddress.address}</p>
-            <button type="button" onClick={() => void load(true)} className="inline-flex min-h-11 items-center gap-2 px-1 text-sm font-bold text-red-800">
+            <button type="button" onClick={() => void load()} className="inline-flex min-h-11 items-center gap-2 px-1 text-sm font-bold text-red-800">
               <RefreshCw className="size-4" aria-hidden="true" /> Actualizar</button>
           </div>
 
@@ -289,7 +380,7 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
 
       <section aria-label="Detalles del pedido" className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <WarehouseSummary order={order} />
-        <OrderEntrancePhoto orderId={order.id} audience={adminView ? 'admin' : 'customer'} />
+        {!approvedDemo && <OrderEntrancePhoto orderId={order.id} audience={adminView ? 'admin' : 'customer'} />}
         <h2 className="mt-3 font-bold">{child ? 'Productos de esta entrega' : 'Productos del pedido'}</h2>
         <ul className="mt-1 divide-y divide-slate-100 text-sm">
           {items.map(item => <li key={item.productId} className="flex flex-wrap items-start justify-between gap-2 py-2">
@@ -300,11 +391,11 @@ export function OrderTracking({ orderId, onBack, guestOnly = false, adminView = 
         {tracking?.cargo && <p className="mt-1 text-sm text-slate-600">Peso con embalaje: {new Intl.NumberFormat('es-CO').format(tracking.cargo.grossWeightGrams / 1000)} kg</p>}
         {handoffLabel && <p className="mt-2 text-sm text-slate-700">{handoffLabel}</p>}
         {order.deliveryAddress.details && <p className="mt-2 break-words text-sm text-slate-700">Instrucciones: {order.deliveryAddress.details}</p>}
-        {order.totals.tip > 0 && <p className="mt-2 text-sm text-slate-700">Propina del pedido: {formatCOP(order.totals.tip)}</p>}
-        {(order.demoCustomerCheckout || cashToCollect > 0) && <p className="mt-2 text-sm font-semibold">
+        {!approvedDemo && order.totals.tip > 0 && <p className="mt-2 text-sm text-slate-700">Propina del pedido: {formatCOP(order.totals.tip)}</p>}
+        {!approvedDemo && (order.demoCustomerCheckout || cashToCollect > 0) && <p className="mt-2 text-sm font-semibold">
           {order.demoCustomerCheckout ? 'Total a cobrar' : 'Pago contra entrega'}: {formatCOP(cashToCollect)}</p>}
-        <div className="mt-3 flex justify-between border-t border-slate-100 pt-3 font-bold"><span>{order.demoCustomerCheckout ? 'Total de prueba' : 'Total del pedido'}</span><span>{formatCOP(order.totals.total)}</span></div>
-        {!adminView && (status === 'PENDIENTE_CONFIRMACION' || status === 'CONFIRMADO') && <button type="button" disabled={cancelling}
+        {!approvedDemo && <div className="mt-3 flex justify-between border-t border-slate-100 pt-3 font-bold"><span>{order.demoCustomerCheckout ? 'Total de prueba' : 'Total del pedido'}</span><span>{formatCOP(order.totals.total)}</span></div>}
+        {!adminView && !approvedDemo && canCancel && <button type="button" disabled={cancelling}
           onClick={() => void cancel()} className="mt-3 min-h-11 rounded-xl border border-red-200 px-3 text-sm font-bold text-red-800">
           {cancelling ? 'Cancelando…' : child ? 'Cancelar esta entrega' : 'Cancelar pedido'}</button>}
         {cancelError && <p role="alert" className="mt-2 text-sm text-red-800">{cancelError}</p>}

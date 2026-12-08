@@ -1,4 +1,5 @@
 import { isBoltSplitDeployment } from '../../lib/backendRequest';
+import { TURBO_TERMS_URL } from '../../customer/legal';
 import type { CatalogSection } from '../../lib/brandDirectory';
 import { CustomerCategoryNav } from './CustomerCategoryNav';
 import './TurboHeader.css';
@@ -126,14 +127,16 @@ export const Header: React.FC<HeaderProps> = ({
   const hasValidWindow = selectedScheduledWindow && deliveryQuote?.scheduledSlots.some(slot =>
     slot.slotId === selectedScheduledWindow.slotId && slot.date === selectedScheduledWindow.date &&
     slot.availableCapacity > 0 && !slot.cutoffPassed);
-  const eta = deliveryQuote?.estimatedMinutes;
-  const showEta = deliveryState === 'turbo' && typeof eta === 'number' && eta > 0;
+  const roadSeconds = deliveryQuote?.etaComponents?.roadTravelSeconds;
+  const turboMinutes = deliveryState === 'turbo' && typeof roadSeconds === 'number' && Number.isFinite(roadSeconds) && roadSeconds >= 0
+    ? Math.max(1, Math.ceil(roadSeconds / 60))
+    : null;
   const deliveryLabels: Record<DeliveryState, string> = {
     address: 'Confirma tu dirección para ver las entregas',
     checking: 'Consultando opciones de entrega…',
     outside: COVERAGE_NOTICE.title,
     scheduled: 'Envío programado',
-    turbo: showEta ? 'Entrega en' : 'Turbo disponible',
+    turbo: turboMinutes === null ? 'Turbo disponible' : 'Turbo',
     unavailable: 'Entrega no disponible',
   };
 
@@ -208,7 +211,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="absolute right-0 mt-2 w-60 bg-white text-slate-800 rounded-3xl shadow-2xl border border-slate-100 py-2.5 z-50 text-sm">
                     <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
                       <div>
-                        <p className="font-extrabold text-slate-900 leading-tight">{customerIdentity?.name || (customerIdentity ? 'Mi cuenta' : isBoltSplitDeployment() ? 'Invitado' : 'Iniciar sesión')}</p>
+                        <p className="font-extrabold text-slate-900 leading-tight">{customerIdentity?.name || (customerIdentity ? 'Mi cuenta' : 'Invitado')}</p>
                         <p className="text-[11px] text-slate-500">{customerIdentity?.email || 'Explora BOLT como invitado'}</p>
                       </div>
 
@@ -247,7 +250,7 @@ export const Header: React.FC<HeaderProps> = ({
                       className="w-full text-left px-4 py-2.5 hover:bg-slate-50 flex items-center gap-2.5 text-slate-700 font-semibold transition"
                     >
                       <User className="w-4 h-4 text-red-600" />
-                      <span>{customerIdentity?'Mi cuenta':'Iniciar sesión'}</span>
+                      <span>{customerIdentity?'Mi cuenta':'Crear cuenta o iniciar sesión'}</span>
                     </button>}
 
                     <button
@@ -319,30 +322,36 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           <div className="turbo-header__destination">
-            <button
-              type="button"
-              className="turbo-header__delivery"
-              data-delivery={deliveryState}
-              aria-haspopup="dialog"
-              onClick={() => {
-                if (deliveryState === 'scheduled' && onOpenScheduledModal) onOpenScheduledModal();
-                else if (onOpenAddressModal) onOpenAddressModal();
-                else setShowStoreModal(true);
-              }}
-            >
-              <span className="turbo-header__symbol" aria-hidden="true">
-                <Zap className={`turbo-header__bolt${turboActivated ? ' is-activated' : ''}`} size={18} />
-                {deliveryState === 'scheduled' ? <Calendar size={18} /> :
-                  deliveryState === 'checking' ? <Clock size={18} /> :
-                  deliveryState !== 'turbo' && <MapPin size={18} />}
-              </span>
-              <span>{deliveryLabels[deliveryState]}</span>
-              {showEta && <strong className="turbo-header__eta">{eta} min</strong>}
-              {deliveryState === 'scheduled' && <strong className="turbo-header__window">
-                {hasValidWindow && selectedScheduledWindow ? formatHeaderWindow(selectedScheduledWindow) :
-                  `${deliveryQuote?.warehouse?.customerName || deliveryQuote?.assignedStoreName || 'Sede pendiente'} · Elige día y horario`}
-              </strong>}
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-x-1">
+              <button
+                type="button"
+                className="turbo-header__delivery"
+                data-delivery={deliveryState}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  if (deliveryState === 'scheduled' && onOpenScheduledModal) onOpenScheduledModal();
+                  else if (onOpenAddressModal) onOpenAddressModal();
+                  else setShowStoreModal(true);
+                }}
+              >
+                <span className="turbo-header__symbol" aria-hidden="true">
+                  <Zap className={`turbo-header__bolt${turboActivated ? ' is-activated' : ''}`} size={18} />
+                  {deliveryState === 'scheduled' ? <Calendar size={18} /> :
+                    deliveryState === 'checking' ? <Clock size={18} /> :
+                    deliveryState !== 'turbo' && <MapPin size={18} />}
+                </span>
+                <span>{deliveryLabels[deliveryState]}</span>
+                {turboMinutes !== null && <strong className="turbo-header__eta">{turboMinutes} min</strong>}
+                {deliveryState === 'scheduled' && <strong className="turbo-header__window">
+                  {hasValidWindow && selectedScheduledWindow ? formatHeaderWindow(selectedScheduledWindow) :
+                    `${deliveryQuote?.warehouse?.customerName || deliveryQuote?.assignedStoreName || 'Sede pendiente'} · Elige día y horario`}
+                </strong>}
+              </button>
+              {deliveryState === 'turbo' && <a href={TURBO_TERMS_URL} target="_blank" rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-semibold text-white underline focus-visible:outline-2 focus-visible:outline-yellow-300">
+                Términos y condiciones
+              </a>}
+            </div>
             <button type="button" className="turbo-header__address" aria-haspopup="dialog"
               onClick={() => (onOpenAddressModal ? onOpenAddressModal() : setShowStoreModal(true))}>
               <MapPin size={15} aria-hidden="true" />

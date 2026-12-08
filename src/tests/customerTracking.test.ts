@@ -56,28 +56,31 @@ const point: GPSTelemetry = {
 };
 const fixture = { order: fixtureOrder, store, run, telemetry: point, now, simulation: false, maxAgeSeconds: 30 };
 
-test('Turbo starts at the persisted ready time even after a long preparation and survives refresh, overdue and delivery', () => {
+test('Turbo uses a persisted physical pickup and a fixed 35 minutes, including overdue and completed trips', () => {
+  const pickup = run.pickedUpAt!;
+  const due = pickup + 35 * 60_000;
   const first = buildCustomerTracking(fixture);
+  assert.equal(first.timing.startedAt, iso(pickup));
+  assert.equal(first.timing.source, 'PHYSICAL_PICKUP');
+  assert.equal(first.timing.dueAt, iso(due));
+  assert.equal(first.estimatedMinutes, 35);
   const refreshed = buildCustomerTracking({ ...fixture, now: now + 30_000 });
-  assert.equal(first.timing.startedAt, iso(started));
-  assert.equal(first.timing.source, 'VERIFIED_QUOTE');
-  assert.equal(first.timing.dueAt, iso(started + 20 * 60_000));
-  assert.equal(first.estimatedMinutes, 20, 'ignore the historical UI fallback of 99 minutes');
-  assert.equal(refreshed.timing.serverTime, iso(now + 30_000));
   assert.equal(refreshed.timing.startedAt, first.timing.startedAt);
   assert.equal(refreshed.timing.dueAt, first.timing.dueAt);
-  assert.deepEqual(readDeliveryClock(first.timing, now), {
-    elapsedSeconds: 300, remainingSeconds: 900, overdue: false,
+  assert.deepEqual(readDeliveryClock(first.timing, pickup), {
+    elapsedSeconds: 0, remainingSeconds: 2100, overdue: false,
   });
-  assert.deepEqual(readDeliveryClock(refreshed.timing, now + 30_000), {
-    elapsedSeconds: 330, remainingSeconds: 870, overdue: false,
+  assert.deepEqual(readDeliveryClock(refreshed.timing, due + 5000), {
+    elapsedSeconds: 2105, remainingSeconds: 0, overdue: true,
   });
-  assert.deepEqual(readDeliveryClock(refreshed.timing, started + 21 * 60_000), {
-    elapsedSeconds: 1260, remainingSeconds: 0, overdue: true,
-  });
-  assert.deepEqual(readDeliveryClock(refreshed.timing, started + 21 * 60_000, iso(now + 90_000)), {
-    elapsedSeconds: 390, remainingSeconds: null, overdue: false,
-  });
+  for (const status of ['ENTREGADO', 'CANCELADO'] as const) {
+    const endStage = status === 'ENTREGADO' ? 'deliveredAt' : 'cancelledAt';
+    const finished = buildCustomerTracking({ ...fixture, now: due + 60_000, order: {
+      ...fixtureOrder, fulfillmentStatus: status, timestamps: { ...fixtureOrder.timestamps, [endStage]: iso(now) },
+    } });
+    const elapsed = readDeliveryClock(finished.timing, due + 60_000, finished.timing.stages[endStage]);
+    assert.deepEqual(elapsed, { elapsedSeconds: (now - pickup) / 1000, remainingSeconds: null, overdue: false });
+  }
   assert.deepEqual(readDeliveryClock(refreshed.timing, now, null), {
     elapsedSeconds: null, remainingSeconds: null, overdue: false,
   });
@@ -85,23 +88,20 @@ test('Turbo starts at the persisted ready time even after a long preparation and
   assert.equal(formatDeliveryClock(3661), '1:01:01');
 });
 
-test('Turbo confirmation and preparation never start the clock', () => {
-  for (const fulfillmentStatus of ['CONFIRMADO', 'EN_ALISTAMIENTO'] as const) {
-    const tracking = buildCustomerTracking({ ...fixture, order: {
+test('confirmation, preparation, ready and assignment do not start Turbo, nor does historical en-route status', () => {
+  for (const fulfillmentStatus of ['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO', 'EN_CAMINO'] as const) {
+    const waiting = buildCustomerTracking({ ...fixture, run: undefined, order: {
       ...fixtureOrder, fulfillmentStatus,
-      timestamps: { confirmedAt: iso(confirmed), prepStartedAt: iso(confirmed + 5000) },
+      timestamps: { confirmedAt: iso(confirmed), prepStartedAt: iso(confirmed + 5000), prepCompletedAt: iso(started) },
     } });
-    assert.equal(tracking.timing.startedAt, null);
-    assert.equal(tracking.timing.dueAt, null);
-    assert.equal(tracking.timing.source, null);
-    assert.equal(readDeliveryClock(tracking.timing, now).remainingSeconds, null);
+    assert.equal(waiting.timing.startedAt, null);
+    assert.equal(waiting.timing.dueAt, null);
+    assert.equal(waiting.timing.source, null);
+    assert.equal(readDeliveryClock(waiting.timing, now).remainingSeconds, null);
   }
-  const missingReady = buildCustomerTracking({ ...fixture, order: {
-    ...fixtureOrder, timestamps: { confirmedAt: iso(confirmed), pickedUpAt: iso(started + 60_000) },
-  } });
-  assert.equal(missingReady.timing.startedAt, null, 'a later operational state cannot invent a ready timestamp');
-  assert.equal(missingReady.timing.dueAt, null);
-  assert.equal(readDeliveryClock({ startedAt: null, dueAt: iso(now + 60_000), source: 'VERIFIED_QUOTE' }, now).remainingSeconds, null);
+  const legacy = { ...fixtureOrder, timestamps: { confirmedAt: iso(confirmed) } };
+  assert.equal(buildCustomerTracking({ ...fixture, order: legacy }).timing.startedAt, iso(run.pickedUpAt!));
+  assert.equal(buildCustomerTracking({ ...fixture, order: legacy, run: { ...run, id: 'other' } }).timing.startedAt, null);
 });
 
 test('a legacy or pending order cannot borrow unverified start and countdown values', () => {
@@ -121,8 +121,8 @@ test('a legacy or pending order cannot borrow unverified start and countdown val
   const unverifiableQuote = buildCustomerTracking({ ...fixture, order: {
     ...fixtureOrder, originalPromiseWindow: { ...fixtureOrder.originalPromiseWindow, end: iso(now + 999_000) },
   } });
-  assert.equal(unverifiableQuote.timing.startedAt, iso(started));
-  assert.equal(unverifiableQuote.timing.dueAt, null);
+  assert.equal(unverifiableQuote.timing.startedAt, iso(run.pickedUpAt!));
+  assert.equal(unverifiableQuote.timing.dueAt, iso(run.pickedUpAt! + 35 * 60_000));
 
   const pending = buildCustomerTracking({ ...fixture, order: { ...fixtureOrder, fulfillmentStatus: 'PENDIENTE_CONFIRMACION' } });
   assert.equal(pending.timing.startedAt, null);
@@ -215,7 +215,12 @@ test('split-order selection does not expose a sibling GPS or PIN; hidden warehou
   const siblingReady = buildCustomerTracking({ ...fixture, order, child: {
     ...sibling, fulfillmentStatus: 'LISTO_PARA_DESPACHO', timestamps: { confirmedAt: iso(confirmed), prepCompletedAt: iso(now) },
   } });
-  assert.equal(siblingReady.timing.dueAt, iso(now + 20 * 60_000));
+  assert.equal(siblingReady.timing.startedAt, null);
+  assert.equal(siblingReady.timing.dueAt, null);
+  const siblingPicked = buildCustomerTracking({ ...fixture, order, child: {
+    ...sibling, fulfillmentStatus: 'EN_CAMINO', timestamps: { pickedUpAt: iso(now) },
+  } });
+  assert.equal(siblingPicked.timing.dueAt, iso(now + 35 * 60_000));
   assert.equal(both.shipmentCount, 2);
   assert.equal(both.telemetry, null);
   assert.equal(both.secretDeliveryCode, undefined);
@@ -233,4 +238,34 @@ test('split-order selection does not expose a sibling GPS or PIN; hidden warehou
   assert.equal(wrongChild.origin?.coordinates, null);
   assert.equal(wrongChild.origin?.address, undefined);
   assert.equal(wrongChild.secretDeliveryCode, sibling.secretDeliveryCode);
+});
+
+test('external GPS is read from the selected Cargo shipment only and never projected as fleet telemetry', () => {
+  const externalRun: DispatchRun = {...run, shipmentId:'cargo-child', driverId:undefined, providerId:'rappi-cargo',
+    external:{key:run.id,reference:run.id,providerId:'rappi-cargo',status:'ASSIGNED',simulation:false,
+      quoteId:'private-quote',startedAt:started,updatedAt:now,costCOP:0,driver:{id:'private-id',name:'private-name'}}};
+  const child: ChildShipment = {...fixtureOrder, parentOrderId:fixtureOrder.id, shipmentId:'cargo-child', shipmentIndex:1,
+    shipmentCount:2,weightKg:1,weightGrams:1000,subtotal:0,cashToCollect:0,secretDeliveryCode:'fixture-only'};
+  const sibling = {...child,shipmentId:'sibling',shipmentIndex:2,assignmentId:'own-assignment'};
+  const order: Order = {...fixtureOrder,deliveryMode:'TURBO_DIVIDIDO',isSplitOrder:true,childShipments:[child,sibling]};
+  const reads: (string | undefined)[][] = [];
+  const location = {status:'LIVE' as const,measuredAt:now,coordinates:{lat:4.71,lng:-74.06},etaMinutes:8};
+  const getCargoLocation = (orderId: string, shipmentId?: string) => {
+    reads.push([orderId, shipmentId]);
+    return location;
+  };
+  const evidence = {...fixture,order,child,run:externalRun,getCargoLocation};
+  const result = buildCustomerTracking(evidence);
+  assert.deepEqual(result.cargoLocation, location);
+  assert.equal(result.telemetry, null);
+  assert.equal(result.driver, null);
+  assert.doesNotMatch(JSON.stringify(result), /private-id|private-name|private-quote/);
+  for (const changes of [
+    {child:undefined}, {child:sibling}, {run}, {run:{...externalRun,orderId:'other-order'}},
+    {child:{...child,parentOrderId:'other-order'}}, {child:{...child,fulfillmentStatus:'ENTREGADO' as const}},
+    {order:{...order,deliveryMode:'PROGRAMADO' as const}},
+  ]) {
+    assert.equal(buildCustomerTracking({...evidence,...changes}).cargoLocation, undefined);
+  }
+  assert.deepEqual(reads, [[order.id, child.shipmentId]]);
 });

@@ -320,7 +320,7 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
                         {isOutOfStock ? (
                           <span className="text-rose-600 font-bold">Agotado en sede</span>
                         ) : (
-                          <span className="text-emerald-700 font-bold">✓ Disponible Turbo 25 min</span>
+                          <span className="text-emerald-700 font-bold">✓ Disponible con Turbo</span>
                         )}
                       </div>
 

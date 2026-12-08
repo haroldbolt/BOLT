@@ -134,17 +134,19 @@ try {
       `signup status ${result.status}: ${result.data?.code || result.data?.message || ""}`,
     );
     assert.equal((await c.request("/api/customer/me")).data.user, null);
-    const message = [...mail]
-      .reverse()
-      .find((x) => x.to === email && x.subject.includes("Verifica"));
-    assert.ok(message, "verification mail queued");
+    const messages = mail.filter((message) => message.to === email);
+    assert.equal(messages.length, 1, "registration queues a single email");
+    const [message] = messages;
+    assert.equal(message.subject, "¡Bienvenido a Bolt Pets!");
     const url = new URL(message.url);
+    assert.equal(url.pathname, "/api/customer-auth/verify-email");
     assert.equal((await c.request(url.pathname + url.search)).status, 302);
     const login = await c.request("/api/customer-auth/sign-in/email", {
       email,
       password,
     });
     assert.equal(login.status, 200, `login: ${login.data?.code}`);
+    assert.equal(mail.filter((message) => message.to === email).length, 1);
     return (await c.request("/api/customer/me")).data.user;
   };
   const a = await signup(alice, "a@example.invalid", "Cliente de prueba A");
@@ -335,6 +337,7 @@ try {
     403,
   );
   pass("reset redirect cannot leave configured origin");
+  const requestedAt = Date.now();
   await bob.request("/api/customer-auth/request-password-reset", {
     email: "b@example.invalid",
     redirectTo: "/cuenta",
@@ -351,6 +354,13 @@ try {
     origin,
   ).searchParams.get("token");
   assert.ok(token);
+  const verification = await db.selectFrom("customer_verification")
+    .select("expiresAt")
+    .where("identifier", "=", `reset-password:${token}`)
+    .executeTakeFirstOrThrow();
+  const resetExpires = new Date(verification.expiresAt).getTime();
+  assert.ok(resetExpires >= requestedAt + 15 * 60_000 - 1_000);
+  assert.ok(resetExpires <= Date.now() + 15 * 60_000);
   assert.equal(
     (
       await bob.request("/api/customer-auth/reset-password", {

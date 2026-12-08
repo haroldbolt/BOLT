@@ -79,7 +79,7 @@ export function prepareDemoStaffMfa(runtimeDir, env) {
     if (!folderStat?.isDirectory() || (folderStat.mode & 0o077) || !hasMarker) reject();
     const pin = readJson(marker,1024), stored = readJson(file,4*1024*1024);
     if (pin?.kind !== demoKind || pin.version !== 1 || pin.keyId !== keyId ||
-        stored?.version !== '3.0.0' || stored.mfaRequired !== true || stored.mfaKeyId !== keyId || stored.bootstrap ||
+        !['3.0.0','3.1.0'].includes(stored?.version) || stored.mfaRequired !== true || stored.mfaKeyId !== keyId || stored.bootstrap ||
         !Array.isArray(stored.admins) || !stored.admins.length) reject();
     return file;
   }

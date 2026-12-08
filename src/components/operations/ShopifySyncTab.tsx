@@ -427,7 +427,7 @@ export const ShopifySyncTab: React.FC<ShopifySyncTabProps> = ({ onRefreshData })
                     <td className="py-3 px-3">
                       {loc.isActiveInBolt ? (
                         <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
-                          Activa Turbo (≤ 25 min)
+                          Activa Turbo
                         </span>
                       ) : (
                         <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
