@@ -22,7 +22,7 @@ let browser;
 
 try {
   await app.start(true);
-  await app.registerFleet(await app.login());
+  const drivers = await app.registerFleet(await app.login());
   browser = await (webkitExecutable ? webkit : chromium).launch({
     executablePath: webkitExecutable || process.env.BOLT_TEST_CHROME || undefined,
   });
@@ -88,6 +88,10 @@ try {
   await drawer.getByText('3 unidades', {exact: true}).waitFor();
   await drawer.getByText(/Cantidad: 1/).waitFor();
   await drawer.getByText(/Cantidad: 2/).waitFor();
+  // Keep the simulated driver's location fresh when the browser takes longer to verify the catalog.
+  await app.request('/driver/location', { token: drivers.get(store.id), body: {
+    latitude: store.destination.coordinates.lat, longitude: store.destination.coordinates.lng, accuracy: 8, timestamp: Date.now(),
+  } });
   await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
   await page.waitForURL('**/checkout');
   const cash = page.getByRole('radio', {name: 'Pagas en efectivo al recibir'});
