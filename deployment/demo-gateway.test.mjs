@@ -47,8 +47,8 @@ try {
   for (const attribute of ['Secure', 'HttpOnly', 'SameSite=Strict', 'Path=/']) assert.ok(setCookie.includes(attribute));
   const cookie = setCookie.split(';')[0];
   const reviewPage=await (await request('/__demo', { headers: { Cookie: cookie } })).text();
-  assert.match(reviewPage, /SIMULACIÓN/);
-  assert.ok(reviewPage.includes('href="/demo/seguimiento-cargo"'));
+  assert.match(reviewPage, /Pruebas con datos ficticios/);
+  assert.deepEqual([...reviewPage.matchAll(/<a\b[^>]* href="([^"]+)"/g)].map(match => match[1]), ['/', '/admin/nuevo/', '/conductor']);
   const cargoPreviewPage = '/demo/seguimiento-cargo';
   const cargoPreviewApi = '/api/v1/simulation/seguimiento-cargo';
   assert.match(await (await request(cargoPreviewPage)).text(), /Clave de la reunión/);
@@ -70,10 +70,6 @@ try {
   } finally {
     disabled.closeAllConnections(); disabled.close();
   }
-  assert.match(reviewPage, /href="\/cuenta"/);
-  assert.match(reviewPage, /href="\/demo\/pedido-suba"/);
-  assert.match(reviewPage, /href="\/admin\/nuevo\/"/);
-  assert.match(reviewPage, /Registro real pendiente de configuración/);
   assert.equal((await request('/api/v1/simulation', { headers: { Cookie: cookie } })).status, 200);
   assert.equal((await request('/api/v1/simulation/checkout-preview?estado=pendiente')).status, 401);
   assert.equal((await request('/api/v1/bolt-admin/demo/session')).status, 401);

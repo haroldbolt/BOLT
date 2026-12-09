@@ -83,6 +83,7 @@ type Options = {
   readyForDispatch: PreparationAction;
   demo?: {
     productId: string;
+    navigation?: { recovery: boolean };
     editCatalog?: boolean;
     galleryProductId?: string;
     completeInventoryDelivery: OrdersRepository['completeDemoInventoryDelivery'];
@@ -355,6 +356,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
       actor: actor ? sessionActor(actor) : null,
       stores: stores.map(({ id, name }) => ({ id, name })),
       profiles: options.demo && demoProfilesEnabled() ? demoProfiles : [],
+      ...(options.demo?.navigation && { demoNavigation: options.demo.navigation }),
       mfaRequired: options.adminAuth.isMfaRequired(),
       ...(actor?.mfaMethod && {mfaMethod:actor.mfaMethod}),
     });

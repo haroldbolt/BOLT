@@ -8,6 +8,7 @@ import { alertPagePath, alertWorkerPath } from './demo-alert-drill.mjs';
 
 import { custodianPath, loadCustodianPage } from './demo-custodian-page.mjs';
 import { recoveryPath } from './demo-coordination-recovery.mjs';
+import { coordinationToolsPath, renderCoordinationTools, renderDemoHome } from './demo-review-navigation.mjs';
 
 const COOKIE = '__Host-bolt_demo';
 const SESSION_MS = 12 * 60 * 60 * 1000;
@@ -16,6 +17,10 @@ const customerOrderDemoPath = '/demo/pedido-suba';
 const cashReviewPath = '/demo/efectivo';
 const cargoTrackingPath = '/demo/seguimiento-cargo';
 const cargoTrackingAPI = '/api/v1/simulation/seguimiento-cargo';
+const coordinationRoutes = new Set([
+  coordinationToolsPath, alertPagePath, cargoTrackingPath, cargoTrackingAPI,
+  customerOrderDemoPath, '/api/v1/simulation/customer-checkout',
+]);
 const digest = value => crypto.createHash('sha256').update(value).digest();
 const equal = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 
@@ -43,6 +48,22 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
   const checkoutCookie = local ? 'bolt_checkout_local' : '__Host-bolt_checkout_attempt';
   const checkoutRoute = p => ['/api/v1/checkout/attempt','/api/v1/orders','/api/v1/simulation/customer-checkout'].includes(p);
   const sessionName = actor => scopedSessionCookieName(actor, { BOLT_SESSION_ENV:sessionScope });
+  async function coordinationStatus(req) {
+    const prefix = sessionName('staff') + '=';
+    const staffCookies = (req.headers.cookie || '').split(';').map(cookie => cookie.trim()).filter(cookie => cookie.startsWith(prefix));
+    if (staffCookies.length !== 1 || req.headers.authorization) return 401;
+    try {
+      const response = await fetch(`http://127.0.0.1:${upstreamPort}/api/v1/bolt-admin/session`, {
+        headers: { Cookie: staffCookies[0] }, redirect: 'error', signal: AbortSignal.timeout(3000),
+      });
+      if (!response.ok) return 503;
+      const { actor } = await response.json();
+      if (!actor) return 401;
+      return actor.role === 'COORDINACION' ? 200 : 403;
+    } catch {
+      return 503;
+    }
+  }
   const allowCookie = (name, p, staffOrder) => {
     if (firstPartySessions) {
       if (name === sessionName('staff')) return privateActorRoute(p,'staff') || (staffOrder && orderApi(p));
@@ -63,7 +84,7 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       const admin = adminEntry(u);
       if (admin) return admin;
       if ([cashReviewPath, '/demo/efectivo-suba'].includes(u.pathname)) return u.pathname;
-      if (firstPartySessions && ['/conductor','/recuperar-seguimiento'].includes(u.pathname)) return u.pathname;
+      if (firstPartySessions && ['/conductor', '/recuperar-seguimiento', coordinationToolsPath].includes(u.pathname)) return u.pathname;
       if (cargoTrackingPreview && u.pathname === cargoTrackingPath) return cargoTrackingPath;
       if (/^\/checkout\/?$/.test(u.pathname)) return '/checkout';
       if (u.pathname === customerOrderDemoPath) return customerOrderDemoPath;
@@ -120,6 +141,14 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
     // All other responses retain the existing no-referrer policy.
     res.setHeader('Referrer-Policy', 'strict-origin');
     return send(res, code, body);
+  };
+  const sendNavigation = (req, res, html) => {
+    if (!['GET', 'HEAD'].includes(req.method)) {
+      res.setHeader('Allow', 'GET, HEAD');
+      return send(res, 405, 'Solo lectura.');
+    }
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    return sendGatePage(res, 200, req.method === 'HEAD' ? '' : html);
   };
   const form = (message = '') => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOLT · Demo privada</title><style>body{font:18px system-ui;background:#f7f8fa;color:#122039;margin:0;padding:28px}main{max-width:480px;margin:8vh auto;background:white;padding:28px;border-radius:24px;border:1px solid #dce2ea}h1{margin-top:0}label{display:block;margin:24px 0 8px}input,button{box-sizing:border-box;width:100%;padding:15px;border-radius:12px;font:inherit}input{border:1px solid #64748b}button{margin-top:18px;border:0;background:#ed0018;color:white;font-weight:700}small{display:block;margin-top:24px;line-height:1.6}.error{color:#b00020}</style><main><h1>BOLT <span style="color:#ed0018">DEMO</span></h1><p>Pruebas privadas con datos ficticios. Sin cobros ni entregas reales.</p><p role="alert" class="error">${message}</p><form method="post" action="/__demo/login"><label for="password">Clave de la reunión</label><input id="password" name="password" type="password" autocomplete="current-password" required minlength="16"><button>Entrar a la demo</button></form><small>Comparte esta clave únicamente con quienes participen en la revisión. Utiliza datos ficticios; las direcciones y el carrito se guardan por dispositivo.</small></main></html>`;
   return http.createServer(async (req, res) => {
@@ -178,13 +207,30 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       if (pathname.startsWith('/api/')) return send(res, 401, '{"error":"Acceso privado de demo requerido"}', 'application/json');
       return sendGatePage(res, 200, form());
     }
-    if (pathname === cargoTrackingPath || pathname === cargoTrackingAPI) {
+    const toolPath = pathname.toLowerCase().replace(/\/+$/, '');
+    if (toolPath === cargoTrackingPath || toolPath === cargoTrackingAPI) {
       if (!cargoTrackingPreview) return send(res, 404, 'Ensayo no disponible.');
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
         return send(res, 405, 'Solo lectura.');
       }
     }
+    if ((toolPath === alertPagePath && !alertDrill) || (toolPath === coordinationToolsPath && !firstPartySessions)) {
+      return send(res, 404, 'Vista no disponible.');
+    }
+    if (firstPartySessions && coordinationRoutes.has(toolPath)) {
+      const status = await coordinationStatus(req);
+      if (status !== 200) {
+        const error = status === 503 ? 'Validación temporalmente no disponible.' : 'Ingresa como Coordinación en BOLT Admin.';
+        if (toolPath.startsWith('/api/')) return send(res, status, JSON.stringify({ error }), 'application/json');
+        return send(res, status, `<p>${error}</p><a href="${adminPreviewPath}">Ir a BOLT Admin</a>`);
+      }
+    }
+    if (toolPath === coordinationToolsPath) return sendNavigation(req, res, renderCoordinationTools({
+      alerts: alertDrill ? alertPagePath : undefined,
+      cargo: cargoTrackingPreview ? cargoTrackingPath : undefined,
+      suba: customerOrderDemoPath,
+    }));
     if (pathname === recoveryPath) {
       if (!recoveryDrill) return send(res, 404, 'Vista no disponible.');
       return recoveryDrill(req, res);
@@ -193,7 +239,7 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       if (!alertDrill) return send(res, 404, 'Vista no disponible.');
       return alertDrill(req, res, false);
     }
-    if (pathname === '/__demo') return sendGatePage(res, 200, `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOLT · Revisión</title><style>body{font:18px system-ui;color:#122039;max-width:760px;padding:24px;margin:auto}a,button{display:inline-block;margin:8px;padding:16px;border-radius:12px;border:1px solid #ed0018;color:#b90016;background:white;font:inherit}li{margin:12px 0}strong{color:#ed0018}</style><h1>BOLT · Demo de revisión</h1><p><strong>SIMULACIÓN</strong> · No se cobran pagos ni se solicitan entregas reales.</p><p>Prueba el checkout en efectivo de Álamos, Kennedy o Suba. Puedes elegir Turbo o Programado y consultar la reserva del mismo pedido en BOLT Admin.</p><p>${customerEnabled ? '<strong>Pruebas privadas de cuentas.</strong> Mi cuenta indica los métodos habilitados. Usa únicamente tu propio correo y datos mínimos para las pruebas autorizadas; los pedidos y repartos siguen siendo simulados.' : '<strong>Registro real pendiente de configuración.</strong> Puedes revisar la bienvenida, formularios y documentos legales. Google, Apple y correo están deshabilitados hasta configurar sus servicios.'} La clave de esta demo no es una cuenta de cliente.</p><nav>${cargoTrackingPreview ? `<a href="${cargoTrackingPath}">Seguimiento de Rappi Cargo</a>` : ''}${recoveryDrill ? `<a href="${recoveryPath}">Recuperar acceso a Coordinación</a>` : ''}${alertDrill ? `<a href="${alertPagePath}">Probar avisos por correo</a>` : ''}<a href="${cashReviewPath}">Checkout en efectivo · tres sedes</a><a href="${customerOrderDemoPath}">Simulación anterior de Suba</a><a href="/">BOLT Cliente</a><a href="/cuenta">Mi cuenta</a><a href="${adminPreviewPath}">BOLT Admin</a><a href="/conductor">BOLT Conductor</a></nav><ol><li>Envía el pedido de prueba desde BOLT Cliente y guarda su número.</li><li>En BOLT Admin, elige la sede que usaste y el apartado Turbo o Programados, busca el mismo pedido y revisa la reserva en Inventario.</li><li>Vuelve a BOLT Cliente para consultar el seguimiento privado o elegir otra sede.</li></ol><p>Las cuentas del simulador permiten intervenir todos los datos de esta demo. No uses datos personales reales. La ubicación vence: actualiza los conductores libres desde el simulador si no aparecen disponibles.</p><p>La cámara y el GPS requieren permisos del navegador. No equivalen a seguimiento en segundo plano.</p><form method="post" action="/__demo/logout"><button>Salir de la demo</button></form></html>`);
+    if (pathname === '/__demo') return sendNavigation(req, res, renderDemoHome());
     if (pathname.startsWith(custodianPath + '/')) return send(res, 404, 'Vista no disponible.');
     if (reviewPages.has(pathname)) {
       const page = reviewPages.get(pathname);

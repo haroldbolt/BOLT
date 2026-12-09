@@ -84,7 +84,7 @@ export function DemoCargoTracking() {
           locationMaxAgeSeconds={selected.locationMaxAgeSeconds} serverTime={selected.serverTime}
           origin={selected.origin} destination={selected.destination} offline={offline || error === 'connection'} schematicOnly />
           : selected ? <p role="status" className="rounded-2xl border border-slate-200 bg-white p-4 font-semibold">Preparando tu pedido en Bolt Pets Suba.</p>
-          : <p role="status">{error === 'access' ? 'Ingresa desde la demo privada para ver el ensayo.'
+          : <p role="status">{error === 'access' ? 'Ingresa como Coordinación en BOLT Admin para ver el ensayo.'
             : offline || error === 'connection' ? 'Sin conexión. Restablece la conexión para ver esta entrega.' : 'Consultando el estado de tu entrega…'}</p>}
       </section>
       <section aria-labelledby="demo-controls" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
