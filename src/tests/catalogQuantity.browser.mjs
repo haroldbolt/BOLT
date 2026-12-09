@@ -3,11 +3,17 @@ import { createRequire } from 'node:module';
 import { REVIEW_MESSAGE } from '../lib/checkoutReadiness.ts';
 import { createThreeStoreCashFixture, testStores } from './threeStoreCashFixture.ts';
 import { fixtureProduct } from './transportFixtures.ts';
+import destinations from './coverage-address-fixtures.json' with {type: 'json'};
 
 const require = createRequire(import.meta.url);
 const { chromium, devices, webkit } = require(process.env.BOLT_BROWSER_MODULE || 'playwright-core');
 const webkitExecutable = process.env.BOLT_TEST_WEBKIT;
 const store = testStores.find(({id}) => id === 'HUB_KENNEDY');
+const scheduledDestination = destinations.find(({name}) => name === 'Cedritos');
+const savedDestinations = [
+  { ...store.destination, id: 'fixture-kennedy', name: 'Kennedy de prueba' },
+  { ...scheduledDestination, id: 'fixture-cedritos', name: 'Cedritos de prueba' },
+];
 const product = { ...fixtureProduct('RDI-CATALOGO', 500), name: 'Alimento variado RDI', price: 25_000, bodegaIds: [store.id] };
 const pendingProduct = { ...fixtureProduct('RDI-CATALOGO-PENDIENTE', 3000), name: 'Alimento por confirmar RDI',
   price: 124_000, bodegaIds: [store.id], transport: undefined };
@@ -43,22 +49,40 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   await page.goto(app.origin);
-  await page.evaluate(destination => {
+  await page.evaluate(addresses => {
     localStorage.setItem('bolt_pets_tour_completed', 'true');
-    localStorage.setItem('bolt_pets_guest_addresses_v1', JSON.stringify({ version: 1, addresses: [], current: destination }));
-  }, store.destination);
+    localStorage.setItem('bolt_pets_guest_addresses_v1', JSON.stringify({ version: 1, addresses, current: null }));
+  }, savedDestinations);
   await page.reload();
   const search = page.getByRole('searchbox', {name: 'Buscar producto o marca'});
   const cart = page.getByRole('button', {name: /Ver carrito/});
   const drawer = page.getByRole('dialog', {name: 'Mi carrito'});
+  const addressBookButton = page.getByRole('button', {name: /Mis direcciones/});
+  const addressBook = page.getByRole('dialog', {name: 'Mis direcciones'});
+  const selectAddress = async name => {
+    await addressBookButton.click();
+    await addressBook.getByRole('button', {name: `Usar ${name}`, exact: true}).click();
+    await addressBook.getByRole('button', {name: 'Cerrar direcciones guardadas'}).click();
+  };
+  const deliveryBadge = page.locator('.turbo-header__delivery');
+  await selectAddress('Kennedy de prueba');
+  await page.locator('.turbo-header__delivery[data-delivery="turbo"]').waitFor();
   await search.fill(pendingProduct.name);
   const pendingCard = page.getByRole('article', {name: pendingProduct.name});
   await pendingCard.getByRole('button', {name: `Agregar ${pendingProduct.name}, 3 kg`, exact: true}).click();
   await pendingCard.getByRole('button', {name: 'Agregar una unidad de 3 kg', exact: true}).click();
   await pendingCard.getByText('2 unidades', {exact: true}).waitFor();
-  const pendingDelivery = page.locator('.turbo-header__delivery').filter({hasText: /Entrega por confirmar|Entrega no disponible/});
-  await pendingDelivery.waitFor();
-  assert.equal(await pendingDelivery.innerText(), 'Entrega por confirmar');
+  await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
+  assert.equal(await deliveryBadge.locator('.turbo-header__eta').count(), 0);
+  await selectAddress('Cedritos de prueba');
+  await deliveryBadge.getByText('Envío programado', {exact: true}).waitFor();
+  await selectAddress('Kennedy de prueba');
+  await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
+  await addressBookButton.click();
+  await addressBook.getByRole('button', {name: 'Editar Kennedy de prueba', exact: true}).click();
+  await page.getByText('Cobertura Turbo Confirmada', {exact: true}).waitFor();
+  await page.getByRole('button', {name: 'Guardar cambios', exact: true}).click();
+  await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
   await cart.click();
   await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
   await page.waitForURL('**/checkout');
@@ -149,7 +173,7 @@ try {
   assert.ok(response.ok(), order.error || String(response.status()));
   assert.deepEqual(Object.fromEntries(order.items.map(item => [item.sku, item.quantity])), {[small.sku]: 1, [large.sku]: 2});
   assert.equal(order.payment.method, 'CASH_ON_DELIVERY');
-  console.log(`PASS ${webkitExecutable ? 'WebKit' : 'Chromium'} móvil: presentaciones independientes, límite de stock y checkout en efectivo`);
+  console.log(`PASS ${webkitExecutable ? 'WebKit' : 'Chromium'} móvil: cobertura Turbo y Programado por dirección, revisión de entrega y checkout en efectivo`);
 } finally {
   try { await browser?.close(); } finally { await app.dispose(); }
 }

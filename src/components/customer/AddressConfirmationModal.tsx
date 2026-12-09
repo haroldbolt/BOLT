@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { DeliveryQuote, LatLng, DELIVERY_CONFIG, TURBO_ALLOWED_LOCALITIES } from '../../lib/deliveryService';
 import { api, ReverseGeocodeError } from '../../lib/api';
-import { Store, CartItem, Product } from '../../types';
+import type { Store } from '../../types';
 import { DeviceLocationRequest, DeviceLocationError, beginDeviceLocation, type DeviceLocationAttempt, type DeviceLocationFailure } from '../../lib/deviceLocation';
 import { CurrentLocationAction } from './CurrentLocationAction';
 
@@ -45,8 +45,6 @@ interface AddressConfirmationModalProps {
   savedAddressOptions?: {name:string;isDefault:boolean};
   saveError?: string;
   stores: Store[];
-  cartItems?: CartItem[];
-  products?: Product[];
 }
 
 /**
@@ -73,8 +71,6 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
   onConfirmAddress,
   savedAddressOptions, saveError,
   stores,
-  cartItems,
-  products = [],
 }) => {
   const {user:accountCustomer}=useCustomer();
   const [photoId,setPhotoId]=useState<string|undefined>(currentPhotoId);
@@ -131,7 +127,6 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
   };
 
   const debounceTimeoutRef = useRef<any>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
   const reverseGeocodeReqSeqRef = useRef<number>(0);
 
   const apiKey = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY?.trim();
@@ -142,34 +137,15 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
     setQuote(null);
     if (!addr.trim() || !validDestinationCoordinates(coords)) { setIsEvaluating(false); return; }
     setIsEvaluating(true);
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    abortControllerRef.current = new AbortController();
-
     try {
-      const q = await api.getDeliveryQuote(
-        {
-          destination: {
-            address: addr,
-            details: detailsInput,
-            coordinates: coords,
-            municipality:geo.municipality, locality:geo.locality, neighborhood:geo.neighborhood,
-          },
-          items: cartItems?.map(i => ({ productId: i.product.id, quantity: i.quantity })),
-        },
-        stores,
-        products
-      );
+      const q = await api.getAddressCoverage({address: addr, details: detailsInput, coordinates: coords, ...geo});
       if(seq === requestSeq.current) setQuote(q);
-    } catch (e: any) {
-      if (e.name !== 'AbortError') {
-        if(seq === requestSeq.current) setGeocodeError('No fue posible validar la entrega con el servidor. Intenta nuevamente.');
-      }
+    } catch {
+      if(seq === requestSeq.current) setGeocodeError('No fue posible validar la entrega con el servidor. Intenta nuevamente.');
     } finally {
       if(seq === requestSeq.current) setIsEvaluating(false);
     }
-  }, [detailsInput, cartItems, stores, products]);
+  }, [detailsInput]);
 
   useEffect(()=>()=>{++requestSeq.current; ++reverseGeocodeReqSeqRef.current; if(debounceTimeoutRef.current) clearTimeout(debounceTimeoutRef.current)},[]);
 
@@ -536,7 +512,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                 <p className="text-[11px] text-blue-800 mt-0.5">
                   {!isTurboLocality
                     ? `Tu dirección se encuentra en ${localityName}. Las entregas Turbo y Turbo Dividido aplican únicamente en Kennedy, Suba y Engativá.`
-                    : quote?.message || 'Las condiciones operativas actuales de tu pedido requieren envío programado.'}
+                    : quote?.message || 'Hay horarios de entrega disponibles para esta dirección.'}
                 </p>
               </div>
             </div>

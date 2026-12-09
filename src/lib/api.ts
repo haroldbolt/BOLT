@@ -84,6 +84,13 @@ export const api = {
     if(!res.ok) throw new Error('No se pudo validar la entrega. Intenta nuevamente.');
     return res.json();
   },
+  getAddressCoverage({address, details, coordinates, municipality, locality, neighborhood}: QuoteRequest['destination']): Promise<DeliveryQuote> {
+    return api.getDeliveryQuote({
+      destination: {address, details, coordinates, municipality, locality, neighborhood},
+      items: [],
+      requestedMode: 'TURBO',
+    });
+  },
 
   async reverseGeocode(lat: number, lng: number): Promise<{address:string; formattedAddress?:string; municipality?:string; locality?:string; neighborhood?:string}> {
     const query = new URLSearchParams({lat:String(lat), lng:String(lng)});

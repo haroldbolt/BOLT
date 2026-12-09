@@ -184,8 +184,6 @@ function Review() {
         currentPhotoId={editing?.referencePhotoId}
         savedAddressOptions={editing}
         stores={stores}
-        products={products}
-        cartItems={cart}
         onConfirmAddress={(address, details, coordinates, q, m) => {
           const d = {
             address,

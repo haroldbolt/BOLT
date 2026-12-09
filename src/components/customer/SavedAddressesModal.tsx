@@ -9,6 +9,8 @@ import {CurrentLocationAction} from './CurrentLocationAction';
 
 interface Props {
   accountSaved?:boolean;
+  coverageFailed?:boolean;
+  canChooseSchedule?:boolean;
   isOpen:boolean;onClose:()=>void;addresses:SavedAddress[];current:AddressSelection|null;
   quote:DeliveryQuote|null;warning:string;message:string;
   onAdd:()=>void;onEdit:(address:SavedAddress)=>void;onUse:(id:string)=>void;
@@ -16,7 +18,7 @@ interface Props {
   onRemove:(id:string)=>void;onDefault:(id:string)=>void;
   onSave:(name:string,isDefault:boolean)=>boolean;onContinue:()=>void;
 }
-export function SavedAddressesModal({accountSaved=false,isOpen,onClose,addresses,current,quote,warning,message,onAdd,onEdit,onUse,onRemove,onDefault,onSave,onContinue,onUseCurrentLocation}:Props) {
+export function SavedAddressesModal({accountSaved=false,coverageFailed=false,canChooseSchedule=false,isOpen,onClose,addresses,current,quote,warning,message,onAdd,onEdit,onUse,onRemove,onDefault,onSave,onContinue,onUseCurrentLocation}:Props) {
   const [name,setName]=useState(''),[makeDefault,setMakeDefault]=useState(false);
   const [checks,setChecks]=useState<Record<string,DeliveryQuote|null>>({});
   const [checking,setChecking]=useState(false);
@@ -25,7 +27,7 @@ export function SavedAddressesModal({accountSaved=false,isOpen,onClose,addresses
     let cancelled=false;setChecks({});setChecking(true);
     // Coverage is a fresh, read-only server result, never persisted as permission.
     Promise.all(addresses.map(async address=>{
-      try{return [address.id,await api.getDeliveryQuote({destination:address,items:[]})] as const}catch{return [address.id,null] as const}
+      try{return [address.id,await api.getAddressCoverage(address)] as const}catch{return [address.id,null] as const}
     })).then(results=>{if(!cancelled){setChecks(Object.fromEntries(results));setChecking(false)}});
     return ()=>{cancelled=true};
   },[isOpen,addresses]);
@@ -46,7 +48,7 @@ export function SavedAddressesModal({accountSaved=false,isOpen,onClose,addresses
         {current ? <section aria-label="Dirección para esta compra" className="p-4 rounded-2xl border border-red-200 bg-red-50/60 space-y-2">
           <p className="font-bold text-sm text-red-900">Para esta compra{activeName?`: ${activeName}`:''}</p>
           <p className="text-sm text-slate-800">{current.address}</p>{current.details && <p className="text-xs text-slate-600">{current.details}</p>}
-          <p role="status" className="text-xs text-slate-700">{!quote?'Comprobando destino con el servidor…':quote.eligibilityStatus==='OUT_OF_COVERAGE'?'No disponible para entrega · '+COVERAGE_NOTICE.title:quote.territoryInfo?.isCovered?`Zona habilitada · ${quote.warehouse?.customerName || quote.assignedStoreName || 'Sede pendiente'}`:quote.message}</p>
+          <p role="status" className="text-xs text-slate-700">{coverageFailed?'No pudimos consultar la cobertura. Vuelve a seleccionar la dirección.':!quote?'Comprobando destino con el servidor…':quote.eligibilityStatus==='OUT_OF_COVERAGE'?'No disponible para entrega · '+COVERAGE_NOTICE.title:quote.territoryInfo?.isCovered?`Zona habilitada · ${quote.warehouse?.customerName || quote.assignedStoreName || 'Sede pendiente'}`:quote.message}</p>
           {current.referencePhotoId && <EntrancePhotoPreview photoId={current.referencePhotoId}/>}
           {!current.savedId && <form onSubmit={e=>{e.preventDefault();if(canSave)onSave(name,makeDefault)}} className="space-y-3 pt-2">
             <label className="text-xs font-bold text-slate-700 block">Nombre de la dirección<input aria-label="Nombre de la dirección" maxLength={60} required value={name} onChange={e=>setName(e.target.value)} placeholder="Casa, Trabajo u otro" className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal"/></label>
@@ -73,7 +75,7 @@ export function SavedAddressesModal({accountSaved=false,isOpen,onClose,addresses
           </article>;
         })}
       </div>
-      <div className="p-4 border-t border-slate-100 bg-slate-50"><button type="button" onClick={onContinue} className="min-h-11 w-full rounded-xl bg-slate-900 text-white text-sm font-bold">{current && quote?.territoryInfo?.isCovered && quote.effectiveMode==='PROGRAMADO'?'Elegir horario de entrega':'Continuar explorando'}</button></div>
+      <div className="p-4 border-t border-slate-100 bg-slate-50"><button type="button" onClick={onContinue} className="min-h-11 w-full rounded-xl bg-slate-900 text-white text-sm font-bold">{canChooseSchedule?'Elegir horario de entrega':'Continuar explorando'}</button></div>
     </section>
   </div>;
 }
