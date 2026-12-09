@@ -59,7 +59,6 @@
 .turbo-header__delivery[data-delivery="turbo"] .turbo-header__symbol { background: #314b38; color: #ffd22f; }
 .turbo-header__bolt { position: absolute; visibility: hidden; fill: currentColor; stroke-width: 1; transform-origin: center; }
 .turbo-header__delivery[data-delivery="turbo"] .turbo-header__bolt { visibility: visible; }
-.turbo-header__estimate { display: inline-flex; align-items: baseline; gap: .25rem; white-space: nowrap; font-size: .7rem; }
 .turbo-header__eta { font-size: 1.62rem; line-height: 1; font-weight: 800; letter-spacing: -.06em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .turbo-header__window { font-size: .8rem; font-weight: 750; text-wrap: pretty; }
 .turbo-header__address { max-width: 100%; padding-inline: .25rem; font-size: .79rem; font-weight: 600; }

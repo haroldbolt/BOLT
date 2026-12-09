@@ -7,7 +7,6 @@ import React, { useEffect, useState } from 'react';
 import { Search, Camera, MapPin, ChevronDown, User, ShoppingBag, Heart, Clock, X, Bell, Calendar, Compass, Bookmark, Zap } from 'lucide-react';
 import type { Store, ScheduledDeliveryWindow } from '../../types';
 import { DeliveryQuote } from '../../lib/deliveryService';
-import { formatDeliveryWindow, nextScheduledSlot, turboDeliveryMinutes } from '../../lib/deliveryEstimate';
 import { photoSearchAvailable } from '../../lib/photoSearchClient';
 
 interface HeaderProps {
@@ -32,7 +31,6 @@ interface HeaderProps {
   customerAddressDetails?: string;
   addressCoverage: DeliveryQuote | null;
   coverageFailed: boolean;
-  hasCart: boolean;
   basketQuote: DeliveryQuote | null;
   onOpenAddressModal?: () => void;
   onOpenSavedAddresses?: () => void;
@@ -47,6 +45,18 @@ interface HeaderProps {
 }
 
 type DeliveryState = 'address' | 'checking' | 'outside' | 'scheduled' | 'turbo' | 'unavailable' | 'error';
+
+function turboDeliveryMinutes(quote: DeliveryQuote | null): number | null {
+  if (!quote || (!quote.availableModes.turbo && !quote.availableModes.turboDividido)) return null;
+  const minutes = quote.estimatedMinutes;
+  return typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? Math.ceil(minutes) : null;
+}
+
+function formatDeliveryWindow(window: ScheduledDeliveryWindow): string {
+  const day = window.dateLabel?.split(',')[0].trim();
+  const hours = window.displayWindowShort || window.displayWindow || `${window.startTime}–${window.endTime}`;
+  return day ? `${day}, ${hours}` : hours;
+}
 
 function deliveryStateFor(address: string | undefined, quote: DeliveryQuote | null, failed: boolean, hasSelectedWindow: boolean): DeliveryState {
   if (!address || quote?.eligibilityStatus === 'ADDRESS_NEEDS_CONFIRMATION') return 'address';
@@ -77,7 +87,7 @@ export const Header: React.FC<HeaderProps> = ({
   isCompact = false,
   customerAddress,
   customerAddressDetails,
-  addressCoverage, coverageFailed, hasCart, basketQuote,
+  addressCoverage, coverageFailed, basketQuote,
   onOpenAddressModal,
   onOpenSavedAddresses, savedAddressCount=0, activeAddressName, canSaveAddress=false,
   selectedScheduledWindow,
@@ -104,19 +114,15 @@ export const Header: React.FC<HeaderProps> = ({
     if (deliveryState !== 'checking') setTurboActivated(deliveryState === 'turbo');
   }, [deliveryState]);
 
-  const basketMinutes = turboDeliveryMinutes(basketQuote);
-  const turboMinutes = basketMinutes ?? turboDeliveryMinutes(addressCoverage);
-  const basketSlot = deliveryState === 'scheduled' ? nextScheduledSlot(basketQuote) : undefined;
-  const nextWindow = deliveryState === 'scheduled' ? basketSlot ?? nextScheduledSlot(addressCoverage) : undefined;
+  const turboMinutes = turboDeliveryMinutes(basketQuote) ?? turboDeliveryMinutes(addressCoverage);
   const scheduledLabel = selectedScheduledWindow ? formatDeliveryWindow(selectedScheduledWindow) :
-    nextWindow ? `${hasCart && !basketSlot ? 'Franja de la zona' : 'Próxima franja'} · ${formatDeliveryWindow(nextWindow)}` :
     `${addressCoverage?.warehouse?.customerName || addressCoverage?.assignedStoreName || 'Sede pendiente'}${onOpenScheduledModal ? ' · Elige día y horario' : ''}`;
   const deliveryLabels: Record<DeliveryState, string> = {
     address: 'Confirma tu dirección para ver las entregas',
     checking: 'Consultando opciones de entrega…',
     outside: COVERAGE_NOTICE.title,
     scheduled: 'Envío programado',
-    turbo: hasCart && basketMinutes === null ? 'Turbo en tu dirección' : turboMinutes === null ? 'Turbo disponible' : 'Turbo',
+    turbo: turboMinutes === null ? 'Turbo disponible' : 'Turbo',
     unavailable: 'Entrega no disponible',
     error: 'No pudimos consultar la cobertura',
   };
@@ -302,9 +308,9 @@ export const Header: React.FC<HeaderProps> = ({
                   deliveryState !== 'turbo' && <MapPin size={18} />}
               </span>
               <span>{deliveryLabels[deliveryState]}</span>
-              {deliveryState === 'turbo' && turboMinutes !== null && <span className="turbo-header__estimate">
-                <span>Aprox.</span> <strong className="turbo-header__eta">{turboMinutes} min</strong>
-              </span>}
+              {deliveryState === 'turbo' && turboMinutes !== null && (
+                <strong className="turbo-header__eta" aria-label={`Tiempo estimado de entrega de ${turboMinutes} minutos`}>{turboMinutes} min</strong>
+              )}
               {deliveryState === 'scheduled' && <strong className="turbo-header__window">{scheduledLabel}</strong>}
             </button>
             <button type="button" className="turbo-header__address" aria-haspopup="dialog"

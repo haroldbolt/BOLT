@@ -789,7 +789,6 @@ export default function App() {
         customerAddressDetails={customerAddressDetails}
         addressCoverage={addressCoverage}
         coverageFailed={coverageFailed}
-        hasCart={cartReferences.length > 0}
         basketQuote={cartReferences.length ? deliveryQuote : null}
         onOpenAddressModal={openAddressBook}
         onOpenSavedAddresses={openAddressBook}

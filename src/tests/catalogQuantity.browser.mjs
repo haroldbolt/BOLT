@@ -3,7 +3,6 @@ import { createRequire } from 'node:module';
 import { REVIEW_MESSAGE } from '../lib/checkoutReadiness.ts';
 import { createThreeStoreCashFixture, testStores } from './threeStoreCashFixture.ts';
 import { fixtureProduct } from './transportFixtures.ts';
-import { formatDeliveryWindow, nextScheduledSlot } from '../lib/deliveryEstimate.ts';
 import destinations from './coverage-address-fixtures.json' with {type: 'json'};
 
 const require = createRequire(import.meta.url);
@@ -70,41 +69,34 @@ try {
   const drawer = page.getByRole('dialog', {name: 'Mi carrito'});
   const addressBookButton = page.getByRole('button', {name: /Mis direcciones/});
   const addressBook = page.getByRole('dialog', {name: 'Mis direcciones'});
-  const selectAddress = async (name, expectedEstimate) => {
+  const selectAddress = async name => {
     await addressBookButton.click();
-    if (expectedEstimate) {
-      await addressBook.getByRole('article', {name: `Dirección ${name}`}).getByText(expectedEstimate, {exact: true}).waitFor();
-    }
     await addressBook.getByRole('button', {name: `Usar ${name}`, exact: true}).click();
     await addressBook.getByRole('button', {name: 'Cerrar direcciones guardadas'}).click();
   };
   const deliveryBadge = page.locator('.turbo-header__delivery');
-  await selectAddress('Suba de prueba', `Turbo · Aprox. ${subaMinutes}`);
+  await selectAddress('Suba de prueba');
   await deliveryBadge.getByText(subaMinutes, {exact: true}).waitFor();
-  await selectAddress('Kennedy de prueba', `Turbo · Aprox. ${kennedyMinutes}`);
+  await selectAddress('Kennedy de prueba');
   await deliveryBadge.getByText(kennedyMinutes, {exact: true}).waitFor();
   await search.fill(pendingProduct.name);
   const pendingCard = page.getByRole('article', {name: pendingProduct.name});
   await pendingCard.getByRole('button', {name: `Agregar ${pendingProduct.name}, 3 kg`, exact: true}).click();
   await pendingCard.getByRole('button', {name: 'Agregar una unidad de 3 kg', exact: true}).click();
   await pendingCard.getByText('2 unidades', {exact: true}).waitFor();
-  await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
+  await deliveryBadge.getByText('Turbo', {exact: true}).waitFor();
   await deliveryBadge.getByText(kennedyMinutes, {exact: true}).waitFor();
-  await deliveryBadge.getByText('Aprox.', {exact: true}).waitFor();
-  const cedritosSlot = nextScheduledSlot(await coverageFor(scheduledDestination));
-  assert.ok(cedritosSlot, 'Cedritos debe tener una franja de prueba disponible');
-  const cedritosWindow = formatDeliveryWindow(cedritosSlot);
+  assert.equal(await deliveryBadge.getByText('Aprox.', {exact: true}).count(), 0);
   await selectAddress('Cedritos de prueba');
   await deliveryBadge.getByText('Envío programado', {exact: true}).waitFor();
-  await deliveryBadge.getByText(`Franja de la zona · ${cedritosWindow}`, {exact: true}).waitFor();
   assert.equal(await deliveryBadge.locator('.turbo-header__eta').count(), 0);
   await selectAddress('Kennedy de prueba');
-  await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
+  await deliveryBadge.getByText(kennedyMinutes, {exact: true}).waitFor();
   await addressBookButton.click();
   await addressBook.getByRole('button', {name: 'Editar Kennedy de prueba', exact: true}).click();
   await page.getByText('Cobertura Turbo Confirmada', {exact: true}).waitFor();
   await page.getByRole('button', {name: 'Guardar cambios', exact: true}).click();
-  await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
+  await deliveryBadge.getByText(kennedyMinutes, {exact: true}).waitFor();
   await cart.click();
   await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
   await page.waitForURL('**/checkout');
@@ -195,7 +187,7 @@ try {
   assert.ok(response.ok(), order.error || String(response.status()));
   assert.deepEqual(Object.fromEntries(order.items.map(item => [item.sku, item.quantity])), {[small.sku]: 1, [large.sku]: 2});
   assert.equal(order.payment.method, 'CASH_ON_DELIVERY');
-  console.log(`PASS ${webkitExecutable ? 'WebKit' : 'Chromium'} móvil: ETAs distintos por dirección, franja programada y checkout en efectivo`);
+  console.log(`PASS ${webkitExecutable ? 'WebKit' : 'Chromium'} móvil: formato anterior, tiempos Turbo por dirección, cobertura programada y checkout en efectivo`);
 } finally {
   try { await browser?.close(); } finally { await app.dispose(); }
 }
