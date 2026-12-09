@@ -4,6 +4,7 @@ import {X, MapPin, Plus, Pencil, Trash2, Star, Check, Bookmark} from 'lucide-rea
 import {api} from '../../lib/api';
 import {DEVICE_ADDRESSES_NOTICE, type SavedAddress, type AddressSelection} from '../../lib/guestAddresses';
 import type {DeliveryQuote} from '../../lib/deliveryService';
+import {describeAddressEstimate} from '../../lib/deliveryEstimate';
 import {COVERAGE_NOTICE} from '../../data/coverageConfig';
 import {CurrentLocationAction} from './CurrentLocationAction';
 
@@ -48,7 +49,7 @@ export function SavedAddressesModal({accountSaved=false,coverageFailed=false,can
         {current ? <section aria-label="Dirección para esta compra" className="p-4 rounded-2xl border border-red-200 bg-red-50/60 space-y-2">
           <p className="font-bold text-sm text-red-900">Para esta compra{activeName?`: ${activeName}`:''}</p>
           <p className="text-sm text-slate-800">{current.address}</p>{current.details && <p className="text-xs text-slate-600">{current.details}</p>}
-          <p role="status" className="text-xs text-slate-700">{coverageFailed?'No pudimos consultar la cobertura. Vuelve a seleccionar la dirección.':!quote?'Comprobando destino con el servidor…':quote.eligibilityStatus==='OUT_OF_COVERAGE'?'No disponible para entrega · '+COVERAGE_NOTICE.title:quote.territoryInfo?.isCovered?`Zona habilitada · ${quote.warehouse?.customerName || quote.assignedStoreName || 'Sede pendiente'}`:quote.message}</p>
+          <p role="status" className="text-xs text-slate-700">{coverageFailed?'No pudimos consultar la cobertura. Vuelve a seleccionar la dirección.':!quote?'Comprobando destino con el servidor…':quote.eligibilityStatus==='OUT_OF_COVERAGE'?'No disponible para entrega · '+COVERAGE_NOTICE.title:describeAddressEstimate(quote) ?? (quote.territoryInfo?.isCovered?`Zona habilitada · ${quote.warehouse?.customerName || quote.assignedStoreName || 'Sede pendiente'}`:quote.message)}</p>
           {current.referencePhotoId && <EntrancePhotoPreview photoId={current.referencePhotoId}/>}
           {!current.savedId && <form onSubmit={e=>{e.preventDefault();if(canSave)onSave(name,makeDefault)}} className="space-y-3 pt-2">
             <label className="text-xs font-bold text-slate-700 block">Nombre de la dirección<input aria-label="Nombre de la dirección" maxLength={60} required value={name} onChange={e=>setName(e.target.value)} placeholder="Casa, Trabajo u otro" className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal"/></label>
@@ -65,7 +66,7 @@ export function SavedAddressesModal({accountSaved=false,coverageFailed=false,can
             <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-slate-900 break-words">{address.name}</h3><div className="flex flex-wrap gap-1 text-[10px] font-bold">{address.isDefault && <span className="bg-amber-100 text-amber-900 rounded-md px-2 py-1">Predeterminada</span>}{active && <span className="bg-red-100 text-red-800 rounded-md px-2 py-1">En uso</span>}</div></div>
             <p className="text-sm text-slate-800 break-words">{address.address}</p>{address.details && <p className="text-xs text-slate-600 break-words">{address.details}</p>}
             <p className="text-xs text-slate-500">{address.municipality}{address.locality?` · ${address.locality}`:''}</p>
-            <p role="status" className={`text-xs ${q?.eligibilityStatus==='OUT_OF_COVERAGE'?'text-rose-700 font-bold':'text-slate-600'}`}>{checking?'Comprobando cobertura…':!q?'Cobertura pendiente de comprobar':q.eligibilityStatus==='OUT_OF_COVERAGE'?'No disponible para entrega':q.territoryInfo?.isCovered?'Zona habilitada · Entrega sujeta a validación al seleccionar':q.message}</p>
+            <p role="status" className={`text-xs ${q?.eligibilityStatus==='OUT_OF_COVERAGE'?'text-rose-700 font-bold':'text-slate-600'}`}>{checking?'Comprobando cobertura…':!q?'Cobertura pendiente de comprobar':q.eligibilityStatus==='OUT_OF_COVERAGE'?'No disponible para entrega':describeAddressEstimate(q) ?? (q.territoryInfo?.isCovered?'Zona habilitada · Entrega sujeta a validación al seleccionar':q.message)}</p>
             <div className="flex flex-wrap gap-2 pt-1">
               <button type="button" aria-label={`Usar ${address.name}`} onClick={()=>onUse(address.id)} className="min-h-11 px-3 bg-red-600 text-white rounded-xl text-xs font-bold flex items-center gap-1"><Check className="w-4 h-4"/>{active?'Volver a validar':'Usar dirección'}</button>
               <button type="button" aria-label={`Editar ${address.name}`} onClick={()=>onEdit(address)} className="min-h-11 px-3 rounded-xl bg-slate-100 text-slate-700 text-xs flex items-center gap-1"><Pencil className="w-4 h-4"/>Editar</button>
