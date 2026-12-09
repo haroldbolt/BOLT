@@ -76,15 +76,10 @@ export function DemoCashReview({ startInSuba = false }: { startInSuba?: boolean 
   };
 
   if (order) {
-    const adminQuery = new URLSearchParams({
-      view: order.deliveryMode === 'PROGRAMADO' ? 'scheduled' : 'turbo',
-      sede: order.storeId, pedido: order.id,
-    });
     return <>
-      <nav aria-label="Revisión del pedido" className="flex flex-wrap justify-center gap-3 bg-white p-3 text-sm font-bold text-red-700">
+      <div className="flex justify-center bg-white p-3 text-sm font-bold text-red-700">
         <button className="min-h-11 rounded-xl px-4 hover:bg-red-50" onClick={() => selectStore(null)}>Probar otra sede</button>
-        <a className="inline-flex min-h-11 items-center rounded-xl px-4 hover:bg-red-50" href={'/admin/nuevo/?' + adminQuery}>Abrir en BOLT Admin</a>
-      </nav>
+      </div>
       <OrderConfirmation order={order} onTrack={() => window.location.assign('/pedido/' + encodeURIComponent(order.id))}
         onContinue={() => window.location.assign('/')} />
     </>;

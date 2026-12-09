@@ -37,6 +37,14 @@ async function check(store, mode, profile) {
       localStorage.setItem('bolt_pets_guest_cart_v1', JSON.stringify({ version: 1, items: [{ productId, variantId, quantity: 1 }] }));
     }, { destination: store.destination, productId: testSku, variantId });
     await page.reload();
+    const mobileSubaTurbo = profile === 'movil' && store.id === 'HUB_SUBA' && mode === 'TURBO';
+    if (mobileSubaTurbo) {
+      const account = page.getByRole('button', { name: 'Mi cuenta y opciones' });
+      await account.press('Enter');
+      await page.getByRole('button', { name: /Historial de Pedidos/i }).waitFor();
+      assert.equal(await page.getByText(/BOLT Admin|BOLT Conductor|Administrador de Catálogo/i).count(), 0);
+      await account.press('Enter');
+    }
     const cart = page.getByRole('button', { name: /Ver carrito/ });
     if (profile === 'movil') await cart.tap();
     else await cart.press('Enter');
@@ -44,7 +52,6 @@ async function check(store, mode, profile) {
     await page.getByRole('button', { name: 'Continuar con el pedido' }).click();
     await page.waitForURL('**/checkout');
     await page.getByRole('heading', { name: 'Revisa tu pedido' }).waitFor();
-    const mobileSubaTurbo = profile === 'movil' && store.id === 'HUB_SUBA' && mode === 'TURBO';
     if (mobileSubaTurbo) {
       await page.reload();
       await page.getByRole('region', { name: 'Mapa de entrega' }).waitFor();

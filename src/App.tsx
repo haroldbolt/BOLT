@@ -672,7 +672,7 @@ export default function App() {
   if (currentPath === '/demo/pedido-suba') {
     return <DemoCustomerCheckout onOrderSuccess={order => navigateTo('/pedido/' + encodeURIComponent(order.id))} />;
   }
-  if(currentPath.startsWith('/simulacion/cliente/'))return <><SimulationBanner/><OrderTracking key={currentPath} orderId={currentPath.split('/')[3]} guestOnly onBack={()=>window.location.assign('/simulacion')}/><PushNotificationBanner onNavigateToOrder={id=>window.location.assign("/simulacion/cliente/"+id)}/></>;
+  if(currentPath.startsWith('/simulacion/cliente/'))return <><SimulationBanner showCenterLink={false}/><OrderTracking key={currentPath} orderId={currentPath.split('/')[3]} guestOnly onBack={()=>window.location.assign('/')}/><PushNotificationBanner onNavigateToOrder={id=>window.location.assign("/simulacion/cliente/"+id)}/></>;
 
   const orderRoute = currentPath.match(/^\/(?:pedido|confirmacion)\/([a-zA-Z0-9_-]+)\/?$/);
   if (orderRoute) {
@@ -745,7 +745,6 @@ export default function App() {
             navigateTo(`/pedido/${activeOrders[0].id}`);
           }
         }}
-        onNavigateToOperacion={isBoltSplitDeployment() ? undefined : () => window.location.assign('/admin/nuevo/')}
         onOpenOrderHistory={() => {
           setOrderHistoryInitialTab('history');
           setIsOrderHistoryOpen(true);

@@ -4,7 +4,7 @@ import { CustomerCategoryNav } from './CustomerCategoryNav';
 import './TurboHeader.css';
 import { COVERAGE_NOTICE } from '../../data/coverageConfig';
 import React, { useEffect, useState } from 'react';
-import { Search, Camera, MapPin, ChevronDown, User, ShoppingBag, ShieldCheck, Heart, Clock, X, Bell, Calendar, Compass, Bookmark, Layers, Zap } from 'lucide-react';
+import { Search, Camera, MapPin, ChevronDown, User, ShoppingBag, Heart, Clock, X, Bell, Calendar, Compass, Bookmark, Zap } from 'lucide-react';
 import type { Store, DeliveryMode, ScheduledDeliveryWindow } from '../../types';
 import { DeliveryQuote } from '../../lib/deliveryService';
 import { photoSearchAvailable } from '../../lib/photoSearchClient';
@@ -21,7 +21,6 @@ interface HeaderProps {
   onOpenPhotoSearch?: () => void;
   activeOrdersCount: number;
   onOpenActiveOrders: () => void;
-  onNavigateToOperacion?: () => void;
   onOpenOrderHistory: () => void;
   onOpenProfile: () => void;
   onOpenNotifications: () => void;
@@ -67,7 +66,6 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenPhotoSearch,
   activeOrdersCount,
   onOpenActiveOrders,
-  onNavigateToOperacion,
   onOpenOrderHistory,
   onOpenProfile,
   onOpenNotifications,
@@ -295,25 +293,6 @@ export const Header: React.FC<HeaderProps> = ({
                       </button>
                     )}
 
-                    <div className="border-t border-slate-100 my-1"></div>
-
-                    {onNavigateToOperacion && (
-                    <button
-                      onClick={() => { setShowAccountMenu(false); onNavigateToOperacion?.(); }}
-                      className="w-full text-left px-4 py-2.5 hover:bg-red-50 flex items-center gap-2.5 text-red-700 font-bold transition"
-                    >
-                      <ShieldCheck className="w-4 h-4 text-red-600" />
-                      <span>BOLT Admin</span>
-                    </button>
-                    )}
-
-                    <button
-                      onClick={() => { setShowAccountMenu(false); window.location.href = '/admin'; }}
-                      className="w-full text-left px-4 py-2.5 hover:bg-slate-50 flex items-center gap-2.5 text-slate-700 font-bold transition"
-                    >
-                      <Layers className="w-4 h-4 text-slate-600" />
-                      <span>Administrador de Catálogo (/admin)</span>
-                    </button>
                   </div>
                 )}
               </div>
