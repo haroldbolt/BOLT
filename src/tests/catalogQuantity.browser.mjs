@@ -7,8 +7,10 @@ import { fixtureProduct } from './transportFixtures.ts';
 const require = createRequire(import.meta.url);
 const { chromium, devices, webkit } = require(process.env.BOLT_BROWSER_MODULE || 'playwright-core');
 const webkitExecutable = process.env.BOLT_TEST_WEBKIT;
-const store = testStores.find(({id}) => id === 'HUB_SUBA');
+const store = testStores.find(({id}) => id === 'HUB_KENNEDY');
 const product = { ...fixtureProduct('RDI-CATALOGO', 500), name: 'Alimento variado RDI', price: 25_000, bodegaIds: [store.id] };
+const pendingProduct = { ...fixtureProduct('RDI-CATALOGO-PENDIENTE', 3000), name: 'Alimento por confirmar RDI',
+  price: 124_000, bodegaIds: [store.id], transport: undefined };
 const variant = (name, weight, price, stock) => ({
   varianteId: `RDI-CATALOGO-${weight}`, sku: `RDI-CATALOGO-${weight}`, nombre: name, price,
   foto: `/uploads/catalog/prueba-rdi-${weight}.png`, bodegaIds: [store.id],
@@ -18,12 +20,15 @@ const small = variant('500 g', 500, 25_000, 3);
 const large = variant('1 kg', 1000, 41_000, 2);
 product.presentaciones = [small, large];
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
-const app = await createThreeStoreCashFixture({ ownFleetOnly: true, catalogProducts: [product] });
+const app = await createThreeStoreCashFixture({ ownFleetOnly: true, catalogProducts: [product, pendingProduct] });
 let browser;
 
 try {
   await app.start(true);
   const drivers = await app.registerFleet(await app.login());
+  const renewDriverLocation = () => app.request('/driver/location', { token: drivers.get(store.id), body: {
+    latitude: store.destination.coordinates.lat, longitude: store.destination.coordinates.lng, accuracy: 8, timestamp: Date.now(),
+  } });
   browser = await (webkitExecutable ? webkit : chromium).launch({
     executablePath: webkitExecutable || process.env.BOLT_TEST_CHROME || undefined,
   });
@@ -43,10 +48,32 @@ try {
     localStorage.setItem('bolt_pets_guest_addresses_v1', JSON.stringify({ version: 1, addresses: [], current: destination }));
   }, store.destination);
   await page.reload();
-  await page.getByRole('searchbox', {name: 'Buscar producto o marca'}).fill(product.name);
+  const search = page.getByRole('searchbox', {name: 'Buscar producto o marca'});
+  const cart = page.getByRole('button', {name: /Ver carrito/});
+  const drawer = page.getByRole('dialog', {name: 'Mi carrito'});
+  await search.fill(pendingProduct.name);
+  const pendingCard = page.getByRole('article', {name: pendingProduct.name});
+  await pendingCard.getByRole('button', {name: `Agregar ${pendingProduct.name}, 3 kg`, exact: true}).click();
+  await pendingCard.getByRole('button', {name: 'Agregar una unidad de 3 kg', exact: true}).click();
+  await pendingCard.getByText('2 unidades', {exact: true}).waitFor();
+  const pendingDelivery = page.locator('.turbo-header__delivery').filter({hasText: /Entrega por confirmar|Entrega no disponible/});
+  await pendingDelivery.waitFor();
+  assert.equal(await pendingDelivery.innerText(), 'Entrega por confirmar');
+  await cart.click();
+  await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
+  await page.waitForURL('**/checkout');
+  const requestDelivery = page.getByRole('button', {name: 'Solicitar pedido', exact: true});
+  await requestDelivery.waitFor();
+  assert.equal(await requestDelivery.isEnabled(), true);
+  await page.getByRole('button', {name: 'Volver al carrito'}).click();
+  await drawer.getByRole('button', {name: 'Cerrar carrito'}).click();
+  await pendingCard.getByRole('button', {name: 'Quitar una unidad de 3 kg', exact: true}).click();
+  await pendingCard.getByRole('button', {name: 'Quitar 3 kg del carrito', exact: true}).click();
+  await cart.waitFor({state: 'hidden'});
+  await renewDriverLocation();
+  await search.fill(product.name);
 
   const card = page.getByRole('article', {name: product.name});
-  const cart = page.getByRole('button', {name: /Ver carrito/});
   const select = option => card.getByText(option.nombre, {exact: true}).click();
   const add = option => card.getByRole('button', {name: `Agregar ${product.name}, ${option.nombre}`, exact: true});
   const plus = option => card.getByRole('button', {name: `Agregar una unidad de ${option.nombre}`, exact: true});
@@ -101,14 +128,11 @@ try {
   await add(small).click();
   await cart.getByText(/\$\s*107\.000/).waitFor();
   await cart.click();
-  const drawer = page.getByRole('dialog', {name: 'Mi carrito'});
   await drawer.getByText('3 unidades', {exact: true}).waitFor();
   await drawer.getByText(/Cantidad: 1/).waitFor();
   await drawer.getByText(/Cantidad: 2/).waitFor();
   // Keep the simulated driver's location fresh when the browser takes longer to verify the catalog.
-  await app.request('/driver/location', { token: drivers.get(store.id), body: {
-    latitude: store.destination.coordinates.lat, longitude: store.destination.coordinates.lng, accuracy: 8, timestamp: Date.now(),
-  } });
+  await renewDriverLocation();
   await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
   await page.waitForURL('**/checkout');
   const cash = page.getByRole('radio', {name: 'Pagas en efectivo al recibir'});
