@@ -220,7 +220,10 @@ export function BoltAdminApp() {
       </form>}
       {error && <p className="ba-error" role="alert"><CircleAlert size={16} />{error}</p>}
       {((!setupState && error && !hasDemoProfiles(session)) || setupState === 'recovery-required') && <button className="ba-btn ba-btn-secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Volver a comprobar</button>}
-      {!isBoltSplitDeployment() && <a className="ba-text-link" href="/"><ArrowLeft size={15} /> BOLT Cliente</a>}
+      {session?.demoNavigation?.recovery && <a className="ba-text-link" href="/demo/recuperacion-coordinacion">Recuperar acceso a Coordinación</a>}
+      {!isBoltSplitDeployment() && <a className="ba-text-link" href={session?.demoNavigation ? '/__demo' : '/'}>
+        <ArrowLeft size={15} /> {session?.demoNavigation ? 'Inicio de la demo' : 'BOLT Cliente'}
+      </a>}
     </div>
   </main>;
 }
@@ -266,7 +269,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   const scopedOrders = orderView && orders ? (orderView === 'orders' ? orders : orders.filter(order => orderTab(order) === orderView)) : null;
   const detail = scopedOrders?.find(order => order.id === selectedOrder);
   const demoTrackingPath = detail && isDemo ? trackingPathFor(detail) : undefined;
-  const demoCheckoutPath = '/demo/pedido-suba';
+  const demoCheckoutPath = '/demo/efectivo-suba';
   const demoDispatchOrders = isDemo ? orders?.filter(order => order.dispatch || order.demoCustomerCheckout) : undefined;
   const selectedDemoDispatchOrder = demoDispatchOrders?.find(order => order.id === selectedOrder);
   const inventoryScopeForView = tab === 'inventory' ? inventoryScope : 'store';
@@ -488,7 +491,9 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
           </button>;
         })}
       </nav>
-      {!isBoltSplitDeployment() && <div className="ba-sidebar-foot"><a href="/"><ArrowLeft size={16} /> BOLT Cliente</a></div>}
+      {!isBoltSplitDeployment() && <div className="ba-sidebar-foot"><a href={session.demoNavigation ? '/__demo' : '/'}>
+        <ArrowLeft size={16} /> {session.demoNavigation ? 'Inicio de la demo' : 'BOLT Cliente'}
+      </a></div>}
     </aside>
 
     <div className="ba-main">
@@ -523,6 +528,9 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
               : store && <button type="button" className="ba-btn ba-btn-hero" onClick={() => openAllOrders()}>Ver pedidos <ArrowUpRight size={16} /></button>}
           </section>
           {isDemo && <p className="ba-demo-note"><FlaskConical size={16} /> Esta demo usa pedidos e inventario de prueba. No genera cobros.</p>}
+          {session.demoNavigation && actor.role === 'COORDINACION' && <a className="ba-btn ba-btn-secondary" href="/__demo/herramientas">
+            <FlaskConical size={16} aria-hidden="true" /> Herramientas de prueba
+          </a>}
           <div className="ba-metrics">
             <Metric label="Pendientes de confirmar" value={orders && !ordersError ? pending.length : null} icon={<Clock3 size={18} />} tone="amber" onClick={() => openAllOrders('PENDIENTE_CONFIRMACION')} />
             <Metric label="Pedidos en operación" value={orders && !ordersError ? active.length : null} icon={<ClipboardList size={18} />} onClick={() => openAllOrders('active')} />

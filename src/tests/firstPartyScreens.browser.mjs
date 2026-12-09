@@ -54,7 +54,8 @@ try {
         if (req.method() !== 'GET') assert.equal(h['x-bolt-csrf'], '1');
       }
       if (path.endsWith('/session-policy')) return json({ firstPartySessions: true });
-      if (path.endsWith('/bolt-admin/session')) return json({ mode: 'demo', mfaRequired: false, actor: has('staff') ? actor : null, profiles: [], stores: [] });
+      if (path.endsWith('/bolt-admin/session')) return json({ mode: 'demo', mfaRequired: false, actor: has('staff') ? actor : null,
+        demoNavigation: { recovery: true }, profiles: [], stores: [] });
       if (path.endsWith('/auth/status')) return json({ isSetupRequired: false, setupState: 'closed', isAuthenticated: has('staff') });
       if (path === '/api/v1/auth/login') return json({ mfa: { challenge: 'test', stage: 'verify', ticketRequired: false,
         expiresAt: new Date(Date.now() + 300000).toISOString() } }, 202);
@@ -91,6 +92,9 @@ try {
   });
 
   await page.goto(origin + '/admin?view=permissions');
+  const recovery = page.getByRole('link', { name: 'Recuperar acceso a Coordinación' });
+  await recovery.waitFor();
+  assert.equal(await recovery.getAttribute('href'), '/demo/recuperacion-coordinacion');
   await page.getByLabel('Correo').fill('personal@example.invalid');
   await page.getByLabel('Contraseña').fill(randomUUID());
   await page.getByRole('button', { name: 'Ingresar' }).click();
@@ -99,6 +103,10 @@ try {
   await page.getByRole('button', { name: 'Cerrar sesión' }).waitFor();
   await page.reload();
   await page.getByRole('button', { name: 'Cerrar sesión' }).waitFor();
+  await page.getByRole('button', { name: 'Inicio', exact: true }).click();
+  const tools = page.getByRole('link', { name: 'Herramientas de prueba' });
+  await tools.waitFor();
+  assert.equal(await tools.getAttribute('href'), '/__demo/herramientas');
   await page.goto(origin + '/conductor');
   await page.getByRole('heading', { name: 'Ingresar como conductor' }).waitFor();
   await page.getByLabel('Correo').fill('conductor@example.invalid');

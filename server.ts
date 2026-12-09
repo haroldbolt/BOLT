@@ -1191,6 +1191,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     }, 'LISTO_PARA_DESPACHO', 'EN_ALISTAMIENTO', 'Pedido preparado desde BOLT Admin', req.body?.shipmentId, present),
     demo:isDispatchSimulation ? {
       productId:BOLT_ADMIN_DEMO_PRODUCT_ID,
+      navigation: process.env.BOLT_DEMO_REVIEW_NAVIGATION ? {
+        recovery: process.env.BOLT_DEMO_REVIEW_NAVIGATION === 'recovery',
+      } : undefined,
       editCatalog:process.env.BOLT_DEMO_EDIT_CATALOG === '1' || catalogOperations.hasDemoInventory(),
       galleryProductId:demoGalleryProduct?.id,
       completeInventoryDelivery:(id,actor)=>ordersRepository.completeDemoInventoryDelivery(id,actor),

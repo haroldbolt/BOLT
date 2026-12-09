@@ -68,7 +68,7 @@ test('ensayo de dos correos: solicitud única, reinicio, confirmación idempoten
   assert.match(before.headers['content-security-policy'],/form-action 'self'/);
   assert.equal(before.headers['referrer-policy'],'strict-origin');
   assert.equal(before.headers['cache-control'],'no-store');
-  assert.match((await f.request('GET','/__demo',{cookie})).body,/href="\/demo\/avisos"/);
+  assert.doesNotMatch((await f.request('GET','/__demo',{cookie})).body,/href="\/demo\/avisos"/);
   const replies = await Promise.all([start('initial'), start('initial')]);
   assert.ok(replies.every(reply => reply.status === 303 && reply.headers.location === alertPagePath));
   const requested = await current();

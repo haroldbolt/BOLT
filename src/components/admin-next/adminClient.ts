@@ -45,6 +45,7 @@ export interface StaffSignIn {
 export type StaffSignInResult = StaffSignIn | { mfa: AdminMfaChallenge };
 
 export interface AdminSession {
+  demoNavigation?: { recovery: boolean };
   mfaRequired?: boolean;
   mfaMethod?: 'email';
   mode: 'demo' | 'live';
