@@ -38,6 +38,7 @@ import { DemoCustomerCheckout } from './components/customer/DemoCustomerCheckout
 import { OrderHistoryModal } from './components/customer/OrderHistoryModal';
 import { PushNotificationBanner } from './components/notifications/PushNotificationBanner';
 import { NotificationCenterModal } from './components/notifications/NotificationCenterModal';
+import { useDeliveryNotifications } from './components/notifications/useDeliveryNotifications';
 import { AddressConfirmationModal } from './components/customer/AddressConfirmationModal';
 import { SearchFilters, ActiveFilterChips, INITIAL_FILTER_STATE } from './components/catalog/SearchFilters';
 import { ProductCompareBar } from './components/customer/ProductCompareBar';
@@ -58,6 +59,8 @@ export default function App() {
   const showStorefrontAccess = !!customerSession.config?.configured && !customerSession.user;
   // Navigation / Routing
   const [currentPath, setCurrentPath] = useState<string>(() => customerNavigationPath(window.location));
+  const orderRoute = currentPath.match(/^\/(?:pedido|confirmacion)\/([a-zA-Z0-9_-]+)\/?$/);
+  const [photoNotice, setPhotoNotice] = useState<{ orderId: string; message: string } | null>(null);
   const [accountAccess, setAccountAccess] = useState<AccountAccessMode | null>(() =>
     currentPath === '/' ? storefrontAccessMode(new URLSearchParams(window.location.search)) : null);
 
@@ -75,7 +78,11 @@ export default function App() {
   // App data state
   const [stores, setStores] = useState<Store[]>(() => isBoltSplitDeployment() ? [] : INITIAL_STORES.filter(store => store.isActive));
   const [products, setProducts] = useState<Product[]>(() => isBoltSplitDeployment() ? [] : INITIAL_PRODUCTS);
-  const [orders, setOrders] = useState<Order[]>([]);
+  const orderScope = customerSession.user?.id ?? null;
+  const [orderHistory, setOrderHistory] = useState<{ scope: string | null; orders: Order[] }>({ scope: null, orders: [] });
+  const orders = orderHistory.scope === orderScope ? orderHistory.orders : [];
+  useDeliveryNotifications(orders, orderScope, orderRoute?.[1] ?? null,
+    currentPath === '/' || /^\/checkout\/?$/.test(currentPath) || !!orderRoute);
   const [historyError, setHistoryError] = useState('');
   const [historyAttempt, setHistoryAttempt] = useState(0);
   const [customerDemoCheckoutEnabled, setCustomerDemoCheckoutEnabled] = useState(false);
@@ -188,17 +195,8 @@ export default function App() {
       return prev.map(col => {
         if (col.id !== collectionId) return col;
         const exists = col.items.some(i => i.productId === productId);
-        let updatedItems: WishlistItem[];
-        if (exists) {
-          updatedItems = col.items.filter(i => i.productId !== productId);
-        } else {
-          updatedItems = [...col.items, { productId, addedAt: new Date().toISOString() }];
-          const targetProd = products.find(p => p.id === productId);
-          pushService.triggerNotification(
-            'Guardado en Lista de Deseos',
-            `"${targetProd?.name || 'Producto'}" guardado en "${col.name}".`
-          );
-        }
+        const updatedItems = exists ? col.items.filter(i => i.productId !== productId)
+          : [...col.items, { productId, addedAt: new Date().toISOString() }];
         return {
           ...col,
           items: updatedItems,
@@ -220,21 +218,12 @@ export default function App() {
     };
 
     setWishlistCollections(prev => [newCol, ...prev]);
-
-    pushService.triggerNotification(
-      'Colección Creada',
-      `Has creado la lista "${name}".`
-    );
   };
 
   const handleDeleteCollection = (collectionId: string) => {
     const target = wishlistCollections.find(c => c.id === collectionId);
     if (!target) return;
     setWishlistCollections(prev => prev.filter(c => c.id !== collectionId));
-    pushService.triggerNotification(
-      'Colección Eliminada',
-      `Se eliminó la lista "${target.name}".`
-    );
   };
 
   const handleUpdateItemNote = (collectionId: string, productId: string, notes: string) => {
@@ -257,19 +246,10 @@ export default function App() {
     const col = wishlistCollections.find(c => c.id === collectionId);
     if (!col || col.items.length === 0) return;
 
-    let addedCount = 0;
     col.items.forEach(item => {
       const prod = products.find(p => p.id === item.productId);
-      if (prod) {
-        handleAddToCart(prod);
-        addedCount++;
-      }
+      if (prod) handleAddToCart(prod);
     });
-
-    pushService.triggerNotification(
-      'Colección añadida al Carrito',
-      `Se agregaron ${addedCount} productos de "${col.name}" a tu carrito.`
-    );
     setIsCartOpen(true);
   };
 
@@ -435,17 +415,17 @@ export default function App() {
     let generation = 0;
     const reload = () => {
       const version = ++generation;
-      if (isOrderHistoryOpen && firstPartySessions()) setOrders([]);
-      api.getCustomerOrders(!!customerSession.user).then(loaded => {
-        if (generation === version) { setOrders(loaded); setHistoryError(''); }
+      if (isOrderHistoryOpen && firstPartySessions()) setOrderHistory({ scope: orderScope, orders: [] });
+      api.getCustomerOrders(!!orderScope).then(loaded => {
+        if (generation === version) { setOrderHistory({ scope: orderScope, orders: loaded }); setHistoryError(''); }
       }).catch(() => {
-        if (generation === version) { setOrders([]); setHistoryError('No pudimos consultar tu historial de pedidos.'); }
+        if (generation === version) { setOrderHistory({ scope: orderScope, orders: [] }); setHistoryError('No pudimos consultar tu historial de pedidos.'); }
       });
     };
     reload();
     if (isOrderHistoryOpen) window.addEventListener('focus', reload);
     return () => { generation++; window.removeEventListener('focus', reload); };
-  }, [isOrderHistoryOpen, customerSession.user?.id, historyAttempt]);
+  }, [currentPath, isOrderHistoryOpen, orderScope, historyAttempt]);
 
   const invalidateDestination = () => {
     ++deliveryRequest.current;
@@ -674,10 +654,10 @@ export default function App() {
   }
   if(currentPath.startsWith('/simulacion/cliente/'))return <><SimulationBanner showCenterLink={false}/><OrderTracking key={currentPath} orderId={currentPath.split('/')[3]} guestOnly onBack={()=>window.location.assign('/')}/><PushNotificationBanner onNavigateToOrder={id=>window.location.assign("/simulacion/cliente/"+id)}/></>;
 
-  const orderRoute = currentPath.match(/^\/(?:pedido|confirmacion)\/([a-zA-Z0-9_-]+)\/?$/);
   if (orderRoute) {
     const orderId = orderRoute[1];
     return <>
+      {photoNotice?.orderId === orderId && <p role="status" className="mx-4 my-2 rounded-xl bg-amber-50 px-4 py-2 text-sm text-amber-900">{photoNotice.message}</p>}
       <OrderConfirmationPage key={orderId} orderId={orderId} onContinue={() => navigateTo('/')} />
       <PushNotificationBanner onNavigateToOrder={(id)=>navigateTo('/pedido/'+id)} />
     </>;
@@ -719,7 +699,8 @@ export default function App() {
           selectedScheduledWindow={selectedScheduledWindow}
           onSelectScheduledWindow={setSelectedScheduledWindow}
           onChangeAddress={openAddressBook}
-          onOrderSuccess={order => {
+          onOrderSuccess={(order, photoWarning) => {
+            setPhotoNotice(photoWarning ? { orderId: order.id, message: photoWarning } : null);
             guestCart.clear();
             navigateTo('/pedido/' + encodeURIComponent(order.id), true);
           }}
@@ -1393,10 +1374,6 @@ export default function App() {
         onSelectSlot={(slot) => {
           setSelectedScheduledWindow(slot);
           setSelectedDeliveryMode('PROGRAMADO');
-          pushService.triggerNotification(
-            'Franja seleccionada',
-            `${slot.dateLabel}, horario ${slot.displayWindowShort || slot.displayWindow}. Validaremos disponibilidad y costo al confirmar tu pedido.`
-          );
         }}
         localityName={deliveryQuote?.locality || deliveryQuote?.municipality || 'Destino pendiente de identificar'}
         isAutoSwitched={deliveryQuote?.autoSwitchedToScheduled}
@@ -1423,7 +1400,6 @@ export default function App() {
 
       {/* Notification Center Modal */}
       <NotificationCenterModal
-        simulationEnabled={customerDemoCheckoutEnabled}
         isOpen={isNotificationCenterOpen}
         onClose={() => setIsNotificationCenterOpen(false)}
         onNavigateToOrder={(orderId) => navigateTo(`/pedido/${orderId}`)}

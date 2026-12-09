@@ -6,8 +6,9 @@ import { WAREHOUSES, validateWarehouseConfiguration } from '../data/warehouseCon
 import { INITIAL_ORDERS } from '../data/seedData';
 import { OrdersRepository } from '../lib/ordersRepository';
 import { PushNotificationService } from '../lib/notifications';
-import { describeWarehouse,makeWarehouseAssignment,resolveOrderWarehouse } from '../lib/warehouseAssignment';
+import { assignmentMessage,describeWarehouse,makeWarehouseAssignment,resolveOrderWarehouse } from '../lib/warehouseAssignment';
 import { resolveTerritorialAssignment } from '../lib/territoryConfig';
+import { buildCustomerTracking } from '../lib/customerTracking';
 import { evaluateDeliveryQuote } from '../lib/deliveryService';
 import type { Order,Store } from '../types';
 
@@ -15,37 +16,17 @@ let count=0;
 const test=(name:string,fn:()=>void)=>{fn();++count;console.log('PASS',name)};
 const memory=()=>{const values=new Map<string,string>();return {getItem:(k:string)=>values.get(k) || null,setItem:(k:string,v:string)=>{values.set(k,v)}}};
 const createFixture=(store:Store,id=store.id):Order=>({...structuredClone(INITIAL_ORDERS[0]),id:'TEST-'+id,storeId:store.id,storeName:store.name,warehouseAssignment:makeWarehouseAssignment('TEST-'+id,store)});
-for(const id of ['HUB_KENNEDY','HUB_ALAMOS','HUB_SUBA'])test('Server assignment message '+id,()=>{
- const store=WAREHOUSES.find(s=>s.id===id)!;const order=createFixture(store);const service=new PushNotificationService(memory());
- const n=service.notifyWarehouseAssignment(order)!;
- assert.equal(n.id,order.warehouseAssignment!.id);assert.equal(n.message,`Tu pedido será preparado y despachado desde nuestra sede de ${store.customerName}.`);
- assert.equal(n.type,'WAREHOUSE_ASSIGNED');assert.equal(resolveOrderWarehouse(order)?.id,store.id);
+for (const id of ['HUB_KENNEDY', 'HUB_ALAMOS', 'HUB_SUBA']) test('Server warehouse assignment remains visible on the order ' + id, () => {
+  const store = WAREHOUSES.find(item => item.id === id)!;
+  const order = createFixture(store);
+  assert.equal(assignmentMessage(order.warehouseAssignment!), `Tu pedido será preparado y despachado desde nuestra sede de ${store.customerName}.`);
+  assert.equal(resolveOrderWarehouse(order)?.id, store.id);
 });
-test('Repeated renders, polling, retries and refresh do not duplicate assignment',()=>{
- const storage=memory();const service=new PushNotificationService(storage);const order=createFixture(WAREHOUSES[2]);let alerts=0;
- service.subscribe(()=>alerts++);service.notifyWarehouseAssignment(order);
- for(let i=0;i<6;i++)assert.equal(service.notifyWarehouseAssignment(structuredClone(order)),null);
- assert.equal(alerts,1);const refreshed=new PushNotificationService(storage);
- assert.equal(refreshed.notifyWarehouseAssignment(order),null);assert.equal(refreshed.getActiveNotification(),null);
- assert.equal(refreshed.getNotifications().filter(n=>n.id===order.warehouseAssignment!.id).length,1);
-});
-test('Assignment deduplication survives notification list trimming',()=>{
- const storage=memory(),service=new PushNotificationService(storage),order=createFixture(WAREHOUSES[0]);service.notifyWarehouseAssignment(order);
- for(let i=0;i<35;i++)service.triggerNotification('Fixture','Aviso de prueba');
- assert.equal(new PushNotificationService(storage).notifyWarehouseAssignment(order),null);
-});
-test('Authorized changed assignment announced once; stale revisions suppressed',()=>{
- const order=createFixture(WAREHOUSES[0]),service=new PushNotificationService(memory());
- const changed={...order,storeId:WAREHOUSES[2].id,warehouseAssignment:makeWarehouseAssignment(order.id,WAREHOUSES[2],order.warehouseAssignment)};
- assert.equal(service.notifyWarehouseAssignment(changed)?.message,'La sede asignada a tu pedido cambió a Suba.');
- assert.equal(service.notifyWarehouseAssignment(changed),null);assert.equal(service.notifyWarehouseAssignment(order),null);
- assert.equal(makeWarehouseAssignment(order.id,WAREHOUSES[2],changed.warehouseAssignment).id,changed.warehouseAssignment.id);
-});
-test('Failed or unknown assignment cannot produce a success notification',()=>{
- const service=new PushNotificationService(memory()),order=createFixture(WAREHOUSES[0]);
- assert.equal(service.notifyWarehouseAssignment({...order,warehouseAssignment:undefined}),null);
- assert.equal(service.notifyWarehouseAssignment({...order,storeId:'UNKNOWN'}),null);
- assert.equal(resolveOrderWarehouse({storeId:'UNKNOWN'}),undefined);
+test('Changed assignment remains available to order details', () => {
+  const order = createFixture(WAREHOUSES[0]);
+  const changed = makeWarehouseAssignment(order.id, WAREHOUSES[2], order.warehouseAssignment);
+  assert.equal(assignmentMessage(changed), 'La sede asignada a tu pedido cambió a Suba.');
+  assert.equal(makeWarehouseAssignment(order.id, WAREHOUSES[2], changed).id, changed.id);
 });
 test('Legacy order resolved by stable ID, never a browser or saved display name',()=>{
  const legacy={storeId:'HUB_SUBA',warehouseAssignment:undefined};
@@ -70,7 +51,7 @@ test('Fourth configured test warehouse works dynamically and does not enable una
    assert.equal(resolveTerritorialAssignment({municipality:'Bogotá',locality:'Usaquén'}).assignedStoreId,fourth.id);
    const q=evaluateDeliveryQuote({destination:{address:'Calle 150 #16-56',municipality:'Bogotá',locality:'Usaquén',coordinates:{lat:4.731531,lng:-74.041785}},requestedMode:'PROGRAMADO'},WAREHOUSES);
    assert.equal(q.assignedStoreId,fourth.id);assert.equal(q.scheduledEligible,true);
-   const order=createFixture(fourth),service=new PushNotificationService(memory());assert.equal(service.notifyWarehouseAssignment(order)?.message,'Tu pedido será preparado y despachado desde nuestra sede de Sede Temporal.');
+   const order=createFixture(fourth);assert.equal(assignmentMessage(order.warehouseAssignment!),'Tu pedido será preparado y despachado desde nuestra sede de Sede Temporal.');
    assert.equal(resolveOrderWarehouse(order)?.customerName,'Sede Temporal');
    const disabled=evaluateDeliveryQuote({destination:q.destination,requestedMode:'PROGRAMADO'},WAREHOUSES.map(s=>s.id===fourth.id?{...s,enabledModes:[]}:s));
    assert.equal(disabled.scheduledEligible,false);assert.equal(disabled.reasonCode,'MODE_UNAVAILABLE');
@@ -92,27 +73,85 @@ test('Assignment and event ID survive repository restart; same operation has no 
    assert.equal(new OrdersRepository({dataDir:dir}).getOrderById(order.id)?.warehouseAssignment?.id,eventId);
  } finally {fs.rmSync(dir,{recursive:true,force:true})}
 });
-test('Read state persists in notification center',()=>{
- const storage=memory(),service=new PushNotificationService(storage),order=createFixture(WAREHOUSES[2]);const n=service.notifyWarehouseAssignment(order)!;
- service.markAsRead(n.id);assert.equal(new PushNotificationService(storage).getNotifications().find(x=>x.id===n.id)?.read,true);
-});
 test('Configuration rejects duplicate IDs and territorial overlap',()=>{
  assert.throws(()=>validateWarehouseConfiguration([WAREHOUSES[0],WAREHOUSES[0]]),/duplicado/);
  assert.throws(()=>validateWarehouseConfiguration([WAREHOUSES[0],{...WAREHOUSES[0],id:'TEST_DUPLICATE_TERRITORY'}]),/más de una/);
 });
-test('Private fulfillment updates use the committed status and emit once across refreshes',()=>{
- const storage=memory(), service=new PushNotificationService(storage);
- const order=createFixture(WAREHOUSES[0]);
- order.fulfillmentStatus='EN_ALISTAMIENTO';
- const event={id:'event-prep',orderId:order.id,previousStatus:'CONFIRMADO' as const,newStatus:'EN_ALISTAMIENTO' as const,
-   timestamp:new Date().toISOString(),actor:{role:'BODEGA' as const},reason:'INTERNAL REFERENCE'};
- order.statusHistory=[event];
- assert.equal(service.notifyFulfillmentChange({...order,fulfillmentStatus:'ENTREGADO'}),undefined);
- assert.equal(service.notifyFulfillmentChange({...order,statusHistory:[{...event,timestamp:new Date(Date.now()-120000).toISOString()}]}),undefined);
- const note=service.notifyFulfillmentChange(order)!;
- assert.equal(note.type,'ORDER_PREPARING'); assert.ok(!note.message.includes(event.reason));
- assert.equal(new PushNotificationService(storage).notifyFulfillmentChange(order),undefined);
- order.statusHistory=[{...event,id:'event-child',shipmentId:'unknown',newStatus:'CANCELADO'}];
- assert.equal(service.notifyFulfillmentChange(order),undefined);
+test('Delivery stages replace approvals and old simulated alerts', () => {
+  const storage = memory();
+  storage.setItem('bolt_pets_notifications_v1', JSON.stringify({ notifications: [
+    { id: 'notif-legacy', orderId: 'SYS', type: 'ORDER_CONFIRMED', title: 'Solicitud recibida' },
+    { id: 'notif-fixture', orderId: 'ORD-2026-8941', type: 'ORDER_ON_THE_WAY', title: 'Ensayo' },
+  ] }));
+  const service = new PushNotificationService(storage);
+  assert.deepEqual(service.getNotifications(), []);
+  const order = createFixture(WAREHOUSES[0]);
+  const now = Date.now();
+  order.fulfillmentStatus = 'CONFIRMADO';
+  order.timestamps = { ...order.timestamps, prepStartedAt: undefined, prepCompletedAt: undefined, deliveredAt: undefined, pickedUpAt: undefined };
+  const tracking = () => buildCustomerTracking({ order, maxAgeSeconds: 60, simulation: false, now });
+  service.notifyTracking(tracking(), null);
+  assert.deepEqual(service.getNotifications(), []);
+  order.fulfillmentStatus = 'EN_ALISTAMIENTO';
+  order.timestamps.prepStartedAt = new Date(now).toISOString();
+  const preparing = tracking();
+  service.notifyTracking(preparing, null);
+  service.notifyTracking(preparing, null);
+  assert.deepEqual(service.getNotifications().map(item => item.title), ['En preparación']);
+  service.markAllAsRead();
+  const resumed = new PushNotificationService(storage);
+  resumed.notifyTracking(preparing, null);
+  assert.equal(resumed.getNotifications().length, 1);
+  assert.equal(resumed.getNotifications()[0].read, true);
+  assert.equal(resumed.getActiveNotification(), null);
+  order.fulfillmentStatus = 'LISTO_PARA_DESPACHO';
+  order.timestamps.prepCompletedAt = new Date(now).toISOString();
+  resumed.notifyTracking(tracking(), null);
+  order.fulfillmentStatus = 'EN_CAMINO';
+  order.timestamps.pickedUpAt = new Date(now).toISOString();
+  const inTransit = tracking();
+  resumed.notifyTracking(inTransit, null);
+  assert.deepEqual(resumed.getNotifications().map(item => item.title),
+    ['En camino', 'Entregado al conductor', 'Pedido preparado', 'En preparación']);
+  order.fulfillmentStatus = 'ENTREGADO';
+  order.timestamps.deliveredAt = new Date(now).toISOString();
+  resumed.notifyTracking(tracking(), null);
+  assert.equal(resumed.getNotifications()[0].title, 'Pedido entregado');
+});
+
+test('Approach alerts use current custody, fresh readings and separate shipments', () => {
+  const service = new PushNotificationService(memory());
+  const order = createFixture(WAREHOUSES[0]);
+  const now = Date.now();
+  order.fulfillmentStatus = 'EN_CAMINO';
+  order.timestamps.pickedUpAt = new Date(now - 10 * 60_000).toISOString();
+  order.deliveryAddress.coordinates = { lat: 4.7, lng: -74.1 };
+  const snapshot = buildCustomerTracking({ order, maxAgeSeconds: 60, simulation: false, now });
+  const destination = snapshot.destination.coordinates!;
+  const sample = (etaMinutes: number, measuredAt = now, coordinates = { lat: destination.lat + 0.005, lng: destination.lng }) =>
+    ({ ...snapshot, cargoLocation: { status: 'LIVE' as const, measuredAt, coordinates, etaMinutes } });
+  service.notifyTracking(sample(3, now - 90_000), null);
+  service.notifyTracking(sample(0), null);
+  assert.deepEqual(service.getNotifications(), []);
+  service.notifyTracking(sample(3), null);
+  service.notifyTracking(sample(0.9), null);
+  service.notifyTracking(sample(0, now, destination), null);
+  service.notifyTracking(sample(1), null);
+  assert.deepEqual(service.getNotifications().map(item => item.type), ['ARRIVED', 'ONE_MINUTE', 'THREE_MINUTES']);
+
+  const split = { ...snapshot, isSplitOrder: true, childShipments: [
+    { shipmentId: 'a', shipmentIndex: 1, fulfillmentStatus: 'EN_CAMINO' as const },
+    { shipmentId: 'b', shipmentIndex: 2, fulfillmentStatus: 'EN_CAMINO' as const },
+  ] };
+  const gps = (offset: number) => ({ orderId: order.id, latitude: destination.lat + offset, longitude: destination.lng,
+    accuracy: 5, timestamp: now, sequenceNumber: 1, secondsAgo: 0 });
+  service.notifyTracking({ ...split, locationStatus: 'LIVE', telemetry: gps(0.003) }, null);
+  service.notifyTracking({ ...split, shipmentId: 'a', locationStatus: 'LIVE', telemetry: gps(0.003) }, null);
+  service.notifyTracking({ ...split, shipmentId: 'a', locationStatus: 'LIVE', telemetry: gps(0.001) }, null);
+  service.notifyTracking({ ...split, shipmentId: 'a', locationStatus: 'LIVE', telemetry: gps(0) }, null);
+  service.notifyTracking({ ...split, shipmentId: 'b', locationStatus: 'LIVE', telemetry: gps(0.001) }, null);
+  assert.deepEqual(service.getNotifications().slice(0, 4).map(item => [item.type, item.message.split(' · ')[0]]), [
+    ['ONE_MINUTE', 'Entrega 2'], ['ARRIVED', 'Entrega 1'], ['ONE_MINUTE', 'Entrega 1'], ['THREE_MINUTES', 'Entrega 1'],
+  ]);
 });
 console.log(`${count} warehouse notification cases passed`);

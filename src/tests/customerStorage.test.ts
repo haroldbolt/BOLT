@@ -7,8 +7,8 @@ import {
 } from "../lib/guestCart";
 import { mergeGuestData } from "../customer/data";
 import { PushNotificationService } from "../lib/notifications";
-import { WAREHOUSES } from "../data/warehouseConfig";
-import { makeWarehouseAssignment } from "../lib/warehouseAssignment";
+import { INITIAL_ORDERS } from "../data/seedData";
+import { buildCustomerTracking } from "../lib/customerTracking";
 import { saleVariant } from "../lib/variantCommerce";
 const product: any = {
   id: "fixture",
@@ -82,23 +82,28 @@ try {
   );
   const alerts = new PushNotificationService(disk);
   alerts.setCustomerScope("account-a");
-  const order: any = {
+  const order = {
+    ...structuredClone(INITIAL_ORDERS[0]),
     id: "OWN-ORDER",
     orderNumber: "FIXTURE",
-    storeId: "HUB_SUBA",
-    warehouseAssignment: makeWarehouseAssignment("OWN-ORDER", WAREHOUSES[2]),
+    fulfillmentStatus: "EN_ALISTAMIENTO" as const,
+    timestamps: { ...INITIAL_ORDERS[0].timestamps, prepStartedAt: new Date().toISOString() },
   };
-  assert.ok(alerts.notifyWarehouseAssignment(order));
+  const tracking = buildCustomerTracking({ order, maxAgeSeconds: 60, simulation: false });
+  alerts.notifyTracking(tracking, "account-a");
+  assert.equal(alerts.getNotifications()[0].title, "En preparación");
   assert.ok(
     !disk
       .getItem("bolt_customer_notification_receipts_v1_account-a")!
-      .includes("preparado"),
+      .includes("En preparación"),
   );
   alerts.setCustomerScope("account-b");
+  alerts.notifyTracking(tracking, "account-a");
   assert.equal(alerts.getNotifications().length, 0);
   const resumedAlerts = new PushNotificationService(disk);
   resumedAlerts.setCustomerScope("account-a");
-  assert.equal(resumedAlerts.notifyWarehouseAssignment(order), null);
+  resumedAlerts.notifyTracking(tracking, "account-a");
+  assert.equal(resumedAlerts.getNotifications().length, 0);
   console.log(
     "PASS notification receipts prevent duplicates after reload without sharing private notification content",
   );

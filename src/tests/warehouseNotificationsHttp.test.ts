@@ -2,7 +2,7 @@ import { checkoutFetch } from './checkoutBrowserFixture.mjs';
 // Only run against the isolated preview, never against production.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-import { PushNotificationService } from '../lib/notifications';
+import { assignmentMessage } from '../lib/warehouseAssignment';
 const base=process.env.BOLT_TEST_BASE_URL;
 if(base!=='http://localhost:3002')throw Error('Use the isolated test server on localhost:3002');
 const post=async(body:any,key:string)=>{const res=await checkoutFetch(base+'/api/v1/orders',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify(body)});return {status:res.status,body:await res.json()}};
@@ -18,8 +18,6 @@ if(process.argv.includes('--verify-restart')) {
  const stores=await (await fetch(base+'/api/v1/stores')).json();
  const products=await (await fetch(base+'/api/v1/catalog')).json();
  const rows=[];
- const storageValues=new Map<string,string>();const storage={getItem:(k:string)=>storageValues.get(k)||null,setItem:(k:string,v:string)=>{storageValues.set(k,v)}};
- const alerts=new PushNotificationService(storage);let liveCount=0;alerts.subscribe(()=>liveCount++);
  for(const id of ['HUB_KENNEDY','HUB_ALAMOS','HUB_SUBA']) {
    const store=stores.find((s:any)=>s.id===id);
    const quote=await (await fetch(base+'/api/v1/delivery/quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({destination:{address:store.address,coordinates:store.coordinates},requestedMode:'PROGRAMADO'})})).json();
@@ -32,14 +30,10 @@ if(process.argv.includes('--verify-restart')) {
    assert.equal(created.body.warehouse.customerName,quote.warehouse.customerName);
    const tracking=await (await fetch(base+'/api/v1/orders/'+created.body.id+'/tracking')).json();
    assert.equal(tracking.warehouse.id,id);assert.deepEqual(tracking.warehouseAssignment,created.body.warehouseAssignment);
-   alerts.notifyWarehouseAssignment(created.body);assert.equal(liveCount,rows.length+1);
    const retry=await post(payload,key);assert.equal(retry.status,200);assert.equal(retry.body.id,created.body.id);assert.deepEqual(retry.body.warehouseAssignment,created.body.warehouseAssignment);
-   assert.equal(alerts.notifyWarehouseAssignment(retry.body),null);
-   assert.equal(new PushNotificationService(storage).notifyWarehouseAssignment(retry.body),null);
    const conflict=await post({...payload,tip:5000},key);assert.equal(conflict.status,409);
    const failure=await post({...payload,items:[{...payload.items[0],quantity:999999}]},key+'-fail');assert.equal(failure.status,400);assert.equal(failure.body.warehouseAssignment,undefined);
-   assert.equal(liveCount,rows.length+1);
-   rows.push({storeId:id,orderId:created.body.id,assignment:created.body.warehouseAssignment,message:alerts.getNotifications().find(n=>n.id===created.body.warehouseAssignment.id)?.message});
+   rows.push({storeId:id,orderId:created.body.id,assignment:created.body.warehouseAssignment,message:assignmentMessage(created.body.warehouseAssignment)});
    console.log('PASS API quote, create, retry, conflict and failure',id);
  }
  const after=await (await fetch(base+'/api/v1/orders')).json();
