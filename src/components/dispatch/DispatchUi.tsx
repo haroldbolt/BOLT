@@ -43,14 +43,14 @@ export function Feedback({
     </>
   );
 }
-export function SimulationBanner() {
+export function SimulationBanner({ showCenterLink = true }: { showCenterLink?: boolean }) {
   return (
     <div className="bg-amber-100 text-amber-950 border-b border-amber-300 px-4 py-3 text-sm">
       <strong>SIMULACIÓN · Datos ficticios.</strong> Sin pedidos reales, cobros
-      ni servicios externos.{" "}
-      <a className="underline font-bold" href="/simulacion">
+      ni servicios externos.
+      {showCenterLink && <>{" "}<a className="underline font-bold" href="/simulacion">
         Abrir centro de pruebas
-      </a>
+      </a></>}
     </div>
   );
 }
