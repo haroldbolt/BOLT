@@ -24,12 +24,12 @@ export function validOffer(product:Product | null) {
   return {originalPrice:product.originalPrice!,percent:percent>0 ? percent : undefined};
 }
 
-export async function validateCartAddition({product,request,quote,isCurrent,commit}: {
+export async function validateCartAddition({product,request,quote,isCurrent,commit,quantity}: {
   product:Product; request:QuoteRequest; quote:(request:QuoteRequest)=>Promise<DeliveryQuote>;
-  isCurrent:()=>boolean; commit:(product:Product)=>void;
+  isCurrent:()=>boolean; commit:(product:Product)=>void; quantity?:number;
 }) {
   if(!hasSalePrice(product)) throw new Error('Precio pendiente de confirmar');
-  const result=await quote({...request,items:prospectiveItems(request.items || [],product)});
+  const result=await quote({...request,items:prospectiveItems(request.items || [],product,quantity)});
   if(!isCurrent()) throw new Error('Tu selección o carrito cambió. Revisa y vuelve a agregar.');
   const available=presentationAvailability(product,result,false,!!request.destination.address.trim());
   if(!available.canAdd) throw new Error(available.message);

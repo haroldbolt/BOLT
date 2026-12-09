@@ -14,9 +14,10 @@ export function selectedPresentation(product: Product, id?: string): Product | n
 
 export {presentationLabel} from './variantCommerce';
 
-export function prospectiveItems(items: NonNullable<QuoteRequest['items']>, selected: Product) {
+export function prospectiveItems(items: NonNullable<QuoteRequest['items']>, selected: Product, quantity?: number) {
   const existing = items.find(i => i.productId === selected.id);
-  return existing ? items.map(i => i === existing ? {...i, quantity:i.quantity + 1} : i) : [...items, {productId:selected.id,quantity:1}];
+  const line = {productId: selected.id, quantity: quantity ?? ((existing?.quantity ?? 0) + 1)};
+  return existing ? items.map(i => i === existing ? line : i) : [...items, line];
 }
 
 export function presentationAvailability(selected: Product | null, quote: DeliveryQuote | null, pending: boolean, hasDestination: boolean) {
