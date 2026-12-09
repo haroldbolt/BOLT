@@ -30,21 +30,23 @@ export const FloatingNav: React.FC<FloatingNavProps> = ({
       <div className="max-w-md sm:max-w-lg mx-auto flex flex-col gap-2.5">
         {/* Floating "Ver Carrito" bar above menu when cart has items */}
         {cartCount > 0 && (
-          <div
+          <button
+            type="button"
+            aria-haspopup="dialog"
             onClick={onOpenCart}
-            className="pointer-events-auto bg-[#DC2626] hover:bg-red-700 active:scale-[0.98] text-white px-4 py-3 rounded-2xl shadow-xl flex items-center justify-between cursor-pointer transition animate-in slide-in-from-bottom-2 duration-200"
+            className="pointer-events-auto bg-[#DC2626] hover:bg-red-700 active:scale-[0.98] text-white px-4 py-3 rounded-2xl shadow-xl flex items-center justify-between cursor-pointer transition animate-in slide-in-from-bottom-2 duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
           >
-            <div className="flex items-center gap-2.5">
+            <span className="flex items-center gap-2.5">
               <span className="w-6 h-6 rounded-full bg-white text-red-600 flex items-center justify-center text-xs font-black">
                 {cartCount}
               </span>
               <span className="font-extrabold text-sm tracking-tight">Ver carrito</span>
-            </div>
-            <div className="flex items-center gap-2">
+            </span>
+            <span className="flex items-center gap-2">
               <span className="font-black text-sm">{cartTotalPending ? 'Por confirmar' : formatCOP(cartTotal)}</span>
-              <span className="text-yellow-300 text-xs">➔</span>
-            </div>
-          </div>
+              <span className="text-yellow-300 text-xs" aria-hidden="true">➔</span>
+            </span>
+          </button>
         )}
 
         {/* Floating 5-item Navigation bar + circular search button */}

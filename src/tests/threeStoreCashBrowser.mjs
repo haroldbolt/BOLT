@@ -37,7 +37,10 @@ async function check(store, mode, profile) {
       localStorage.setItem('bolt_pets_guest_cart_v1', JSON.stringify({ version: 1, items: [{ productId, variantId, quantity: 1 }] }));
     }, { destination: store.destination, productId: testSku, variantId });
     await page.reload();
-    await page.getByText('Ver carrito', { exact: true }).click();
+    const cart = page.getByRole('button', { name: /Ver carrito/ });
+    if (profile === 'movil') await cart.tap();
+    else await cart.press('Enter');
+    await page.getByRole('dialog', { name: 'Mi carrito' }).waitFor();
     await page.getByRole('button', { name: 'Continuar con el pedido' }).click();
     await page.waitForURL('**/checkout');
     await page.getByRole('heading', { name: 'Revisa tu pedido' }).waitFor();
