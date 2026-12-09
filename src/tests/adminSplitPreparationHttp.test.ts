@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { AdminOrder } from '../components/admin-next/adminClient';
 import type { DeliveryQuote } from '../lib/deliveryService';
+import type { DispatchService } from '../lib/dispatchService';
 import type { Order } from '../types';
 import type { CustomerTracking } from '../types/customerTracking';
 import { createThreeStoreCashFixture, testPrice, testSku, testStores } from './threeStoreCashFixture';
@@ -58,8 +59,16 @@ try {
   assert.equal((await read()).childShipments?.[1].fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal((await getClock(shipmentId)).canCancel, false);
   assert.equal((await getClock(second.shipmentId)).canCancel, true);
+
+  type DispatchView = ReturnType<DispatchService['adminView']>;
+  const fleet = await request<DispatchView>('/admin/dispatch', { token: admin });
+  const dispatch = fleet.orders.find(item => item.id === order.id)?.dispatches.find(run => run.shipmentId === shipmentId);
+  assert.ok(dispatch);
+  const searched = await request<DispatchView>('/admin/dispatch/' + dispatch.id + '/search', { token: admin, body: {} });
+  assert.equal(searched.orders.find(item => item.id === order.id)?.dispatches.find(run => run.id === dispatch.id)?.status, 'OFFER_PENDING');
+
   const cancel = '/orders/' + order.id + '/cancel';
-  await request(cancel, { guest: order.guestAccessToken, body: { shipmentId }, status: 400 });
+  await request(cancel, { guest: order.guestAccessToken, body: { shipmentId }, status: 409 });
   await request(cancel, { body: { shipmentId: second.shipmentId }, status: 403 });
   for (let i = 0; i < 2; i++) {
     await request(cancel, { guest: order.guestAccessToken, body: { shipmentId: second.shipmentId } });
