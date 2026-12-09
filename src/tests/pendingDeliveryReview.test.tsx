@@ -1,5 +1,5 @@
 import {PushNotificationService} from '../lib/notifications';
-import {makeWarehouseAssignment} from '../lib/warehouseAssignment';
+import {buildCustomerTracking} from '../lib/customerTracking';
 import assert from 'node:assert/strict';
 import React from 'react';
 import {renderToStaticMarkup as render} from 'react-dom/server';
@@ -63,7 +63,9 @@ assert.match(simulatedSummary,/Ver mi pedido/);
 assert.doesNotMatch(simulatedSummary,/Pago contra entrega/);
 console.log('PASS simulated checkout receipt shows the actual zero collection separately from the simulated order total.');
 
-const notifications=new PushNotificationService({getItem:()=>null,setItem:()=>{}});receipt.warehouseAssignment=makeWarehouseAssignment(receipt.id,INITIAL_STORES[0]);assert.equal(notifications.notifyWarehouseAssignment(receipt),null);receipt.deliveryReview!.status='CONFIRMED';assert.ok(notifications.notifyWarehouseAssignment(receipt));
+const notifications = new PushNotificationService({ getItem: () => null, setItem: () => {} });
+notifications.notifyTracking(buildCustomerTracking({ order: receipt, maxAgeSeconds: 60, simulation: true }), null);
+assert.deepEqual(notifications.getNotifications(), []);
 
 const pickedUpAt = '2026-11-25T16:30:00.000Z';
 const pickup = Date.parse(pickedUpAt);

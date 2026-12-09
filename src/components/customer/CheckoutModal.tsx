@@ -6,7 +6,6 @@ import {useCustomer} from '../../customer/client';
 import {EntrancePhotoPreview} from './EntrancePhotoPicker';
 import {getEntrancePhoto,queueEntrancePhoto,sendPendingEntrancePhoto} from '../../lib/entrancePhotos';
 import { DeliveryPlanSummary } from './DeliveryPlanSummary';
-import { pushService } from '../../lib/notifications';
 import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, ArrowLeft, MapPin, Banknote, FileText, CheckCircle2,
@@ -31,7 +30,7 @@ interface CheckoutModalProps {
   cartBlockReason?: string;
   onRefreshCatalog?: () => void;
   currentStore: Store | null;
-  onOrderSuccess: (order: Order) => void;
+  onOrderSuccess: (order: Order, photoWarning?: string) => void;
   referencePhotoId?: string;
   customerAddress?: string;
   customerAddressDetails?: string;
@@ -233,17 +232,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       // Capture this address's image before submitting; later address edits cannot change it.
       const photo=referencePhotoId?await getEntrancePhoto(referencePhotoId):undefined;
       const newOrder = await api.createOrder(payload, demoCashReview ? 'cash-review' : undefined);
-      const pending = newOrder.fulfillmentStatus === 'PENDIENTE_CONFIRMACION' || newOrder.deliveryReview?.status === 'PENDING';
-      const notificationTitle = pending ? 'Solicitud recibida' : 'Pedido confirmado';
-      if(photo){
-        try{const durable=await queueEntrancePhoto(newOrder.id,photo,newOrder.deliveryAddress);if(!durable)pushService.triggerNotification(notificationTitle,'Mantén esta página abierta hasta que se envíe la foto; el navegador no pudo guardar su reintento.');void sendPendingEntrancePhoto(newOrder.id).catch(()=>{});}
-        catch{pushService.triggerNotification(notificationTitle,'La foto no pudo guardarse para envío. Recibimos tu pedido.');}
-      }else if(referencePhotoId){pushService.triggerNotification(notificationTitle,'La foto ya no está disponible en este dispositivo. Recibimos tu pedido con la dirección ingresada.');}
-
-      if(pending) pushService.triggerNotification(notificationTitle,'La sede confirmará contigo la entrega. El pago será en efectivo al recibir.');
-      else pushService.notifyWarehouseAssignment(newOrder);
-
-      onOrderSuccess(newOrder);
+      let photoWarning: string | undefined;
+      if (photo) {
+        try {
+          const durable = await queueEntrancePhoto(newOrder.id, photo, newOrder.deliveryAddress);
+          if (!durable) photoWarning = 'Mantén esta página abierta mientras se envía la foto. El navegador no pudo guardar el reintento.';
+          void sendPendingEntrancePhoto(newOrder.id).catch(() => {});
+        } catch {
+          photoWarning = 'Recibimos tu pedido. La foto de la entrada quedó sin adjuntar.';
+        }
+      } else if (referencePhotoId) {
+        photoWarning = 'Recibimos tu pedido con la dirección ingresada. La foto de la entrada ya no está en este dispositivo.';
+      }
+      onOrderSuccess(newOrder, photoWarning);
     } catch (err: any) {
       if (err instanceof CheckoutAttemptNeedsReview) setReviewAttempt(err.requestId);
       else if (err instanceof TypeError) setErrorMessage('No pudimos recibir la confirmación. Revisa tu conexión y vuelve a intentar.');

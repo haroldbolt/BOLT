@@ -1,18 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { X, Bell, Zap, CheckCircle2, Bike, Package, FileText, ArrowRight, Sparkles, RefreshCw } from 'lucide-react';
+import { X, Bell, Zap, CheckCircle2, Bike, Package, MapPin, ArrowRight } from 'lucide-react';
 import { PushNotification, pushService } from '../../lib/notifications';
 import { timeAgoSpanish } from '../../lib/formatters';
 
 interface NotificationCenterModalProps {
   isOpen: boolean;
-  simulationEnabled?: boolean;
   onClose: () => void;
   onNavigateToOrder: (orderId: string) => void;
 }
 
 export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
   isOpen,
-  simulationEnabled = false,
   onClose,
   onNavigateToOrder,
 }) => {
@@ -31,23 +29,21 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
   if (!isOpen) return null;
 
-  const triggerTestNotification = (status: string) => {
-    pushService.simulateOrderTransition('#BP-8941', 'ORD-2026-8941', status, 'Carlos Rodríguez', '4892');
-    setNotifications(pushService.getNotifications());
-  };
-
-  const getIcon = (type: string) => {
+  const getIcon = (type: PushNotification['type']) => {
     switch (type) {
-      case 'ORDER_ON_THE_WAY':
+      case 'ON_THE_WAY':
         return <Zap className="w-4 h-4 text-amber-500 fill-amber-500" />;
-      case 'ORDER_DELIVERED':
+      case 'DELIVERED':
         return <CheckCircle2 className="w-4 h-4 text-emerald-600" />;
-      case 'DRIVER_ASSIGNED':
+      case 'PICKED_UP':
         return <Bike className="w-4 h-4 text-amber-600" />;
-      case 'ORDER_PREPARING':
+      case 'PREPARING':
+      case 'READY':
         return <Package className="w-4 h-4 text-blue-600" />;
-      case 'PRESCRIPTION_APPROVED':
-        return <FileText className="w-4 h-4 text-emerald-600" />;
+      case 'THREE_MINUTES':
+      case 'ONE_MINUTE':
+      case 'ARRIVED':
+        return <MapPin className="w-4 h-4 text-red-600" />;
       default:
         return <Zap className="w-4 h-4 text-red-600" />;
     }
@@ -55,7 +51,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in">
-      <div className="bg-white rounded-3xl max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95">
+      <div role="dialog" aria-modal="true" aria-label="Centro de Notificaciones" className="bg-white rounded-3xl max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95">
         {/* Header */}
         <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           <div className="flex items-center gap-2">
@@ -68,39 +64,13 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             </div>
           </div>
           <button
+            type="button" aria-label="Cerrar notificaciones"
             onClick={onClose}
             className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-
-        {simulationEnabled && <div className="p-3 bg-red-50/70 border-b border-red-100 space-y-1.5">
-          <span className="text-[11px] font-black text-red-950 flex items-center gap-1">
-            <Sparkles className="w-3.5 h-3.5 text-red-600" />
-            Simulador de Estados Push (Probar Alertas):
-          </span>
-          <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold">
-            <button
-              onClick={() => triggerTestNotification('EN_ALISTAMIENTO')}
-              className="py-1.5 px-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-slate-800 transition"
-            >
-              1. Alistando
-            </button>
-            <button
-              onClick={() => triggerTestNotification('EN_CAMINO')}
-              className="py-1.5 px-2 bg-yellow-400 hover:bg-yellow-500 text-red-950 rounded-lg transition"
-            >
-              2. En camino ⚡
-            </button>
-            <button
-              onClick={() => triggerTestNotification('ENTREGADO')}
-              className="py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition"
-            >
-              3. Entregado ✓
-            </button>
-          </div>
-        </div>}
 
         {/* Notifications List */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3">

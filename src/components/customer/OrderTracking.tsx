@@ -80,10 +80,11 @@ function readDemoTrackingStart(orderId: string) {
 export function OrderTracking(props: OrderTrackingProps) {
   const { user } = useCustomer();
   // Drop private in-memory snapshots immediately when the order or viewing identity changes.
-  return <TrackingSession key={JSON.stringify([props.orderId, !!props.adminView, !!props.guestOnly, user?.id])} {...props} />;
+  return <TrackingSession key={JSON.stringify([props.orderId, !!props.adminView, !!props.guestOnly, user?.id])}
+    {...props} customerScope={user?.id ?? null} />;
 }
 
-function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false, onViewSummary }: OrderTrackingProps) {
+function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false, onViewSummary, customerScope }: OrderTrackingProps & { customerScope: string | null }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -123,11 +124,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
       setLoadError('');
       retryDelay.current = 0;
       retryAt.current = 0;
-      if (!adminView && !order.demoTrackingPreview) {
-        pushService.notifyWarehouseAssignment(order);
-        pushService.notifyFulfillmentChange(order);
-        pushService.notifyDispatchEvents(order);
-      }
+      if (!adminView && !order.demoTrackingPreview) pushService.notifyTracking(tracking, customerScope);
     } catch (error) {
       if (version !== requestVersion.current) return;
       const status = (error as { status?: number })?.status;
@@ -138,7 +135,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
     } finally {
       if (currentRequest.current === version) currentRequest.current = undefined;
     }
-  }, [orderId, activeIndex, guestOnly, adminView]);
+  }, [orderId, activeIndex, adminView, customerScope]);
 
   useEffect(() => {
     if (terminalSelection) return;

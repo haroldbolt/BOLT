@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { X, ArrowRight, Zap, CheckCircle2, Bike, Package, AlertCircle, FileText } from 'lucide-react';
+import { X, ArrowRight, Zap, CheckCircle2, Bike, Package, AlertCircle, MapPin } from 'lucide-react';
 import { PushNotification, pushService, notificationLifetime } from '../../lib/notifications';
 
 interface PushNotificationBannerProps {
@@ -13,15 +13,27 @@ export const PushNotificationBanner: React.FC<PushNotificationBannerProps> = ({
   const [activeNotification, setActiveNotification] = useState<PushNotification | null>(()=>pushService.getActiveNotification());
 
   const timerRef=useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastShown = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    const show=(notification:PushNotification)=>{
-      setActiveNotification(notification);
-      if(timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current=setTimeout(()=>setActiveNotification(null),Math.max(0,notificationLifetime(notification)-(Date.now()-notification.timestamp)));
+    const refresh = () => {
+      const current = pushService.getActiveNotification();
+      const id = current?.id ?? null;
+      if (id === lastShown.current) return;
+      lastShown.current = id;
+      setActiveNotification(current);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (current) {
+        timerRef.current = setTimeout(() => setActiveNotification(null),
+          Math.max(0, notificationLifetime - (Date.now() - current.timestamp)));
+      }
     };
-    const current=pushService.getActiveNotification(); if(current) show(current);
-    const unsubscribe=pushService.subscribe(show);
-    return ()=>{unsubscribe();if(timerRef.current)clearTimeout(timerRef.current)};
+    refresh();
+    const unsubscribe = pushService.subscribe(refresh);
+    return () => {
+      unsubscribe();
+      lastShown.current = undefined;
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
   }, []);
 
   if (!activeNotification && !notice) return null;
@@ -29,16 +41,19 @@ export const PushNotificationBanner: React.FC<PushNotificationBannerProps> = ({
   const getIcon = () => {
     if(notice) return <AlertCircle className="w-5 h-5 text-amber-400" />;
     switch (activeNotification!.type) {
-      case 'ORDER_ON_THE_WAY':
+      case 'ON_THE_WAY':
         return <Zap className="w-5 h-5 text-yellow-400 fill-yellow-400" />;
-      case 'ORDER_DELIVERED':
+      case 'DELIVERED':
         return <CheckCircle2 className="w-5 h-5 text-emerald-400" />;
-      case 'DRIVER_ASSIGNED':
+      case 'PICKED_UP':
         return <Bike className="w-5 h-5 text-yellow-400" />;
-      case 'ORDER_PREPARING':
+      case 'PREPARING':
+      case 'READY':
         return <Package className="w-5 h-5 text-blue-400" />;
-      case 'PRESCRIPTION_APPROVED':
-        return <FileText className="w-5 h-5 text-emerald-400" />;
+      case 'THREE_MINUTES':
+      case 'ONE_MINUTE':
+      case 'ARRIVED':
+        return <MapPin className="w-5 h-5 text-yellow-400" />;
       default:
         return <Zap className="w-5 h-5 text-yellow-400" />;
     }
@@ -84,19 +99,17 @@ export const PushNotificationBanner: React.FC<PushNotificationBannerProps> = ({
           </div>
         </div>
 
-        {/* Action Button */}
-        {(notice || activeNotification?.actionUrl) && (
-          <button
-            onClick={() => {
-              setActiveNotification(null);
-              if(notice) notice.onAction(); else onNavigateToOrder(activeNotification!.orderId);
-            }}
-            className="w-full bg-red-600 hover:bg-red-700 active:scale-98 text-white text-xs font-black py-2.5 px-4 rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-red-600/30 transition mt-1"
-          >
-            <span>{notice?.actionLabel || 'Ver pedido'}</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        )}
+        <button
+          onClick={() => {
+            setActiveNotification(null);
+            if (notice) notice.onAction();
+            else if (activeNotification) onNavigateToOrder(activeNotification.orderId);
+          }}
+          className="w-full bg-red-600 hover:bg-red-700 active:scale-98 text-white text-xs font-black py-2.5 px-4 rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-red-600/30 transition mt-1"
+        >
+          <span>{notice?.actionLabel || 'Ver pedido'}</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
       </div>
     </div>
   );

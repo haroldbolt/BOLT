@@ -229,13 +229,13 @@ export const api = {
     return await res.json();
   },
 
-  async getTracking(orderId: string, shipmentId?: string, guestOnly=false, simulationStartedAt?: number): Promise<CustomerTracking> {
+  async getTracking(orderId: string, shipmentId?: string, guestOnly=false, simulationStartedAt?: number, signal?: AbortSignal): Promise<CustomerTracking> {
     const orderPath = `${BASE_URL}/orders/${encodeURIComponent(orderId)}/tracking`;
     const params = new URLSearchParams();
     if (shipmentId) params.set('shipmentId', shipmentId);
     if (simulationStartedAt !== undefined) params.set('simulationStartedAt', String(simulationStartedAt));
     const url = params.size > 0 ? `${orderPath}?${params}` : orderPath;
-    const res = await authorizedFetch(url,{cache:'no-store'},guestOnly);
+    const res = await authorizedFetch(url,{cache:'no-store', signal},guestOnly);
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw Object.assign(new Error(err.error || 'Error al consultar rastreo'), {status:res.status});

@@ -5,6 +5,7 @@ import { CustomerDispatches } from "../components/dispatch/CustomerDispatches";
 import { DriverPanel } from "../components/dispatch/DriverPanel";
 import { CargoReconciliation, DispatchManager } from "../components/dispatch/DispatchManager";
 import { PushNotificationService } from "../lib/notifications";
+import { buildCustomerTracking } from "../lib/customerTracking";
 import { INITIAL_ORDERS } from "../data/seedData";
 import { api, bindPageAdminToken } from "../lib/api";
 import { DeliveryReviewPanel } from "../components/admin-next/DeliveryReviewPanel";
@@ -114,11 +115,16 @@ const storage = {
   setItem: (k: string, v: string) => map.set(k, v),
 };
 const n = new PushNotificationService(storage);
-n.notifyDispatchEvents(order);
-n.notifyDispatchEvents(order);
+const tracking = buildCustomerTracking({
+  order: { ...order, isSplitOrder: false, childShipments: undefined, fulfillmentStatus: "LISTO_PARA_DESPACHO",
+    timestamps: { ...order.timestamps, prepCompletedAt: new Date().toISOString() } },
+  maxAgeSeconds: 60, simulation: false,
+});
+n.notifyTracking(tracking, null);
+n.notifyTracking(tracking, null);
 assert.equal(n.getNotifications().length, 1);
 const restarted = new PushNotificationService(storage);
-restarted.notifyDispatchEvents(order);
+restarted.notifyTracking(tracking, null);
 assert.equal(restarted.getNotifications().length, 1);
 console.log(
   "PASS panels: role-specific tokens, private guest access, login gates, grouped partial status and persistent notification deduplication",
