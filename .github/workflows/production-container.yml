@@ -62,6 +62,7 @@ jobs:
           node src/tests/firstPartyScreens.browser.mjs
           node src/tests/adminAlertDrill.browser.mjs
           node --import tsx src/tests/productDetailPurchase.browser.mjs
+          node --import tsx src/tests/catalogQuantity.browser.mjs
           node --import tsx src/tests/threeStoreCashBrowser.mjs
           node deployment/tests/address-map/run.mjs
       - name: Capturas de checkout y Admin con datos ficticios

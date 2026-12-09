@@ -8,7 +8,7 @@ interface FloatingNavProps {
   currentTab: CustomerNavTab;
   onSelectTab: (tab: CustomerNavTab) => void;
   onTriggerSearch: () => void;
-  cartCount: number;
+  cartLineCount: number;
   cartTotal: number;
   cartTotalPending?: boolean;
   onOpenCart: () => void;
@@ -19,7 +19,7 @@ export const FloatingNav: React.FC<FloatingNavProps> = ({
   currentTab,
   onSelectTab,
   onTriggerSearch,
-  cartCount,
+  cartLineCount,
   cartTotal,
   cartTotalPending,
   onOpenCart,
@@ -29,7 +29,7 @@ export const FloatingNav: React.FC<FloatingNavProps> = ({
     <div className="fixed bottom-0 left-0 right-0 z-40 px-3 sm:px-6 pointer-events-none pb-safe">
       <div className="max-w-md sm:max-w-lg mx-auto flex flex-col gap-2.5">
         {/* Floating "Ver Carrito" bar above menu when cart has items */}
-        {cartCount > 0 && (
+        {cartLineCount > 0 && (
           <button
             type="button"
             aria-haspopup="dialog"
@@ -38,7 +38,8 @@ export const FloatingNav: React.FC<FloatingNavProps> = ({
           >
             <span className="flex items-center gap-2.5">
               <span className="w-6 h-6 rounded-full bg-white text-red-600 flex items-center justify-center text-xs font-black">
-                {cartCount}
+                {cartLineCount}
+                <span className="sr-only"> {cartLineCount === 1 ? 'presentación' : 'presentaciones'}</span>
               </span>
               <span className="font-extrabold text-sm tracking-tight">Ver carrito</span>
             </span>

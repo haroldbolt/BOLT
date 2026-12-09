@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WAREHOUSES } from '../data/warehouseConfig';
 import { FulfillmentStorage } from '../lib/fulfillmentStorage';
 import { newDispatchState } from '../types/dispatch';
+import type { Product } from '../types';
 import { fixtureConfig, fixtureDrivers, fixtureProduct } from './transportFixtures';
 
 export const testSku = 'RDI-EFECTIVO-1KG';
@@ -29,7 +30,7 @@ const source = fileURLToPath(new URL('../../', import.meta.url));
 type RequestOptions = { method?: string; body?: unknown; token?: string; key?: string; guest?: string; status?: number };
 
 /** Empty temporary installation using the Express checkout and real auth, without demo orders or dispatch shortcuts. */
-export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; simulation?: boolean; ownFleetOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean } = {}) {
+export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; simulation?: boolean; ownFleetOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[] } = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
   await once(socket, 'listening');
@@ -160,7 +161,7 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       ...fixtureProduct(testSku, 1_000), name: 'Alimento de prueba RDI', price: testPrice, bodegaIds: storeIds,
       stockByStore: Object.fromEntries(storeIds.map(id => [id, testStock])),
     };
-    const customProducts = options.simulation ? [] : [product];
+    const customProducts = options.simulation ? [] : [product, ...(options.catalogProducts ?? [])];
     if (options.pickupReview) {
       for (const [sku, stockByStore] of [
         [pickupSku, product.stockByStore], [pickupSku + '-SIN-SALDO', {}],

@@ -4,7 +4,7 @@ import {PresentationSelector} from './PresentationSelector';
 import {usePresentation} from './PresentationContext';
 import {hasSalePrice} from '../../lib/presentationSelection';
 import {validOffer} from '../../lib/catalogPurchase';
-import { Heart, ShoppingCart, LoaderCircle, Minus, Scale, Bookmark, ShieldCheck } from 'lucide-react';
+import { Heart, ShoppingCart, LoaderCircle, Minus, Plus, Scale, Bookmark, ShieldCheck, Trash2 } from 'lucide-react';
 import { Product } from '../../types';
 import { formatCOP } from '../../lib/formatters';
 
@@ -25,7 +25,6 @@ interface ProductCardProps {
 
 export const ProductCard: React.FC<ProductCardProps> = ({
   product,
-  quantityInCart,
   onAddToCart,
   onUpdateQuantity,
   isFavorite,
@@ -39,7 +38,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 }) => {
   const presentation = usePresentation(product);
   const {selected, availability, selectorRef, selectedId, select, focusSelector} = presentation;
-  quantityInCart = presentation.quantity;
+  const quantityInCart = presentation.quantity;
+  const hasUnits = quantityInCart > 0;
   const displayProduct = selected || product;
   const add = (event:React.MouseEvent<HTMLButtonElement>) => {
     if(event.detail>1) return; // The second click of a double click is the same purchase gesture.
@@ -48,6 +48,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   };
   const blocked = presentation.busy || (!!selected && !availability.canAdd);
   const offer = validOffer(selected);
+  const stepButtonClass = 'flex min-h-11 items-center justify-center rounded-xl text-red-700 transition hover:bg-red-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-600 disabled:opacity-40';
+  const addLabel = !selected ? `Agregar ${product.name}: elige una presentación`
+    : hasUnits ? `Agregar una unidad de ${selected.presentation}` : `Agregar ${product.name}, ${selected.presentation}`;
 
   return (
     <article aria-label={product.name} className="bg-white rounded-3xl p-3 shadow-xs border border-slate-100 flex flex-col h-full min-w-0 relative group hover:shadow-md transition">
@@ -136,16 +139,26 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         {availability.available !== undefined && availability.canAdd && availability.available<=2 && <p className="text-[10px] text-amber-700">¡Últimas {availability.available} unidades!</p>}
         {availability.message.includes('Reintenta') && <button type="button" onClick={presentation.retry} className="text-xs underline py-2 text-left">Reintentar entrega</button>}
         <div className="mt-auto pt-2">
-          <div className="min-h-11 flex items-center justify-between gap-1">
-            <p role="status" aria-atomic="true" className={`text-[11px] leading-4 font-semibold ${presentation.feedback?.error ? 'text-red-700' : 'text-emerald-700'}`}>
-              {presentation.feedback?.text || (quantityInCart>0 ? `${quantityInCart} en tu carrito` : '')}
-            </p>
-            {quantityInCart>0 && <button type="button" onClick={()=>selected && onUpdateQuantity(selected,quantityInCart-1)} disabled={presentation.busy} aria-label={`Quitar una unidad de ${selected?.presentation}`} className="w-11 h-11 shrink-0 flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 disabled:opacity-50"><Minus className="w-4 h-4" /></button>}
+          {presentation.feedback?.error && (
+            <p role="status" className="mb-2 text-[11px] font-semibold leading-4 text-red-700">{presentation.feedback.text}</p>
+          )}
+          <div role={hasUnits ? 'group' : undefined} aria-label={hasUnits ? `Cantidad de ${selected?.presentation}` : undefined}
+            className={hasUnits ? 'grid min-h-11 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-stretch rounded-xl bg-red-50 outline-1 -outline-offset-1 outline-red-200' : undefined}>
+            {hasUnits && <button type="button" onClick={() => selected && onUpdateQuantity(selected, quantityInCart - 1)} disabled={presentation.busy}
+              aria-label={quantityInCart === 1 ? `Quitar ${selected?.presentation} del carrito` : `Quitar una unidad de ${selected?.presentation}`} className={stepButtonClass}>
+              {quantityInCart === 1 ? <Trash2 aria-hidden="true" className="size-4" /> : <Minus aria-hidden="true" className="size-4" />}
+            </button>}
+            {hasUnits && <span role="status" aria-atomic="true" className="self-center text-center text-[11px] leading-tight font-extrabold tabular-nums text-slate-900">
+              {quantityInCart}<span className="sr-only min-[375px]:not-sr-only"> {quantityInCart === 1 ? 'unidad' : 'unidades'}</span>
+            </span>}
+            <button type="button" onClick={add} disabled={blocked} aria-busy={presentation.adding} aria-label={addLabel}
+              className={hasUnits ? stepButtonClass : 'w-full min-h-11 px-2 py-2 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white text-sm font-extrabold flex items-center justify-center gap-2 transition disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2'}>
+              {hasUnits ? <Plus aria-hidden="true" className="size-4" /> : <>
+                {presentation.adding ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : <ShoppingCart aria-hidden="true" className="size-4" />}
+                {presentation.adding ? 'Agregando…' : 'Agregar'}
+              </>}
+            </button>
           </div>
-          <button type="button" onClick={add} disabled={blocked} aria-busy={presentation.adding} aria-label={selected ? `Agregar ${product.name}, ${selected.presentation}` : `Agregar ${product.name}: elige una presentación`} className="w-full min-h-11 px-2 py-3 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white text-sm font-extrabold flex items-center justify-center gap-2 transition disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2">
-            {presentation.adding ? <LoaderCircle aria-hidden="true" className="w-4 h-4 animate-spin" /> : <ShoppingCart aria-hidden="true" className="w-4 h-4" />}
-            {presentation.adding ? 'Agregando…' : 'Agregar'}
-          </button>
         </div>
       </div>
     </article>

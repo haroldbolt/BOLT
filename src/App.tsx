@@ -1441,7 +1441,7 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
           document.getElementById('catalog-text-search')?.focus({ preventScroll: true });
         }}
-        cartCount={cartCount}
+        cartLineCount={cartReferences.length}
         cartTotal={cartTotal}
         cartTotalPending={!!cartBlockReason}
         onOpenCart={() => setIsCartOpen(true)}
