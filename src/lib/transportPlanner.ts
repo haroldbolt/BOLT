@@ -2,7 +2,13 @@ import {externalAvailability} from './externalDelivery';
 import type { Product, DriverProfile, Order } from '../types';
 import { DEFAULT_TRANSPORT_CONFIG, type TransportAttributes, type TransportConfig, type TransportLoad, type TransportVehicle } from '../types/transport';
 export { DEFAULT_TRANSPORT_CONFIG };
-export type TransportContext = { config: TransportConfig; drivers: DriverProfile[]; orders: Order[] };
+export type TransportContext = {
+  config: TransportConfig;
+  drivers: DriverProfile[];
+  orders: Order[];
+  /** Verified Cargo load limits, without a reserved vehicle or an accepted booking. */
+  cargoVehicles?: TransportVehicle[];
+};
 type Item = { productId: string; quantity: number };
 type Unit = { product: Product; data: TransportAttributes; eligible: boolean };
 export type PlannedDispatch = TransportLoad & { items: Item[] };
@@ -43,6 +49,10 @@ function occupied(context: TransportContext, driverId: string, mode: string, slo
   }));
 }
 export function availableVehicles(context: TransportContext, storeId: string, mode: 'TURBO'|'PROGRAMADO', slot?: string, excludeOrderId?: string) {
+  if (context.cargoVehicles) {
+    return context.cargoVehicles.filter(vehicle => vehicle.enabled && vehicle.storeIds.includes(storeId) &&
+      vehicle.modes.includes(mode) && (mode !== 'PROGRAMADO' || !!slot));
+  }
   const external=externalAvailability(context.config,Date.now(),{storeId,mode});
   return [...context.config.vehicles,...external.vehicles].filter(v=>v.enabled && v.storeIds.includes(storeId) && v.modes.includes(mode) && !occupied(context,v.driverId,mode,slot,excludeOrderId) && (v.externalOffer
     ? mode==='PROGRAMADO' ? !!slot && v.scheduledSlots.includes(slot) : v.externalOffer.estimatedMinutes<=25

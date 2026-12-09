@@ -19,16 +19,15 @@ import type {
 import type { TransportConfig, TransportVehicle } from "../types/transport";
 import { planTransport } from "./transportPlanner";
 import { visibleDestination, visibleCoordinates } from "./orderViews";
-import { TURBO_PICKUP_MINUTES } from "./customerTrackingTiming";
+import { bookedDeliveryWindow, TURBO_PICKUP_MINUTES } from "./customerTrackingTiming";
 import { GuestOrderAccess } from "./guestOrderAccess";
 import { OrdersRepository } from "./ordersRepository";
 import type {
   DispatchProvider,
   ProviderQuote,
   ProviderResult,
-  ProviderShipmentContext,
 } from "./dispatchProviders";
-import { DISABLED_LIVE_PROVIDERS } from "./dispatchProviders";
+import { DISABLED_LIVE_PROVIDERS, providerShipment } from "./dispatchProviders";
 import { CargoLocationCache, type CargoCustody, type CargoLocationView } from "./cargoLocation";
 import { DispatchError } from "./dispatchError";
 export { DispatchError } from "./dispatchError";
@@ -75,6 +74,7 @@ export interface DispatchDependencies {
   providers?: DispatchProvider[];
   externalBudgetCOP?: number;
   ownFleetOnly?: boolean;
+  cargoOnly?: boolean;
   simulation?: boolean;
   holdDispatch?: (order: Order) => boolean;
   simulationVehicle?: (order: Order) => TransportVehicle | undefined;
@@ -642,7 +642,7 @@ export class DispatchService {
       return this.state.config;
     });
   }
-  private fit(r: DispatchRun, v: TransportVehicle) {
+  private fit(r: DispatchRun, v: TransportVehicle, cargo = false) {
     const { order, shipment } = this.target(r),
       mode = order.deliveryMode === "PROGRAMADO" ? "PROGRAMADO" : "TURBO";
     if (
@@ -673,6 +673,7 @@ export class DispatchService {
         },
         drivers: [fake],
         orders: [],
+        cargoVehicles: cargo ? [v] : undefined,
       },
       slot,
     );
@@ -762,18 +763,6 @@ export class DispatchService {
     }
     return this.now() + (pickupSeconds + Math.max(0, order.estimatedDeliveryMinutes * 60)) * 1000 <= this.dispatchWindowEnd(order);
   }
-  private providerShipment(order: Order, shipment: Order | ChildShipment): ProviderShipmentContext {
-    const { address, municipality, coordinates, details } = order.deliveryAddress;
-    return {
-      destination: { address, city: municipality || '', coordinates, details },
-      items: shipment.items.map(({ productId, name, quantity, price }) => ({
-        productId, name, quantity, unitPriceCOP: price,
-      })),
-      totalValueCOP: shipment.items.reduce((total, item) => total + item.price * item.quantity, 0),
-      hasRestrictedItems: shipment.items.some(item => item.requiresPrescription),
-      customer: { name: order.customer.name, email: order.customer.email, phone: order.customer.phone },
-    };
-  }
   private providerEnabled(provider: DispatchProvider | undefined, simulation: boolean) {
     return provider && provider.simulation === simulation && simulation === !!this.deps.simulation &&
       (simulation || provider.id === 'rappi-cargo') ? provider : undefined;
@@ -794,8 +783,13 @@ export class DispatchService {
       const r = this.run(id),
         { order, shipment } = this.target(r);
       if (this.deps.simulation && this.deps.holdDispatch?.(order)) return;
+      const cargoScheduled = this.deps.cargoOnly && order.deliveryMode === "PROGRAMADO";
+      const cargoWindow = cargoScheduled
+        ? bookedDeliveryWindow(order, Date.parse(order.timestamps?.confirmedAt ?? order.createdAt))
+        : null;
+      if (cargoWindow && this.now() < cargoWindow.opensAt) return;
       if (
-        order.scheduledWindow &&
+        !cargoScheduled && order.scheduledWindow &&
         this.now() + Math.max(0, order.estimatedDeliveryMinutes * 60) * 1000 <
           Date.parse(
             `${order.scheduledWindow.date}T${order.scheduledWindow.startTime}:00-05:00`,
@@ -815,7 +809,7 @@ export class DispatchService {
       )
         return;
       if (this.holdForPrescription(r, order, shipment)) return;
-      const windowEnd = this.dispatchWindowEnd(order);
+      const windowEnd = cargoScheduled ? cargoWindow?.closesAt ?? -Infinity : this.dispatchWindowEnd(order);
       if (
         this.now() >= windowEnd ||
         (r.searchStartedAt !== undefined &&
@@ -850,7 +844,7 @@ export class DispatchService {
         vehicle: TransportVehicle;
         estimate: PickupEstimate;
       }[] = [];
-      for (const a of Object.values(this.state.accounts)) {
+      for (const a of this.deps.cargoOnly ? [] : Object.values(this.state.accounts)) {
         if (r.attempted.includes(a.driverId)) continue;
         const c = this.eligible(r, a.driverId);
         if (!c) continue;
@@ -901,7 +895,7 @@ export class DispatchService {
           !this.providerEnabled(p, p.simulation) ||
           (p.simulation && this.deps.simulationVehicle?.(order)) ||
           (!p.simulation && (candidates.some(candidate => this.eligible(r, candidate.id)) ||
-            order.deliveryMode === "PROGRAMADO" ||
+            (order.deliveryMode === "PROGRAMADO" && !this.deps.cargoOnly) ||
             shipment.items.some(item => item.requiresPrescription) ||
             !this.externalCostAllowed(r, 0, p))) ||
           !p.capabilities.quote ||
@@ -913,7 +907,7 @@ export class DispatchService {
           continue;
         if (!p.simulation) {
           const vehicle = p.vehicleFor?.(order.storeId, order.deliveryMode || "TURBO", r.cashDue);
-          if (!vehicle || !this.fit(r, vehicle)) continue;
+          if (!vehicle || !this.fit(r, vehicle, true)) continue;
         }
         try {
           const q = await this.bounded(
@@ -922,7 +916,7 @@ export class DispatchService {
               storeId: order.storeId,
               mode: order.deliveryMode || "TURBO",
               cashCOP: r.cashDue,
-              ...(!p.simulation && { shipment: this.providerShipment(order, shipment) }),
+              ...(!p.simulation && { shipment: providerShipment(order, shipment) }),
             }),
           );
           if (
@@ -936,7 +930,7 @@ export class DispatchService {
             this.now() - q.estimate.observedAt <=
               this.state.config.routeMaxAgeSeconds * 1000 &&
             this.externalFitsWindow(order, q) &&
-            this.fit(r, q.vehicle) &&
+            this.fit(r, q.vehicle, !p.simulation) &&
             (!r.cashDue || q.canCollectCash) &&
             this.externalCostAllowed(r, q.costCOP, p)
           )
@@ -1006,11 +1000,14 @@ export class DispatchService {
           d.activeAssignmentId = id;
           this.event("OFFER_CREATED", adminId, id, offer.id);
         });
-      else if (r.reason !== "NO_ELIGIBLE_CAPACITY")
+      else {
+        const reason = this.deps.cargoOnly ? "CARGO_CAPACITY_UNAVAILABLE" : "NO_ELIGIBLE_CAPACITY";
+        if (r.reason === reason) return;
         this.repo.transaction(() => {
-          r.reason = "NO_ELIGIBLE_CAPACITY";
-          this.event("NO_ELIGIBLE_CAPACITY", "SYSTEM", id);
+          r.reason = reason;
+          this.event(reason, "SYSTEM", id);
         });
+      }
     } finally {
       this.inFlight.delete(id);
     }
@@ -1041,13 +1038,14 @@ export class DispatchService {
         r !== this.state.runs[r.id] ||
         r.status !== "SEARCHING" ||
         q.expiresAt <= this.now() ||
-        !this.fit(r, q.vehicle) ||
         !this.externalFitsWindow(this.target(r).order, q) ||
         (r.external &&
           !["REJECTED", "CANCELLED"].includes(r.external.status)) ||
         !this.externalCostAllowed(r, q.costCOP, p)
       )
         return;
+      const confirmedLoad = this.fit(r, q.vehicle, !p.simulation);
+      if (!confirmedLoad) return;
       const key = p.simulation ? `${r.id}:${crypto.randomUUID()}` : r.id;
       r.attempted.push("provider:" + p.id);
       r.external = {
@@ -1056,7 +1054,7 @@ export class DispatchService {
         status: "REQUESTING",
         quoteId: q.id,
         providerName: p.name,
-        confirmedLoad: this.fit(r, q.vehicle)!,
+        confirmedLoad,
         costCOP: q.costCOP,
         startedAt: this.now(),
         updatedAt: this.now(),
@@ -1074,7 +1072,7 @@ export class DispatchService {
       idempotencyKey: key,
       quote: q,
       dispatchId: r.id,
-      ...(!p.simulation && { cashCOP: r.cashDue, shipment: this.providerShipment(order, shipment) }),
+      ...(!p.simulation && { cashCOP: r.cashDue, shipment: providerShipment(order, shipment) }),
     }));
     // A timed-out call can still complete. Apply that response only to the same durable request key.
     void pending
@@ -1207,7 +1205,7 @@ export class DispatchService {
     const external = run?.external;
     if (!run || !order || !external || run.orderId !== order.id || run.driverId || run.transfer ||
         terminal(order.fulfillmentStatus) || order.deliveryReview?.status === 'PENDING' ||
-        (order.deliveryMode !== 'TURBO' && order.deliveryMode !== 'TURBO_DIVIDIDO') ||
+        (!isTurbo(order) && order.deliveryMode !== 'PROGRAMADO') ||
         run.status !== 'PICKED_UP' || !run.pickedUpAt || !external.driver?.id ||
         external.status !== 'ASSIGNED' || external.cancellationPending ||
         (external.providerStage && external.providerStage !== 'PICKED_UP') ||
@@ -2303,7 +2301,8 @@ export class DispatchService {
       config: this.state.config,
       providers: DISABLED_LIVE_PROVIDERS.map(provider =>
         provider.id === "rappi" && this.deps.providers?.some(candidate => this.providerEnabled(candidate, false))
-          ? { ...provider, name: "Rappi Cargo", enabled: true, reason: "Respaldo Turbo de la flota propia" }
+          ? { ...provider, name: "Rappi Cargo", enabled: true,
+              reason: this.deps.cargoOnly ? "Despacho exclusivo de Turbo y Programado" : "Respaldo Turbo de la flota propia" }
           : provider),
       simulation: !!this.deps.simulation,
       drivers: Object.keys(this.state.accounts).map((id) =>

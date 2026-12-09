@@ -134,7 +134,8 @@ export class RappiCargoProvider implements DispatchProvider {
 
   supports(storeId: string, mode: string, cashCOP: number) {
     return Object.hasOwn(this.config.sites, storeId) &&
-      ['TURBO', 'TURBO_DIVIDIDO'].includes(mode) &&
+      (mode === 'TURBO' || mode === 'TURBO_DIVIDIDO' || mode === 'PROGRAMADO') &&
+      this.config.sites[storeId].vehicle.modes.includes(mode === 'TURBO_DIVIDIDO' ? 'TURBO' : mode) &&
       positiveMoney(cashCOP) && cashCOP <= this.config.maxCashCOP;
   }
 
@@ -197,6 +198,11 @@ export class RappiCargoProvider implements DispatchProvider {
         ...(destination.details && { complement: destination.details }),
       },
     };
+  }
+
+  acceptsShipment(input: Omit<Parameters<DispatchProvider['quote']>[0], 'dispatchId'>) {
+    return this.supports(input.storeId, input.mode, input.cashCOP) &&
+      !!this.orderData(this.config.sites[input.storeId], input.cashCOP, input.shipment);
   }
 
   async quote(input: Parameters<DispatchProvider['quote']>[0]): Promise<ProviderQuote | null> {

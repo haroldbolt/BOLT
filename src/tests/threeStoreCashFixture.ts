@@ -30,7 +30,7 @@ const source = fileURLToPath(new URL('../../', import.meta.url));
 type RequestOptions = { method?: string; body?: unknown; token?: string; key?: string; guest?: string; status?: number };
 
 /** Empty temporary installation using the Express checkout and real auth, without demo orders or dispatch shortcuts. */
-export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; simulation?: boolean; ownFleetOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[] } = {}) {
+export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; simulation?: boolean; ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[] } = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
   await once(socket, 'listening');
@@ -94,6 +94,7 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
         ...(options.respondAsCargo && { BOLT_TEST_CARGO_LOG: cargoLog, BOLT_CARGO_TRACKING_MAP_ENABLED: '1' }),
         ...staffFixture?.env,
         ...(!options.simulation && options.ownFleetOnly && { BOLT_PILOT_OWN_FLEET_ONLY: '1' }),
+        ...(!options.simulation && options.cargoOnly && { BOLT_PILOT_CARGO_ONLY: '1' }),
         ...(!options.simulation && checkoutEnabled && { BOLT_PILOT_CHECKOUT_ENABLED: '1' }),
         ...(!options.simulation && checkoutEnabled && !options.ownFleetOnly ? {
           BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: randomUUID(),

@@ -1,6 +1,6 @@
 # Rappi Cargo en BOLT Despachos
 
-BOLT Despachos prioriza un vehículo propio apto y disponible. Cargo es un respaldo para Turbo y Turbo Dividido cuando la capacidad, el plazo y el presupuesto lo permiten. Programado sigue usando la flota propia y la sede territorial. El adaptador de producción usa exclusivamente el gateway oficial de Colombia y queda desactivado por defecto. [Documentación oficial de Cargo](https://cargo-docs.dev.rappi.com/api/) · [Ambientes](https://cargo-docs.dev.rappi.com/getting-started/environments)
+BOLT Despachos prioriza por defecto un vehículo propio apto y disponible, con Cargo como respaldo para Turbo y Turbo Dividido. En el piloto exclusivo de Cargo, Turbo solicita el servicio al quedar listo y Programado solicita un servicio inmediato dentro de la franja reservada, si la estimación de Cargo cabe antes del cierre. El adaptador de producción usa el gateway oficial de Colombia y queda desactivado de forma predeterminada. [Documentación oficial de Cargo](https://cargo-docs.dev.rappi.com/api/) · [Ambientes](https://cargo-docs.dev.rappi.com/getting-started/environments)
 
 En el [modo exclusivo de flota propia](OPERACION-PWA.md#apertura-del-checkout-real), el servidor omite Cargo aunque encuentre credenciales en el entorno.
 
@@ -13,9 +13,10 @@ Para Álamos, Kennedy y Suba se necesita el ID de recogida autorizado, su corres
 ## Variables del servidor
 
 - `BOLT_RAPPI_CARGO_ENABLED=1` una vez que la empresa haya autorizado la operación.
+- `BOLT_PILOT_CARGO_ONLY=1` selecciona Cargo para los nuevos despachos del piloto. Es incompatible con `BOLT_PILOT_OWN_FLEET_ONLY=1`. El checkout comprueba la carga configurada de la sede y el límite de efectivo. Despachos valida la disponibilidad y la tarifa con Cargo al solicitar el servicio.
 - `BOLT_RAPPI_CARGO_USER_TOKEN` como variable privada del servidor. La credencial debe corresponder al ambiente de producción en Colombia.
 - `BOLT_RAPPI_CARGO_SETTINGS` como JSON con los campos de la tabla. Los valores deben corresponder a los datos aprobados por Cargo y la operación de BOLT.
-- `BOLT_PILOT_CHECKOUT_ENABLED=1` es la apertura del checkout en producción. Configúrala después de verificar las tres sedes, el recaudo y la flota propia con cupos y capacidad.
+- `BOLT_PILOT_CHECKOUT_ENABLED=1` abre el checkout en producción. Configúrala después de verificar las sedes, el recaudo y la capacidad para el modo de despacho elegido.
 
 | Campo | Valor requerido |
 | --- | --- |
@@ -57,4 +58,4 @@ BOLT envía como `total_value` el saldo de efectivo ya calculado para ese despac
 
 En Despachos, Coordinación confirma la recogida física de cada entrega. Si Cargo ya reportó la recogida y Coordinación la presencia en ese momento, puede acreditarla al instante. Para una recogida anterior, registra la hora real con zona horaria y la referencia de su soporte. También se exige esa evidencia si Cargo ya reporta la entrega al destinatario y la recogida sigue pendiente en BOLT. El seguimiento cuenta los 35 minutos de Turbo desde la hora acreditada para ese despacho.
 
-Para cerrar la entrega, Coordinación verifica el PIN y la referencia de recaudo con el importe exacto del despacho. La liquidación bancaria registra por separado la línea del comprobante, el neto y las deducciones verificadas. Un retorno libera inventario cuando Coordinación confirma la devolución física y que el despacho no recaudó. Programado y el cálculo de disponibilidad del checkout siguen dependiendo de la flota propia.
+Para cerrar la entrega, Coordinación verifica el PIN y la referencia de recaudo con el importe exacto del despacho. La liquidación bancaria registra por separado la línea del comprobante, el neto y las deducciones verificadas. Un retorno libera inventario cuando Coordinación confirma la devolución física y que el despacho no recaudó.

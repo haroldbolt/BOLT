@@ -7,6 +7,7 @@ import {pendingDeliveryOrder} from './src/lib/pendingDeliveryOrder';
 import { acceptsDemoOrigin } from './src/lib/demoOrigin';
 import { pilotScope } from './src/lib/pilotScope';
 import { configureRappiCargo } from './src/lib/rappiCargoConfig';
+import { providerShipment } from './src/lib/dispatchProviders';
 import { adminEntry, adminEntryPath } from './deployment/admin-entry.mjs';
 import { mountCustomerAccounts } from './src/customer/routes';
 import {searchDeliveryAddress} from './src/lib/forwardGeocoding';
@@ -110,6 +111,8 @@ if (pilot && (isDispatchSimulation || activeStores().length !== pilot.storeIds.l
   throw Error('La operación requiere una instalación separada y todas las sedes configuradas activas.');
 }
 const ownFleetOnly = !!pilot && process.env.BOLT_PILOT_OWN_FLEET_ONLY === '1';
+const cargoOnly = !!pilot && process.env.BOLT_PILOT_CARGO_ONLY === '1';
+if (ownFleetOnly && cargoOnly) throw Error('Selecciona un solo modo de despacho para el piloto.');
 const pilotCheckoutHold = ownFleetOnly ? {
   code: 'PILOT_CHECKOUT_CLOSED',
   error: 'La sede aún no ha abierto la recepción de pedidos.',
@@ -163,6 +166,7 @@ const dispatchService = new DispatchService({
   providers: simulationProvider ? [simulationProvider] : rappiCargo ? [rappiCargo.provider] : [],
   externalBudgetCOP: rappiCargo?.externalBudgetCOP,
   ownFleetOnly,
+  cargoOnly,
   holdDispatch: order => (isDispatchSimulation && isCashReviewOrder(order)) || (isBoltAdminDemoOrder(order) && !customerDemoDispatch?.isStarting(order.id)),
   simulationVehicle: order => isDemoCashCheckoutOrder(order) ? cashDemoVehicle : boltCustomerDemoVehicle(order),
   isSimulationDriver: id => id === cashDemoDriverId || isBoltCustomerDemoDriver(id),
@@ -170,7 +174,15 @@ const dispatchService = new DispatchService({
 const customerDemoDispatch = isDispatchSimulation
   ? createCustomerDemoDispatch(ordersRepository, dispatchService, () => stores)
   : undefined;
-function transportContext() { const config=transportRepository.read().config; return {config:{...config,externalProviders:[]},drivers:dispatchService.quoteDrivers(),orders:ordersRepository.getAllOrders()}; }
+function transportContext() {
+  const config = transportRepository.read().config;
+  return {
+    config: { ...config, externalProviders: [] },
+    drivers: cargoOnly ? [] : dispatchService.quoteDrivers(),
+    orders: ordersRepository.getAllOrders(),
+    cargoVehicles: cargoOnly ? rappiCargo?.vehicles ?? [] : undefined,
+  };
+}
 function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderList=ordersRepository.getAllOrders(), reviewingOrder?:Order) {
   request={...request,destination:enrichDestination(request.destination)};
   const fixtureQuote=isBoltAdminDemoOrder(reviewingOrder);
@@ -413,7 +425,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   app.use('/api/v1/operations',requireAdminAuth);
   mountOrderAccess(app,dispatchService,token=>adminAuthService.verifySession(token),customerAccounts.authorizeOrder);
   mountEntrancePhotos(app,ordersRepository,dispatchService,path.join(process.env.BOLT_DATA_DIR || path.join(process.cwd(),'src/data'),'private-entrance-photos'));
-  // Checkout uses own-fleet capacity. Dispatch polls existing bookings and can seek an authorized Cargo fallback.
+  // The worker searches only after preparation and reconciles existing reservations by their durable reference.
   let dispatchTickRunning=false;
   const dispatchTimer = setInterval(async () => {
     if (dispatchTickRunning || !Object.keys(ordersRepository.dispatchState.runs).length) return;
@@ -1072,6 +1084,21 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       };
 
       if(reviewingOrder && newOrder.storeId!==reviewingOrder.storeId)return res.status(409).json({error:'La revisión debe conservar la sede asignada.'});
+      if (cargoOnly) {
+        const deliveries = newOrder.childShipments?.map(shipment => ({ shipment, cashCOP: shipment.cashToCollect })) ??
+          [{ shipment: newOrder, cashCOP: cashToCollect }];
+        if (deliveries.some(({ shipment, cashCOP }) => !rappiCargo?.provider.acceptsShipment({
+          storeId: newOrder.storeId,
+          mode: newOrder.deliveryMode ?? '',
+          cashCOP,
+          shipment: providerShipment(newOrder, shipment),
+        }))) {
+          return res.status(409).json({
+            code: 'CARGO_SHIPMENT_UNAVAILABLE',
+            error: 'Rappi Cargo no admite esta entrega. Revisa el nombre y apellido, el celular, el correo y los límites de recaudo y productos.',
+          });
+        }
+      }
       const createResult = review
         ? dispatchService.confirmPendingOrder(review.order.id,newOrder,review.actor.id,req.body.customerAgreementReference,review.actor)
         : dispatchService.createOrder(newOrder, purchaseCatalog, assignedStore, guestSession);
