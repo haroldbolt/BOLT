@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { History, Package } from 'lucide-react';
 import type { Order } from '../../types';
+import { DEMO_ORDERS_PREVIEW_ID, DEMO_ORDERS_PREVIEW_PATH } from '../../lib/demoOrdersPreview';
 import { OrderTracking } from './OrderTracking';
 
 interface CustomerOrdersPageProps {
@@ -9,13 +10,17 @@ interface CustomerOrdersPageProps {
   onSelectOrder: (orderId: string) => void;
   loading: boolean;
   error?: string;
+  demoAvailable: boolean;
+  demoPreview: boolean;
+  loadingDemo: boolean;
   onRetry: () => void;
   onOpenHistory: () => void;
   onContinueShopping: () => void;
 }
 
 export function CustomerOrdersPage({
-  activeOrders, activeOrderId, onSelectOrder, loading, error, onRetry, onOpenHistory, onContinueShopping,
+  activeOrders, activeOrderId, onSelectOrder, loading, error, demoAvailable, demoPreview, loadingDemo,
+  onRetry, onOpenHistory, onContinueShopping,
 }: CustomerOrdersPageProps) {
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => title.current?.focus({ preventScroll: true }), []);
@@ -24,13 +29,22 @@ export function CustomerOrdersPage({
     <main className="mx-auto max-w-6xl space-y-4 px-4 pt-safe sm:px-6">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-red-100 py-3">
         <h1 ref={title} tabIndex={-1} className="text-2xl font-black tracking-tight text-slate-950">Pedidos</h1>
-        <button type="button" aria-haspopup="dialog" onClick={onOpenHistory}
+        {demoPreview ? (
+          <a href="/pedidos" className="inline-flex min-h-11 items-center rounded-xl px-3 text-sm font-bold text-red-800 underline">
+            Ver mis pedidos
+          </a>
+        ) : <button type="button" aria-haspopup="dialog" onClick={onOpenHistory}
           className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-red-100 bg-white px-3 text-sm font-bold text-red-800 focus-visible:outline-2 focus-visible:outline-red-700">
           <History size={16} aria-hidden="true" /> Ver historial
-        </button>
+        </button>}
       </header>
 
-      {activeOrders.length > 1 && (
+      {demoAvailable && !demoPreview && <a href={DEMO_ORDERS_PREVIEW_PATH}
+        className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-red-50 px-3 text-sm font-bold text-red-800 focus-visible:outline-2 focus-visible:outline-red-700">
+        <Package size={16} aria-hidden="true" /> Ver pedido de prueba
+      </a>}
+
+      {!demoPreview && !loadingDemo && activeOrders.length > 1 && (
         <label className="flex flex-wrap items-center gap-2 text-sm font-semibold">
           Pedido en seguimiento
           <select value={activeOrderId} onChange={event => onSelectOrder(event.target.value)}
@@ -42,7 +56,11 @@ export function CustomerOrdersPage({
         </label>
       )}
 
-      {activeOrderId ? (
+      {demoPreview ? (
+        <OrderTracking orderId={DEMO_ORDERS_PREVIEW_ID} demoOrder embedded onBack={onContinueShopping} />
+      ) : loadingDemo ? (
+        <p role="status">Preparando el pedido de prueba…</p>
+      ) : activeOrderId ? (
         <OrderTracking orderId={activeOrderId} guestOnly embedded onBack={onContinueShopping} />
       ) : (
         <section className="mx-auto max-w-lg rounded-3xl border border-slate-200 bg-white p-6 text-center">

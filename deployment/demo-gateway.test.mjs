@@ -95,6 +95,7 @@ try {
     ['/demo/seguimiento-cargo', '/demo/seguimiento-cargo'],
     ['/demo/efectivo', '/demo/efectivo'],
     ['/demo/efectivo-suba', '/demo/efectivo-suba'],
+    ['/pedidos?prueba=1&redirect=https://evil.example', '/pedidos?prueba=1'],
     ['/pedido/ORD-fixture', '/pedido/ORD-fixture'],
   ]) {
     const entry = await request(path);
