@@ -4,6 +4,7 @@ import { INITIAL_ORDERS } from '../data/seedData';
 import { buildCustomerTracking } from '../lib/customerTracking';
 import { readDeliveryClock } from '../lib/customerTrackingTiming';
 import { isApprovedDemoTracking, projectApprovedDemoTracking } from '../lib/demoTrackingApproval';
+import { demoOrdersPreview } from '../lib/demoOrdersPreview';
 import type { Order } from '../types';
 
 const start = Date.parse('2026-11-16T17:00:00-05:00');
@@ -65,4 +66,16 @@ test('future and expired starts and live operation do not expose simulated GPS',
   assert.equal(projectApprovedDemoTracking(base, start, start + 86400000), base);
   const live = { ...base, simulation: false };
   assert.equal(projectApprovedDemoTracking(live, start, start), live);
+});
+
+test('the Orders fixture begins in transit with a countdown, fictitious GPS and zero collection', () => {
+  const first = demoOrdersPreview(start);
+  const next = demoOrdersPreview(start + 14_000, start);
+  const done = demoOrdersPreview(start + 240_000, start);
+  assert.equal(first.order.payment.cashToCollect, 0);
+  assert.equal(first.tracking.status, 'EN_CAMINO');
+  assert.equal(first.tracking.secretDeliveryCode, undefined);
+  assert.equal(readDeliveryClock(first.tracking.timing, start).remainingSeconds, 240);
+  assert.notDeepEqual(next.tracking.telemetry, first.tracking.telemetry);
+  assert.equal(done.tracking.status, 'ENTREGADO');
 });

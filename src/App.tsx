@@ -66,6 +66,9 @@ export default function App() {
   const [currentPath, setCurrentPath] = useState<string>(() => customerNavigationPath(window.location));
   const checkoutPage = /^\/checkout\/?$/.test(currentPath);
   const ordersPage = /^\/pedidos\/?$/.test(currentPath);
+  const requestedDemoOrder = ordersPage && new URLSearchParams(window.location.search).get('prueba') === '1';
+  const [customerDemoCheckoutEnabled, setCustomerDemoCheckoutEnabled] = useState<boolean | null>(null);
+  const viewingDemoOrder = requestedDemoOrder && customerDemoCheckoutEnabled === true;
   const [directPurchase, setDirectPurchase] = useState(() => readCartReference(window.history.state?.directPurchase));
   const orderRoute = currentPath.match(/^\/(?:pedido|confirmacion)\/([a-zA-Z0-9_-]+)\/?$/);
   const [photoNotice, setPhotoNotice] = useState<{ orderId: string; message: string } | null>(null);
@@ -95,19 +98,22 @@ export default function App() {
   ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [orders]);
   const [selectedOrderId, setSelectedOrderId] = useState<string>();
   const activeOrderId = activeOrders.find(order => order.id === selectedOrderId)?.id ?? activeOrders[0]?.id;
-  useDeliveryNotifications(orders, orderScope, (ordersPage ? activeOrderId : orderRoute?.[1]) ?? null,
+  useDeliveryNotifications(orders, orderScope, (ordersPage && !viewingDemoOrder ? activeOrderId : orderRoute?.[1]) ?? null,
     currentPath === '/' || checkoutPage || ordersPage || !!orderRoute);
   const [historyAttempt, setHistoryAttempt] = useState(0);
-  const [customerDemoCheckoutEnabled, setCustomerDemoCheckoutEnabled] = useState(false);
   useEffect(() => {
-    if (currentPath !== '/' || isBoltSplitDeployment()) return;
+    if (currentPath !== '/' && !ordersPage) return;
+    if (isBoltSplitDeployment()) {
+      setCustomerDemoCheckoutEnabled(false);
+      return;
+    }
     const controller = new AbortController();
     backendFetch('/api/v1/simulation/cash-review', { signal: controller.signal, cache: 'no-store' })
       .then(response => response.ok && response.headers.get('content-type')?.includes('application/json') ? response.json() : null)
       .then(data => { if (!controller.signal.aborted) setCustomerDemoCheckoutEnabled(data?.enabled === true); })
       .catch(() => { if (!controller.signal.aborted) setCustomerDemoCheckoutEnabled(false); });
     return () => controller.abort();
-  }, [currentPath]);
+  }, [currentPath, ordersPage]);
 
   // Customer UI state
   const [selectedCategory, setSelectedCategory] = useState<CatalogSection>('Todo');
@@ -801,6 +807,8 @@ export default function App() {
         />
       ) : ordersPage ? (
         <CustomerOrdersPage activeOrders={activeOrders} activeOrderId={activeOrderId} onSelectOrder={setSelectedOrderId} loading={!currentHistory}
+          demoAvailable={customerDemoCheckoutEnabled === true} demoPreview={viewingDemoOrder}
+          loadingDemo={requestedDemoOrder && customerDemoCheckoutEnabled === null}
           error={currentHistory?.error} onRetry={() => setHistoryAttempt(n => n + 1)}
           onOpenHistory={() => setIsOrderHistoryOpen(true)} onContinueShopping={() => selectCatalogTab('turbo')} />
       ) : <>

@@ -14,12 +14,14 @@ import { CargoTrackingView, DeliveryMap } from './CargoTrackingView';
 import { OrderEntrancePhoto } from './OrderEntrancePhoto';
 import { PendingDeliveryReceipt } from './PendingDeliveryReceipt';
 import { WarehouseSummary } from './WarehouseSummary';
+import { demoOrdersPreview } from '../../lib/demoOrdersPreview';
 
 interface OrderTrackingProps {
   orderId: string;
   guestOnly?: boolean;
   adminView?: boolean;
   embedded?: boolean;
+  demoOrder?: boolean;
   onBack: () => void;
   onViewSummary?: (order: Order) => void;
 }
@@ -82,11 +84,11 @@ function readDemoTrackingStart(orderId: string) {
 export function OrderTracking(props: OrderTrackingProps) {
   const { user } = useCustomer();
   // Drop private in-memory snapshots immediately when the order or viewing identity changes.
-  return <TrackingSession key={JSON.stringify([props.orderId, !!props.adminView, !!props.guestOnly, user?.id])}
+  return <TrackingSession key={JSON.stringify([props.orderId, !!props.adminView, !!props.guestOnly, !!props.demoOrder, user?.id])}
     {...props} customerScope={user?.id ?? null} />;
 }
 
-function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false, embedded = false, onViewSummary, customerScope }: OrderTrackingProps & { customerScope: string | null }) {
+function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false, embedded = false, demoOrder = false, onViewSummary, customerScope }: OrderTrackingProps & { customerScope: string | null }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -112,13 +114,21 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
     const version = ++requestVersion.current;
     currentRequest.current = version;
     try {
-      const order = await api.getOrder(orderId, !adminView);
-      if (version !== requestVersion.current) return;
-      const shipmentId = order.isSplitOrder ? order.childShipments?.[activeIndex]?.shipmentId : undefined;
-      const demoStartedAt = order.demoTrackingPreview
-        ? (demoStart.current?.orderId === orderId ? demoStart.current.startedAt : readDemoTrackingStart(orderId))
-        : undefined;
-      const tracking = await api.getTracking(orderId, shipmentId, !adminView, demoStartedAt);
+      let order: Order;
+      let tracking: CustomerTracking;
+      if (demoOrder) {
+        const time = Date.now();
+        demoStart.current ??= { orderId, startedAt: time };
+        ({ order, tracking } = demoOrdersPreview(time, Math.min(demoStart.current.startedAt, time)));
+      } else {
+        order = await api.getOrder(orderId, !adminView);
+        if (version !== requestVersion.current) return;
+        const shipmentId = order.isSplitOrder ? order.childShipments?.[activeIndex]?.shipmentId : undefined;
+        const demoStartedAt = order.demoTrackingPreview
+          ? (demoStart.current?.orderId === orderId ? demoStart.current.startedAt : readDemoTrackingStart(orderId))
+          : undefined;
+        tracking = await api.getTracking(orderId, shipmentId, !adminView, demoStartedAt);
+      }
       if (version !== requestVersion.current) return;
       const received = { order, tracking, receivedAt: performance.now() };
       setSnapshot(received);
@@ -137,7 +147,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
     } finally {
       if (currentRequest.current === version) currentRequest.current = undefined;
     }
-  }, [orderId, activeIndex, adminView, customerScope]);
+  }, [orderId, activeIndex, adminView, demoOrder, customerScope]);
 
   useEffect(() => {
     if (terminalSelection) return;
@@ -145,7 +155,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
     const poll = () => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false && performance.now() >= retryAt.current) void load();
     };
-    const unsubscribe = guestOnly && !adminView
+    const unsubscribe = guestOnly && !adminView && !demoOrder
       ? api.subscribeOrderChanges(orderId, poll)
       : undefined;
     const refresh = window.setInterval(poll, 5000);
@@ -157,7 +167,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
       window.clearInterval(refresh);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [load, guestOnly, adminView, orderId, terminalSelection]);
+  }, [load, guestOnly, adminView, demoOrder, orderId, terminalSelection]);
 
   useEffect(() => {
     const connection = () => {
@@ -189,11 +199,13 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
 
   const startDemoTracking = async () => {
     if (!approvedDemo || startingDemo) return;
-    const startedAt = Date.parse(tracking?.timing.serverTime ?? '');
+    const startedAt = demoOrder ? Date.now() : Date.parse(tracking?.timing.serverTime ?? '');
     if (!Number.isSafeInteger(startedAt) || startedAt <= 0) return;
     setStartingDemo(true);
     demoStart.current = { orderId, startedAt };
-    try { sessionStorage.setItem(demoTrackingKey(orderId), String(startedAt)); } catch { /* The view keeps the timestamp in memory. */ }
+    if (!demoOrder) {
+      try { sessionStorage.setItem(demoTrackingKey(orderId), String(startedAt)); } catch { /* The view keeps the timestamp in memory. */ }
+    }
     try { await load(true); } finally { setStartingDemo(false); }
   };
 
@@ -354,7 +366,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
           : <DeliveryMap key={child?.shipmentId ?? order.id}
             origin={tracking.origin}
             destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking.destination.coordinates }}
-            schematic={embedded ? (offline ? 'always' : 'fallback') : undefined}
+            schematic={demoOrder || (embedded && offline) ? 'always' : embedded ? 'fallback' : undefined}
             route={fresh ? tracking?.trail : undefined}
             inTransit={status === 'EN_CAMINO'}
             courier={fresh ? { coordinates: { lat: telemetry.latitude, lng: telemetry.longitude }, updatedAt: telemetry.timestamp, freshness: 'live' }
