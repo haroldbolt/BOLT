@@ -7,7 +7,7 @@ import type { createServiceMonitoring } from '../../lib/serviceMonitoring';
 import type { DeliveryQuote } from '../../lib/deliveryService';
 import type { BoltAdminSalesReport, SalesPeriod } from '../../lib/boltAdminSales';
 import type { ChildShipment, Order } from '../../types';
-import type { CustomerTrackingTiming } from '../../types/customerTracking';
+import type { CargoDeliveryStatus, CustomerTrackingTiming } from '../../types/customerTracking';
 
 type ServiceSnapshot = ReturnType<ReturnType<typeof createServiceMonitoring>['snapshot']>;
 export type ServiceDrillReport = Awaited<ReturnType<typeof import('../../../deployment/availability-drill.mjs').runAvailabilityDrill>>;
@@ -63,8 +63,10 @@ export type AdminOrder = Pick<Order, 'id' | 'orderNumber' | 'purchaseCode' | 'cr
   demoCashCheckout?: boolean;
   preparationStartsAt?: string;
   timing?: CustomerTrackingTiming;
+  cargoStatus?: CargoDeliveryStatus;
   childShipments?: Array<Pick<ChildShipment, 'shipmentId' | 'shipmentIndex' | 'fulfillmentStatus'> & {
     timing?: CustomerTrackingTiming;
+    cargoStatus?: CargoDeliveryStatus;
     items: Array<Pick<Order['items'][number], 'productId' | 'name' | 'presentation' | 'quantity'>>;
   }>;
   demoCustomerCheckout?: boolean;

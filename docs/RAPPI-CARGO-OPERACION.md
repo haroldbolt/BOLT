@@ -40,6 +40,14 @@ BOLT limita por separado la cotización, las solicitudes de servicio y el seguim
 
 Agrega al prefijo `PER_IDENTITY_PER_MINUTE`, `TOTAL_PER_MINUTE`, `MAX_CONCURRENT` o `DAILY_LIMIT` para ajustar la columna correspondiente. El piloto conserva el uso diario en el volumen operativo y renueva el cupo a medianoche de Bogotá. Si se agota el cupo de seguimiento, el despacho conserva su referencia y queda pendiente de conciliación. Una cotización o un aviso de entrega del proveedor deja intactos el saldo por recaudar y la liquidación bancaria.
 
+## Avisos de estado de Cargo
+
+Configura en el servidor un secreto independiente de la llave de Cargo en `BOLT_RAPPI_CARGO_WEBHOOK_SECRET`. Coordina con el ejecutivo de Rappi Cargo el alta de `POST /api/v1/webhooks/rappi-cargo` en el dominio HTTPS de BOLT y de la cabecera `X-Bolt-Cargo-Token` con el mismo secreto. El endpoint se habilita en la instalación operativa de Cargo. [Contrato de Order Status y su callback](https://cargo-docs.dev.rappi.com/api/)
+
+El aviso se vincula al despacho por `external_order_id` y al servicio contratado por `cargo_order_id`. Bolt Admin y Pedidos actualizan la vista al registrar un cambio. La consulta de estado sigue disponible para despachos anteriores y avisos que se retrasen. Los cambios de estado repetidos conservan la referencia, la reserva de inventario y el saldo.
+
+Cuando el historial de Cargo incluye el evento de salida con hora verificable, BOLT usa esa hora para registrar la recogida y el reloj Turbo. Si Cargo reporta salida con hora pendiente, Pedidos muestra el estado de ruta y Coordinación puede acreditar la hora. Cuando Cargo reporta la entrega, ambas vistas la muestran. Bolt Admin mantiene el recaudo pendiente hasta la verificación del PIN, el importe y el comprobante.
+
 ## Mapa privado del despacho
 
 El servidor controla la visualización con `BOLT_CARGO_TRACKING_MAP_ENABLED`, desactivada de forma predeterminada. El seguimiento aprovecha la respuesta de estado del despacho. Cada teléfono consulta a BOLT con el acceso de su compra. La llave de Cargo permanece en el servidor.
@@ -56,6 +64,6 @@ Para retirar el GPS externo, quita la bandera o usa el valor `0` y reinicia la m
 
 BOLT envía como `total_value` el saldo de efectivo ya calculado para ese despacho y deja `user_tip` en cero para evitar sumarlo dos veces. Cada solicitud real usa la referencia estable de BOLT. Si la creación no responde, Despachos consulta esa misma referencia y conserva la solicitud pendiente mientras el resultado siga inconcluyente. Los cambios de custodia y el recaudo requieren conciliación en BOLT. La entrega reportada por Cargo requiere evidencia de recaudo antes de registrar el pago. [Referencia de Cargo v3](https://cargo-docs.dev.rappi.com/api/)
 
-En Despachos, Coordinación confirma la recogida física de cada entrega. Si Cargo ya reportó la recogida y Coordinación la presencia en ese momento, puede acreditarla al instante. Para una recogida anterior, registra la hora real con zona horaria y la referencia de su soporte. También se exige esa evidencia si Cargo ya reporta la entrega al destinatario y la recogida sigue pendiente en BOLT. El seguimiento cuenta los 35 minutos de Turbo desde la hora acreditada para ese despacho.
+En Despachos, Coordinación puede acreditar una recogida con hora pendiente cuando la presencia. Para una recogida anterior, registra la hora real con zona horaria y la referencia del soporte. También se exige esa evidencia si Cargo ya reporta la entrega al destinatario y la recogida sigue pendiente en BOLT. El seguimiento cuenta los 35 minutos de Turbo desde la hora acreditada para ese despacho.
 
 Para cerrar la entrega, Coordinación verifica el PIN y la referencia de recaudo con el importe exacto del despacho. La liquidación bancaria registra por separado la línea del comprobante, el neto y las deducciones verificadas. Un retorno libera inventario cuando Coordinación confirma la devolución física y que el despacho no recaudó.

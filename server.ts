@@ -7,6 +7,7 @@ import {pendingDeliveryOrder} from './src/lib/pendingDeliveryOrder';
 import { acceptsDemoOrigin } from './src/lib/demoOrigin';
 import { pilotScope } from './src/lib/pilotScope';
 import { configureRappiCargo } from './src/lib/rappiCargoConfig';
+import { mountRappiCargoWebhook } from './src/lib/rappiCargoWebhook';
 import { providerShipment } from './src/lib/dispatchProviders';
 import { adminEntry, adminEntryPath } from './deployment/admin-entry.mjs';
 import { mountCustomerAccounts } from './src/customer/routes';
@@ -300,6 +301,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     present:order=>customerOrderHistory(order,stores.find(store=>store.id===order.storeId)),
   },customerOverride, () => monitoring.workerFailure('customer_mail'));
   mountProductPhotoSearch(app, {catalog:()=>withoutRedundantCatalogCards(catalogOperations.getProducts().filter(p=>!p.status||p.status==='ACTIVE')), recognizer:photoRecognizer});
+  const cargoWebhookSecret = process.env.BOLT_RAPPI_CARGO_WEBHOOK_SECRET;
+  if (rappiCargo && cargoWebhookSecret) mountRappiCargoWebhook(app, dispatchService, cargoWebhookSecret);
   const parseJson = express.json({ limit: '15mb' });
   app.use((req, res, next) => req.method === 'PUT' && req.path.toLowerCase().replace(/\/$/, '') === boltAdminPhotoPath
     ? next()

@@ -998,10 +998,11 @@ export class OrdersRepository {
     actor: OrderActor,
     shipmentId?: string,
     effectiveAt?: number,
+    reason = 'Recogida física verificada en bodega con precintos intactos. Inicio de recorrido.',
   ): { success: boolean; order?: Order; childShipment?: ChildShipment; error?: string; code?: number } {
     return this.transitionStatus(orderId, 'EN_CAMINO', actor, {
       shipmentId, effectiveAt,
-      reason: 'Recogida física verificada en bodega con precintos intactos. Inicio de recorrido.',
+      reason,
     });
   }
 

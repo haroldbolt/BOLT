@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
 import { INITIAL_ORDERS } from '../data/seedData';
 import type { Order, Product, Store } from '../types';
-import { buildTrackingTiming } from './customerTracking';
+import { buildTrackingTiming, cargoDeliveryStatus } from './customerTracking';
 import { scheduledPreparationAt } from './customerTrackingTiming';
 import type { DispatchRun } from '../types/dispatch';
 import { authorizeRecentMfa, staffToken } from './staffMfaRoutes';
@@ -104,6 +104,7 @@ export function boltAdminOrder(order: Order, demoReadOnly = false, getRun?: (id:
   const review = order.deliveryReview;
   const customerDemo = isBoltCustomerDemoOrder(order) || isCashReviewOrder(order);
   const startsAt = order.fulfillmentStatus === 'CONFIRMADO' ? scheduledPreparationAt(order) : null;
+  const run = order.assignmentId ? getRun?.(order.assignmentId) : undefined;
   return {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -112,14 +113,19 @@ export function boltAdminOrder(order: Order, demoReadOnly = false, getRun?: (id:
     storeName: order.storeName,
     createdAt: order.createdAt,
     fulfillmentStatus: order.fulfillmentStatus,
+    cargoStatus: cargoDeliveryStatus(order, undefined, run),
     deliveryMode: order.deliveryMode,
     isSplitOrder: order.isSplitOrder,
-    timing: buildTrackingTiming(order, undefined, now, order.assignmentId ? getRun?.(order.assignmentId) : undefined),
-    childShipments: order.childShipments?.map(child => ({
-      shipmentId: child.shipmentId, shipmentIndex: child.shipmentIndex, fulfillmentStatus: child.fulfillmentStatus,
-      timing: buildTrackingTiming(order, child, now, child.assignmentId ? getRun?.(child.assignmentId) : undefined),
-      items: child.items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
-    })),
+    timing: buildTrackingTiming(order, undefined, now, run),
+    childShipments: order.childShipments?.map(child => {
+      const run = child.assignmentId ? getRun?.(child.assignmentId) : undefined;
+      return {
+        shipmentId: child.shipmentId, shipmentIndex: child.shipmentIndex, fulfillmentStatus: child.fulfillmentStatus,
+        cargoStatus: cargoDeliveryStatus(order, child, run),
+        timing: buildTrackingTiming(order, child, now, run),
+        items: child.items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
+      };
+    }),
     scheduledWindow: visibleWindow(order.scheduledWindow),
     ...(startsAt !== null && startsAt > now && { preparationStartsAt: new Date(startsAt).toISOString() }),
     deliveryReview: review && {

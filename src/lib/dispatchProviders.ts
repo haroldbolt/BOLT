@@ -20,7 +20,10 @@ export interface ProviderResult {
   driver?: { id: string; name: string };
   stage?: 'PICKED_UP' | 'DELIVERED' | 'FAILED' | 'RETURNED';
   cashCollectionIndicated?: boolean;
-  /** Allowlisted sample from an order-status read. Never persist in the dispatch ledger. */
+  cargoOrderId?: string;
+  cargoUpdatedAt?: number;
+  cargoPickedUpAt?: number;
+  /** Allowlisted location sample. Never persist in the dispatch ledger. */
   cargoLocation?: CargoLocationSample;
 }
 

@@ -1,6 +1,6 @@
 import type { ChildShipment, GPSTelemetry, Order, Store } from '../types';
 import type { DispatchRun } from '../types/dispatch';
-import type { CustomerTracking, CustomerTrackingCoordinates, CustomerTrackingTiming } from '../types/customerTracking';
+import type { CargoDeliveryStatus, CustomerTracking, CustomerTrackingCoordinates, CustomerTrackingTiming } from '../types/customerTracking';
 import { bookedDeliveryWindow, TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
 import { orderWarehouse, visibleWindow } from './orderViews';
 import { customerMayCancelDelivery, dispatchBlocksCancellation } from './orderCancellation';
@@ -77,6 +77,22 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
   return timing;
 }
 
+export function cargoDeliveryStatus(order: Order, child?: ChildShipment, run?: DispatchRun): CargoDeliveryStatus | undefined {
+  const shipment = child ?? order;
+  const booking = run?.external;
+  if (!run || !booking || booking.providerId !== 'rappi-cargo' || booking.simulation ||
+    run.orderId !== order.id || run.id !== shipment.assignmentId || run.shipmentId !== child?.shipmentId ||
+    (child ? child.parentOrderId !== order.id : order.isSplitOrder || order.childShipments?.length) ||
+    order.deliveryReview?.status === 'PENDING' || ['ENTREGADO', 'CANCELADO'].includes(shipment.fulfillmentStatus)) return;
+  switch (booking.providerStage) {
+    case 'PICKED_UP': return shipment.fulfillmentStatus === 'CON_INCIDENCIA' ? undefined : 'EN_CAMINO';
+    case 'DELIVERED': return 'ENTREGADO';
+    case 'FAILED':
+    case 'RETURNED': return 'CON_INCIDENCIA';
+    default: if (booking.status === 'CANCELLED') return 'CON_INCIDENCIA';
+  }
+}
+
 export function buildCustomerTracking({
   order, child, store, run, telemetry, telemetryHistory = [], getCargoLocation, maxAgeSeconds, simulation, now = Date.now(),
 }: TrackingEvidence): CustomerTracking {
@@ -135,6 +151,7 @@ export function buildCustomerTracking({
 
   return {
     orderId: order.id, orderNumber: order.orderNumber, shipmentId, status: tracked.fulfillmentStatus,
+    cargoStatus: cargoDeliveryStatus(order, child, run),
     canCancel: isSelectedShipment && customerMayCancelDelivery(tracked) &&
       (!run || (isMatchingAssignment && !dispatchBlocksCancellation(run))),
     deliveryMode: order.deliveryMode, scheduledWindow: timing.source === 'BOOKED_WINDOW' ? visibleWindow(order.scheduledWindow) : undefined,

@@ -1091,22 +1091,31 @@ export class DispatchService {
       if (
         !e ||
         e.key !== key ||
+        (!e.simulation && result.cargoOrderId && e.cargoOrderId && e.cargoOrderId !== result.cargoOrderId) ||
+        (!e.simulation && result.cargoUpdatedAt !== undefined &&
+          (result.cargoUpdatedAt < e.startedAt || result.cargoUpdatedAt > this.now() ||
+           result.cargoUpdatedAt < (e.cargoUpdatedAt ?? 0))) ||
         ["CANCELLED", "REJECTED"].includes(e.status) ||
         ["DELIVERED", "CANCELLED"].includes(r.status)
       )
         return;
+      e.cargoOrderId ??= result.cargoOrderId;
       if (!e.simulation && result.stage) {
-        if (e.providerStage === "DELIVERED" || e.providerStage === "RETURNED" ||
+        if ((e.providerStage === "DELIVERED" && result.stage !== "DELIVERED") || e.providerStage === "RETURNED" ||
             (e.providerStage === "FAILED" && result.stage === "PICKED_UP")) return;
-        const narrower = e.providerStage !== result.stage;
-        e.providerStage = result.stage;
+        if (e.providerStage !== result.stage) {
+          e.providerStage = result.stage;
+          e.updatedAt = this.now();
+          e.reference = result.reference || e.reference;
+          if (result.stage === "FAILED" || result.stage === "RETURNED") r.status = "INCIDENT";
+          r.reason = "EXTERNAL_PROVIDER_" + result.stage + "_REQUIRES_RECONCILIATION";
+          this.event("EXTERNAL_PROVIDER_" + result.stage, actorId, r.id);
+        }
         if (result.cashCollectionIndicated !== undefined) e.cashCollectionIndicated = result.cashCollectionIndicated;
-        e.updatedAt = this.now();
-        e.reference = result.reference || e.reference;
-        if (!narrower) return;
-        if (result.stage === "FAILED" || result.stage === "RETURNED") r.status = "INCIDENT";
-        r.reason = "EXTERNAL_PROVIDER_" + result.stage + "_REQUIRES_RECONCILIATION";
-        this.event("EXTERNAL_PROVIDER_" + result.stage, actorId, r.id);
+        e.cargoUpdatedAt = result.cargoUpdatedAt ?? e.cargoUpdatedAt;
+        if (result.stage === "PICKED_UP" || result.stage === "DELIVERED") {
+          this.applyCargoPickupEvidence(r, result);
+        }
         return;
       }
       if (!e.simulation && e.providerStage) return;
@@ -1122,6 +1131,7 @@ export class DispatchService {
         (e.status === "ACCEPTED" && result.status === "UNKNOWN")
       )
         return;
+      e.cargoUpdatedAt = result.cargoUpdatedAt ?? e.cargoUpdatedAt;
       if (e.status === "ASSIGNED" && result.status === "ASSIGNED") return;
       if (result.status === "CANCELLED") e.cancellationPending = false;
       e.status =
@@ -1195,6 +1205,49 @@ export class DispatchService {
       }
     });
   }
+
+  /** A callback must match the durable Cargo booking, including after BOLT restarts it under the same reference. */
+  async receiveCargoWebhook(reference: string, result: ProviderResult) {
+    const run = Object.hasOwn(this.state.runs, reference) ? this.state.runs[reference] : undefined;
+    const booking = run?.external;
+    if (this.deps.simulation || !run || !booking || booking.simulation || booking.providerId !== "rappi-cargo" ||
+        booking.key !== reference || result.reference !== reference ||
+        run.driverId || ["DELIVERED", "CANCELLED"].includes(run.status) ||
+        ["REJECTED", "CANCELLED"].includes(booking.status)) return;
+    const order = this.repo.getOrderById(run.orderId);
+    const shipment = run.shipmentId ? order?.childShipments?.find(item => item.shipmentId === run.shipmentId) : order;
+    if (shipment?.assignmentId !== run.id || order?.deliveryReview?.status === "PENDING" ||
+        terminal(shipment.fulfillmentStatus)) return;
+    if (!booking.cargoOrderId || !result.cargoOrderId) {
+      // Bookings created before the ID was persisted can be bound by a trusted order-status read.
+      await this.reconcile(run.id);
+    }
+    const current = this.state.runs[reference];
+    const external = current?.external;
+    if (!external || external.startedAt !== booking.startedAt || !result.cargoOrderId ||
+        external.cargoOrderId !== result.cargoOrderId) return;
+    if (external.providerStage && external.providerStage === result.stage &&
+        (result.cargoUpdatedAt ?? 0) <= (external.cargoUpdatedAt ?? 0) &&
+        (result.cargoPickedUpAt === undefined || current.pickedUpAt !== undefined)) return;
+    this.applyExternal(current.id, reference, result, "RAPPI_CARGO_WEBHOOK");
+  }
+
+  private applyCargoPickupEvidence(run: DispatchRun, result: ProviderResult) {
+    const booking = run.external!;
+    const at = result.cargoPickedUpAt;
+    if (at === undefined || !Number.isSafeInteger(at) || at < booking.startedAt || at > this.now() ||
+        at > (result.cargoUpdatedAt ?? Infinity) ||
+        !result.cargoOrderId || booking.cargoOrderId !== result.cargoOrderId ||
+        run.pickedUpAt !== undefined || run.driverId || booking.cancellationPending) return;
+    const { order, shipment } = this.target(run);
+    if (shipment.assignmentId !== run.id || order.deliveryReview?.status === "PENDING" ||
+        !["LISTO_PARA_DESPACHO", "REPARTIDOR_ASIGNADO"].includes(shipment.fulfillmentStatus) ||
+        this.prescriptionPending(order, shipment)) return;
+    booking.driver ??= result.driver;
+    booking.pickupEvidence = { pickedUpAt: new Date(at).toISOString(), sourceReference: "RAPPI_CARGO:" + result.cargoOrderId };
+    this.completeCargoPickup(run, order, shipment, { role: "SISTEMA", id: "RAPPI_CARGO" }, at,
+      "Recogida física reportada en el historial verificado de Rappi Cargo.");
+  }
   private cargoMapEnabled() {
     if ((this.deps.sessionEnv ?? process.env).BOLT_CARGO_TRACKING_MAP_ENABLED === '1') return true;
     this.cargoLocations.clear();
@@ -1257,6 +1310,7 @@ export class DispatchService {
       if (!current?.external || current.external.key !== key || current.external.startedAt !== startedAt ||
           current.external.providerId !== providerId || current.external.simulation !== simulation ||
           current.external.reference !== reference) return;
+      if (current.external.cargoOrderId && result.cargoOrderId && current.external.cargoOrderId !== result.cargoOrderId) return;
       if (custody && this.cargoMapEnabled()) {
         // Coordinates are independent of the operational transition, even on a repeated state.
         this.cargoLocations.record(custody, this.cargoCustody(current), result, this.now(), this.state.config.locationMaxAgeSeconds);
@@ -1339,8 +1393,8 @@ export class DispatchService {
       return this.driverDispatch(r, id);
     });
   }
-  private recordPickup(r: DispatchRun, actor: OrderActor, at = this.now()) {
-    const transition = this.repo.confirmPickup(r.orderId, actor, r.shipmentId, at);
+  private recordPickup(r: DispatchRun, actor: OrderActor, at = this.now(), reason?: string) {
+    const transition = this.repo.confirmPickup(r.orderId, actor, r.shipmentId, at, reason);
     this.checkResult(transition);
     const shipment = transition.childShipment ?? transition.order;
     const persistedAt = Date.parse(shipment?.timestamps?.pickedUpAt ?? '');
@@ -1621,20 +1675,26 @@ export class DispatchService {
         fail("PICKUP_EVIDENCE_REQUIRED", "Acredita la recogida física al presenciarla o registra su hora real con soporte.");
       }
       const actor = { role: "ADMINISTRADOR" as const, id: adminId };
-      if (shipment.fulfillmentStatus === 'LISTO_PARA_DESPACHO') {
-        this.checkResult(this.repo.transitionStatus(order.id, "REPARTIDOR_ASIGNADO", actor, {
-          shipmentId: r.shipmentId, effectiveAt: pickedUpAt, reason: "Coordinación verificó la recogida física por Rappi Cargo",
-        }));
-      }
-      if (e.confirmedLoad) shipment.transportLoad = e.confirmedLoad;
-      this.recordPickup(r, actor, pickedUpAt);
-      e.status = "ASSIGNED";
-      r.providerId = e.providerId;
-      r.assignedAt ??= pickedUpAt;
-      r.reason = e.providerStage === "DELIVERED" ? "EXTERNAL_PROVIDER_DELIVERED_REQUIRES_RECONCILIATION" : undefined;
-      this.event("PICKUP_CONFIRMED", adminId, id, "RAPPI_CARGO");
+      this.completeCargoPickup(r, order, shipment, actor, pickedUpAt, "Coordinación verificó la recogida física por Rappi Cargo.");
       return { ok: true };
     });
+  }
+
+  private completeCargoPickup(run: DispatchRun, order: Order, shipment: Order | ChildShipment,
+    actor: OrderActor, pickedUpAt: number, reason: string) {
+    const booking = run.external!;
+    if (shipment.fulfillmentStatus === "LISTO_PARA_DESPACHO") {
+      this.checkResult(this.repo.transitionStatus(order.id, "REPARTIDOR_ASIGNADO", actor, {
+        shipmentId: run.shipmentId, effectiveAt: pickedUpAt, reason,
+      }));
+    }
+    if (booking.confirmedLoad) shipment.transportLoad = booking.confirmedLoad;
+    this.recordPickup(run, actor, pickedUpAt, reason);
+    booking.status = "ASSIGNED";
+    run.providerId = booking.providerId;
+    run.assignedAt ??= pickedUpAt;
+    run.reason = booking.providerStage === "DELIVERED" ? "EXTERNAL_PROVIDER_DELIVERED_REQUIRES_RECONCILIATION" : undefined;
+    this.event("PICKUP_CONFIRMED", actor.id ?? "RAPPI_CARGO", run.id, "RAPPI_CARGO");
   }
   confirmCargoDelivery(id: string, pin: string, amountCOP: number, collectionReference: string, adminId: string) {
     const r = this.run(id);

@@ -58,6 +58,8 @@ export interface ExternalRequest {
   key: string;
   providerId: string;
   reference?: string;
+  cargoOrderId?: string;
+  cargoUpdatedAt?: number;
   status:
     | "REQUESTING"
     | "UNKNOWN"

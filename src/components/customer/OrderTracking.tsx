@@ -245,7 +245,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
     onViewSummary={onViewSummary && (() => onViewSummary(order))}
     onRefresh={() => void load(true)} onCancel={() => void cancel()} cancelling={cancelling} error={cancelError} />;
 
-  const status = tracking?.status ?? child?.fulfillmentStatus ?? order.fulfillmentStatus;
+  const status = tracking?.cargoStatus ?? tracking?.status ?? child?.fulfillmentStatus ?? order.fulfillmentStatus;
   const done = status === 'ENTREGADO';
   const cancelled = status === 'CANCELADO';
   const incident = status === 'CON_INCIDENCIA';
@@ -400,7 +400,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
         {handoffLabel && <p className="mt-2 text-sm text-slate-700">{handoffLabel}</p>}
         {order.deliveryAddress.details && <p className="mt-2 break-words text-sm text-slate-700">Instrucciones: {order.deliveryAddress.details}</p>}
         {!approvedDemo && order.totals.tip > 0 && <p className="mt-2 text-sm text-slate-700">Propina del pedido: {formatCOP(order.totals.tip)}</p>}
-        {!approvedDemo && (order.demoCustomerCheckout || cashToCollect > 0) && <p className="mt-2 text-sm font-semibold">
+        {!approvedDemo && (order.demoCustomerCheckout || !terminal && cashToCollect > 0) && <p className="mt-2 text-sm font-semibold">
           {order.demoCustomerCheckout ? 'Total a cobrar' : 'Pago contra entrega'}: {formatCOP(cashToCollect)}</p>}
         {!approvedDemo && <div className="mt-3 flex justify-between border-t border-slate-100 pt-3 font-bold"><span>{order.demoCustomerCheckout ? 'Total de prueba' : 'Total del pedido'}</span><span>{formatCOP(order.totals.total)}</span></div>}
         {!adminView && !approvedDemo && canCancel && <button type="button" disabled={cancelling}
