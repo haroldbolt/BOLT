@@ -80,13 +80,10 @@ async function check(browser, store, mode) {
     await page.getByText(/^Total a cobrar:\s*\$\s*0$/).waitFor();
     await capture(page, store.id, mode, 'cliente');
 
-    const admin = page.getByRole('link', { name: 'Abrir en BOLT Admin' });
-    const target = new URL(await admin.getAttribute('href'), app.origin);
-    assert.equal(target.origin, app.origin);
-    assert.equal(target.searchParams.get('sede'), store.id);
-    assert.equal(target.searchParams.get('pedido'), order.id);
-    assert.equal(target.searchParams.get('view'), mode === 'PROGRAMADO' ? 'scheduled' : 'turbo');
-    await admin.click();
+    assert.equal(await page.getByRole('link', { name: /BOLT Admin|BOLT Conductor|Administrador de Catálogo/i }).count(), 0);
+    const target = new URL('/admin/nuevo/', app.origin);
+    target.search = new URLSearchParams({ view: mode === 'PROGRAMADO' ? 'scheduled' : 'turbo', sede: store.id, pedido: order.id });
+    await page.goto(target.href);
     await page.getByRole('button', { name: /Coordinación.*Todas las sedes/i }).click();
     const detail = page.getByRole('region', { name: 'Detalle del pedido' });
     await detail.getByRole('heading', { name: order.purchaseCode, exact: true }).waitFor();
