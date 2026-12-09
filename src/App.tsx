@@ -789,8 +789,8 @@ export default function App() {
         customerAddressDetails={customerAddressDetails}
         addressCoverage={addressCoverage}
         coverageFailed={coverageFailed}
-        showTravelEstimate={cartReferences.length === 0 || !!deliveryQuote?.availableModes.turbo || !!deliveryQuote?.availableModes.turboDividido}
-        turboTravelSeconds={(cartReferences.length ? deliveryQuote : addressCoverage)?.etaComponents?.roadTravelSeconds}
+        hasCart={cartReferences.length > 0}
+        basketQuote={cartReferences.length ? deliveryQuote : null}
         onOpenAddressModal={openAddressBook}
         onOpenSavedAddresses={openAddressBook}
         savedAddressCount={addressBook.addresses.length}

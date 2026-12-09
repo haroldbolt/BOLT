@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { REVIEW_MESSAGE } from '../lib/checkoutReadiness.ts';
 import { createThreeStoreCashFixture, testStores } from './threeStoreCashFixture.ts';
 import { fixtureProduct } from './transportFixtures.ts';
+import { formatDeliveryWindow, nextScheduledSlot } from '../lib/deliveryEstimate.ts';
 import destinations from './coverage-address-fixtures.json' with {type: 'json'};
 
 const require = createRequire(import.meta.url);
@@ -10,9 +11,13 @@ const { chromium, devices, webkit } = require(process.env.BOLT_BROWSER_MODULE ||
 const webkitExecutable = process.env.BOLT_TEST_WEBKIT;
 const store = testStores.find(({id}) => id === 'HUB_KENNEDY');
 const scheduledDestination = destinations.find(({name}) => name === 'Cedritos');
+const subaWarehouse = testStores.find(({id}) => id === 'HUB_SUBA').destination;
+const subaDestination = { ...subaWarehouse, address: 'Carrera 107 #143-93, Suba, Bogotá',
+  coordinates: { ...subaWarehouse.coordinates, lat: subaWarehouse.coordinates.lat + 0.01 } };
 const savedDestinations = [
   { ...store.destination, id: 'fixture-kennedy', name: 'Kennedy de prueba' },
   { ...scheduledDestination, id: 'fixture-cedritos', name: 'Cedritos de prueba' },
+  { ...subaDestination, id: 'fixture-suba', name: 'Suba de prueba' },
 ];
 const product = { ...fixtureProduct('RDI-CATALOGO', 500), name: 'Alimento variado RDI', price: 25_000, bodegaIds: [store.id] };
 const pendingProduct = { ...fixtureProduct('RDI-CATALOGO-PENDIENTE', 3000), name: 'Alimento por confirmar RDI',
@@ -32,6 +37,12 @@ let browser;
 try {
   await app.start(true);
   const drivers = await app.registerFleet(await app.login());
+  const coverageFor = destination => app.request('/delivery/quote', { body: { destination, items: [], requestedMode: 'TURBO' } });
+  const [kennedyCoverage, subaCoverage] = await Promise.all([coverageFor(store.destination), coverageFor(subaDestination)]);
+  assert.ok(kennedyCoverage.availableModes.turbo && subaCoverage.availableModes.turbo);
+  assert.notEqual(kennedyCoverage.estimatedMinutes, subaCoverage.estimatedMinutes);
+  const kennedyMinutes = `${kennedyCoverage.estimatedMinutes} min`;
+  const subaMinutes = `${subaCoverage.estimatedMinutes} min`;
   const renewDriverLocation = () => app.request('/driver/location', { token: drivers.get(store.id), body: {
     latitude: store.destination.coordinates.lat, longitude: store.destination.coordinates.lng, accuracy: 8, timestamp: Date.now(),
   } });
@@ -59,23 +70,34 @@ try {
   const drawer = page.getByRole('dialog', {name: 'Mi carrito'});
   const addressBookButton = page.getByRole('button', {name: /Mis direcciones/});
   const addressBook = page.getByRole('dialog', {name: 'Mis direcciones'});
-  const selectAddress = async name => {
+  const selectAddress = async (name, expectedEstimate) => {
     await addressBookButton.click();
+    if (expectedEstimate) {
+      await addressBook.getByRole('article', {name: `Dirección ${name}`}).getByText(expectedEstimate, {exact: true}).waitFor();
+    }
     await addressBook.getByRole('button', {name: `Usar ${name}`, exact: true}).click();
     await addressBook.getByRole('button', {name: 'Cerrar direcciones guardadas'}).click();
   };
   const deliveryBadge = page.locator('.turbo-header__delivery');
-  await selectAddress('Kennedy de prueba');
-  await page.locator('.turbo-header__delivery[data-delivery="turbo"]').waitFor();
+  await selectAddress('Suba de prueba', `Turbo · Aprox. ${subaMinutes}`);
+  await deliveryBadge.getByText(subaMinutes, {exact: true}).waitFor();
+  await selectAddress('Kennedy de prueba', `Turbo · Aprox. ${kennedyMinutes}`);
+  await deliveryBadge.getByText(kennedyMinutes, {exact: true}).waitFor();
   await search.fill(pendingProduct.name);
   const pendingCard = page.getByRole('article', {name: pendingProduct.name});
   await pendingCard.getByRole('button', {name: `Agregar ${pendingProduct.name}, 3 kg`, exact: true}).click();
   await pendingCard.getByRole('button', {name: 'Agregar una unidad de 3 kg', exact: true}).click();
   await pendingCard.getByText('2 unidades', {exact: true}).waitFor();
   await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
-  assert.equal(await deliveryBadge.locator('.turbo-header__eta').count(), 0);
+  await deliveryBadge.getByText(kennedyMinutes, {exact: true}).waitFor();
+  await deliveryBadge.getByText('Aprox.', {exact: true}).waitFor();
+  const cedritosSlot = nextScheduledSlot(await coverageFor(scheduledDestination));
+  assert.ok(cedritosSlot, 'Cedritos debe tener una franja de prueba disponible');
+  const cedritosWindow = formatDeliveryWindow(cedritosSlot);
   await selectAddress('Cedritos de prueba');
   await deliveryBadge.getByText('Envío programado', {exact: true}).waitFor();
+  await deliveryBadge.getByText(`Franja de la zona · ${cedritosWindow}`, {exact: true}).waitFor();
+  assert.equal(await deliveryBadge.locator('.turbo-header__eta').count(), 0);
   await selectAddress('Kennedy de prueba');
   await deliveryBadge.getByText('Turbo en tu dirección', {exact: true}).waitFor();
   await addressBookButton.click();
@@ -173,7 +195,7 @@ try {
   assert.ok(response.ok(), order.error || String(response.status()));
   assert.deepEqual(Object.fromEntries(order.items.map(item => [item.sku, item.quantity])), {[small.sku]: 1, [large.sku]: 2});
   assert.equal(order.payment.method, 'CASH_ON_DELIVERY');
-  console.log(`PASS ${webkitExecutable ? 'WebKit' : 'Chromium'} móvil: cobertura Turbo y Programado por dirección, revisión de entrega y checkout en efectivo`);
+  console.log(`PASS ${webkitExecutable ? 'WebKit' : 'Chromium'} móvil: ETAs distintos por dirección, franja programada y checkout en efectivo`);
 } finally {
   try { await browser?.close(); } finally { await app.dispose(); }
 }
