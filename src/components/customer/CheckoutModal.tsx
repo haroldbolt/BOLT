@@ -714,12 +714,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           {cartBlockReason && <p role="status" className="text-sm text-amber-800">{cartBlockReason} {demoCashReview && <button type="button" className="font-bold underline" onClick={onRefreshCatalog}>Actualizar cotización</button>}</p>}
           {asPage && !cartBlockReason && !cartItems.length && <p role="status" className="text-sm text-slate-700">Tu carrito está vacío.</p>}
           {errorMessage && <button type="button" className="text-sm font-bold text-red-600 underline" onClick={onRefreshCatalog}>Actualizar carrito y volver a confirmar</button>}
-          <p className="text-sm text-slate-700">
-            Antes de continuar, lee los{" "}
-            <a href={TURBO_TERMS_URL} target="_blank" rel="noopener noreferrer" className="font-bold text-red-700 underline">
-              Términos y Condiciones
-            </a>.
-          </p>
           <button
             type="submit"
             disabled={isSubmitting || !!reviewAttempt || (!isEligibleForAny && !requestReview) || !!cartBlockReason || !cartItems.length || (!requestReview && selectedMode==='PROGRAMADO' && !selectedSlot)}
@@ -740,6 +734,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </>
             )}
           </button>
+          <p className="text-center">
+            <a href={TURBO_TERMS_URL} target="_blank" rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center rounded px-2 text-xs text-slate-600 underline underline-offset-2 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-slate-600">
+              Términos y Condiciones
+            </a>
+          </p>
         </div>
       </div>
     </form>

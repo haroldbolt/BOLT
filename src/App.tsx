@@ -788,7 +788,7 @@ export default function App() {
           {unavailableCartItems.length > 0 && <button className="mt-2 font-bold underline" onClick={() => setIsCartOpen(true)}>Revisar carrito</button>}
         </div>
       )}
-      <main className="max-w-7xl mx-auto px-3 sm:px-4 pl-safe pr-safe pt-3 space-y-4 pb-28 sm:pb-32">
+      <main className="max-w-7xl mx-auto px-3 sm:px-4 pl-safe pr-safe pt-3 space-y-4 pb-4">
         {currentPath === '/' && currentTab === 'turbo' && selectedCategory === 'Todo' && !hasSearch && showStorefrontAccess && (
           <nav aria-label="Acceso a Bolt Pets" className="flex items-center justify-between gap-3 rounded-2xl border border-red-100 bg-white p-2 sm:px-4">
             <p className="hidden text-sm font-semibold text-slate-700 sm:block">Guarda tus direcciones y consulta tus pedidos</p>
@@ -1262,6 +1262,12 @@ export default function App() {
         </div>
       )}
       </main>
+      <footer className="flex justify-center px-4 pb-28 sm:pb-32">
+        <a href="/legal/terminos" target="_blank" rel="noopener noreferrer"
+          className="inline-flex min-h-11 items-center rounded px-2 text-xs text-slate-600 underline underline-offset-2 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-slate-600">
+          Términos y Condiciones
+        </a>
+      </footer>
 
       {isPhotoSearchOpen && (
         <ProductPhotoSearch products={products} onClose={() => setIsPhotoSearchOpen(false)}
