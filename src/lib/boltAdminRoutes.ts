@@ -5,6 +5,7 @@ import express, { type Express, type Request, type Response } from 'express';
 import { INITIAL_ORDERS } from '../data/seedData';
 import type { Order, Product, Store } from '../types';
 import { buildTrackingTiming } from './customerTracking';
+import { scheduledPreparationAt } from './customerTrackingTiming';
 import type { DispatchRun } from '../types/dispatch';
 import { authorizeRecentMfa, staffToken } from './staffMfaRoutes';
 import { clearSessionCookie, firstPartySessionsEnabled } from './firstPartySession';
@@ -102,6 +103,7 @@ export function boltAdminOrder(order: Order, demoReadOnly = false, getRun?: (id:
   const now = Date.now();
   const review = order.deliveryReview;
   const customerDemo = isBoltCustomerDemoOrder(order) || isCashReviewOrder(order);
+  const startsAt = order.fulfillmentStatus === 'CONFIRMADO' ? scheduledPreparationAt(order) : null;
   return {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -119,6 +121,7 @@ export function boltAdminOrder(order: Order, demoReadOnly = false, getRun?: (id:
       items: child.items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
     })),
     scheduledWindow: visibleWindow(order.scheduledWindow),
+    ...(startsAt !== null && startsAt > now && { preparationStartsAt: new Date(startsAt).toISOString() }),
     deliveryReview: review && {
       status: review.status,
       requestedAt: review.requestedAt,

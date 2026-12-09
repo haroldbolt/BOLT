@@ -31,7 +31,7 @@ try {
       let quote = await request<DeliveryQuote>('/delivery/quote', {body: input});
       let slot: ScheduledDeliveryWindow | undefined;
       if (mode === 'PROGRAMADO') {
-        slot = quote.scheduledSlots.find(s => s.availableCapacity > 0 && !s.cutoffPassed);
+        slot = quote.scheduledSlots.filter(s => s.availableCapacity > 0 && !s.cutoffPassed).at(-1);
         assert.ok(slot);
         quote = await request<DeliveryQuote>('/delivery/quote', {body: {...input, scheduledWindow: slot}});
       }
@@ -54,11 +54,13 @@ try {
       const row = list.orders.find(o => o.id === order.id);
       assert.ok(row?.demoCustomerCheckout);
       assert.equal(row.payment.cashToCollect, 0);
-      assert.equal(row.fulfillmentStatus, 'EN_ALISTAMIENTO');
+      assert.equal(row.fulfillmentStatus, mode === 'PROGRAMADO' ? 'CONFIRMADO' : 'EN_ALISTAMIENTO');
       assert.equal(row.demoCanPrepare, true);
-      const prepared = await request<DemoAdminOrder>('/bolt-admin/orders/' + order.id + '/ready-for-dispatch', {token: admin, body: {}});
-      assert.equal(prepared.fulfillmentStatus, 'LISTO_PARA_DESPACHO');
-      assert.ok(!('customer' in prepared) && !('deliveryAddress' in prepared));
+      if (mode === 'TURBO') {
+        const prepared = await request<DemoAdminOrder>('/bolt-admin/orders/' + order.id + '/ready-for-dispatch', {token: admin, body: {}});
+        assert.equal(prepared.fulfillmentStatus, 'LISTO_PARA_DESPACHO');
+        assert.ok(!('customer' in prepared) && !('deliveryAddress' in prepared));
+      }
       const tracked = await request<{simulation: boolean; orderId: string}>('/orders/' + order.id + '/tracking', {guest: order.guestAccessToken});
       assert.equal(tracked.orderId, order.id);
       confirmed.set(id, (confirmed.get(id) || 0) + 1);

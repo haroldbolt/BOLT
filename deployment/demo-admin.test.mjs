@@ -556,9 +556,9 @@ try {
   assert.equal(reservedStock.available, reservedStock.stock - reservedStock.reserved);
   assert.ok(!(await api('/api/v1/catalog?all=true')).some(item => item.id === reservedStock.productId));
   const quoteOptions = await admin(orderUrl + '/quote', { method: 'POST', token: suba, body: { deliveryMode: 'PROGRAMADO' } });
-  const slot = quoteOptions.scheduledSlots?.find(value => !value.cutoffPassed && value.availableCapacity > 0);
+  const slot = quoteOptions.scheduledSlots?.filter(value => !value.cutoffPassed && value.availableCapacity > 0).at(-1);
   assert.ok(slot, 'La demostración necesita una franja programada disponible');
-  const scheduledWindow = quoteOptions.transportWindow || slot;
+  const scheduledWindow = slot;
   const quote = await admin(orderUrl + '/quote', { method: 'POST', token: suba, body: { deliveryMode: 'PROGRAMADO', scheduledWindow } });
   assert.ok(quote.confirmationToken, quote.message);
   assert.equal(quote.charges.subtotal, 50_000, 'La solicitud reservada conserva los precios originales');
@@ -568,27 +568,24 @@ try {
   };
   await admin(orderUrl + '/confirm', { method: 'POST', token: suba, body: { ...confirmation, customerAccepted: false }, expected: 400 });
   const accepted = await admin(orderUrl + '/confirm', { method: 'POST', token: suba, body: confirmation, expected: [200, 201] });
-  assert.equal((accepted.order || accepted).fulfillmentStatus, 'EN_ALISTAMIENTO');
+  assert.equal((accepted.order || accepted).fulfillmentStatus, 'CONFIRMADO');
   assert.equal((accepted.order || accepted).items[0].price, pendingItem.price);
   const repeated = await admin(orderUrl + '/confirm', { method: 'POST', token: suba, body: confirmation, expected: [200, 201] });
   assert.equal((repeated.order || repeated).id, fixture.orderId);
   assert.equal((await admin('/orders?storeId=HUB_SUBA', { token: suba })).orders.length, 1);
   assert.deepEqual(await inventory(), before, 'Confirmar y reintentar no duplican la reserva');
   const customer = await api('/api/v1' + orderUrl, { guestToken: fixture.guestAccessToken });
-  assert.equal(customer.fulfillmentStatus, 'EN_ALISTAMIENTO');
+  assert.equal(customer.fulfillmentStatus, 'CONFIRMADO');
   assert.equal(customer.payment.status, 'PENDIENTE');
   assert.equal(customer.payment.transactionId, undefined);
   assert.equal(customer.payment.cashToCollect, 0);
   assert.ok(customer.totals.total > 0, 'El total simulado sigue visible');
   const tracking = await api('/api/v1' + orderUrl + '/tracking', { guestToken: fixture.guestAccessToken });
   assert.deepEqual(tracking.dispatches.map(dispatch => dispatch.cashToCollect), [0]);
-  const start = token => admin(orderUrl + '/start-preparation', { method: 'POST', token, body: {} });
+  assert.equal(tracking.scheduledWindow?.slotId, scheduledWindow.slotId);
   await admin(orderUrl + '/start-preparation', { method: 'POST', token: kennedy, body: {}, expected: 403 });
-  const started = await start(suba);
-  assert.equal((started.order || started).fulfillmentStatus, 'EN_ALISTAMIENTO');
-  const retryStart = await start(suba);
-  assert.equal((retryStart.order || retryStart).fulfillmentStatus, 'EN_ALISTAMIENTO');
-  assert.equal((await api('/api/v1' + orderUrl, { guestToken: fixture.guestAccessToken })).fulfillmentStatus, 'EN_ALISTAMIENTO');
+  await admin(orderUrl + '/start-preparation', { method: 'POST', token: suba, body: {}, expected: 409 });
+  assert.equal((await api('/api/v1' + orderUrl, { guestToken: fixture.guestAccessToken })).fulfillmentStatus, 'CONFIRMADO');
   const adjustment = {
     storeId: 'HUB_SUBA', productId: reservedStock.productId, variantId: reservedStock.variantId,
     expectedRevision: reservedStock.revision, stock: reservedStock.stock + 2,

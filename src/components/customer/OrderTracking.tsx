@@ -251,6 +251,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
   const incident = status === 'CON_INCIDENCIA';
   const terminal = done || cancelled;
   const timing = tracking?.timing;
+  const scheduledWaiting = status === 'CONFIRMADO' && timing?.source === 'BOOKED_WINDOW';
   const canCancel = tracking && (tracking.canCancel ?? (status === 'PENDIENTE_CONFIRMACION' || status === 'CONFIRMADO'));
   const mode = tracking?.deliveryMode ?? order.deliveryMode;
   const dispatches: PublicDispatch[] = (order as Order & { dispatches?: PublicDispatch[] }).dispatches ?? [];
@@ -297,7 +298,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
             </div>
             <Heading aria-live="polite" className="text-2xl font-black leading-tight tracking-tight sm:text-3xl">{approvedDemo
               ? done ? 'Recorrido de prueba completado' : 'Tu pedido de prueba está en camino'
-              : headings[status]}</Heading>
+              : scheduledWaiting ? 'Tu entrega está programada' : headings[status]}</Heading>
             {approvedDemo && <p className="mt-2 text-sm font-semibold text-slate-700">Cobro de la prueba: {formatCOP(0)}</p>}
             {dispatch?.code && shipments.length > 1 && <p className="mt-1 text-sm text-slate-600">Despacho {dispatch.code}</p>}
             <OrderDeliveryTime mode={mode} status={status} timing={timing} scheduledWindow={tracking?.scheduledWindow} now={now} />

@@ -61,6 +61,7 @@ export type AdminOrder = Pick<Order, 'id' | 'orderNumber' | 'purchaseCode' | 'cr
   deliveryAddress?: Pick<Order['deliveryAddress'], 'address' | 'details' | 'locality'>;
   payment?: Pick<Order['payment'], 'status' | 'method' | 'cashToCollect'>;
   demoCashCheckout?: boolean;
+  preparationStartsAt?: string;
   timing?: CustomerTrackingTiming;
   childShipments?: Array<Pick<ChildShipment, 'shipmentId' | 'shipmentIndex' | 'fulfillmentStatus'> & {
     timing?: CustomerTrackingTiming;

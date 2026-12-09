@@ -841,6 +841,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
   };
   function preparationButton(status: FulfillmentStatus, shipmentId?: string) {
     if (!canPrepare || (status !== 'CONFIRMADO' && status !== 'EN_ALISTAMIENTO')) return null;
+    if (status === 'CONFIRMADO' && order.preparationStartsAt) return null;
     return <button type="button" className="ba-btn ba-btn-primary" disabled={preparing} onClick={() => void prepare(status, shipmentId)}>
       {preparing ? <LoaderCircle size={16} className="ba-spin" /> : <Box size={16} />} {status === 'CONFIRMADO' ? 'Iniciar preparación' : 'Marcar preparado para recoger'}
     </button>;
@@ -853,6 +854,9 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
       <dl className="ba-order-meta"><div><dt>Sede</dt><dd>{order.storeName}</dd></div><div><dt>Recibido</dt><dd>{timeLabel(order.createdAt)}</dd></div>
         <div><dt>Modalidad</dt><dd>{deliveryModeLabel(orderMode(order))}</dd></div>
         {orderMode(order) === 'PROGRAMADO' && <div><dt>Franja</dt><dd><DeliverySchedule window={order.scheduledWindow} /></dd></div>}
+        {order.preparationStartsAt && <div><dt>Alistamiento previsto</dt>
+          <dd><time dateTime={order.preparationStartsAt}>{formatDateBogota(order.preparationStartsAt)} · {formatTimeBogota(order.preparationStartsAt)}</time></dd>
+        </div>}
         {order.customer?.name && <div><dt>Cliente</dt><dd>{order.customer.name}{order.customer.phone && <> · {order.customer.phone}</>}</dd></div>}
         {order.deliveryAddress?.address && <div><dt>Destino</dt><dd>{order.deliveryAddress.address}</dd></div>}
       </dl>

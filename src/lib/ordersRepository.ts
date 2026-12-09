@@ -1,6 +1,7 @@
 import { isDemoInventoryDeliveryOrder } from './demoInventoryDelivery';
 import { sameCheckoutAttempt } from './checkoutAttempt';
 import { customerMayCancelDelivery } from './orderCancellation';
+import { scheduledPreparationAt } from './customerTrackingTiming';
 import {FulfillmentStorage} from './fulfillmentStorage';
 import { captureDispatchStages } from './dispatchStageWebhook';
 import {newDispatchState, type DispatchState} from '../types/dispatch';
@@ -500,19 +501,38 @@ export class OrdersRepository {
     return { success: true, created: true, order: orderData };
   }
 
-  /** Called inside the reservation, accepted delivery review, or prescription approval transaction. */
-  public startReservedPreparation(order: Order) {
-    if (order.fulfillmentStatus !== 'CONFIRMADO' || order.deliveryReview?.status === 'PENDING') return;
+  private canStartReservedPreparation(order: Order, now: number) {
+    if (order.fulfillmentStatus !== 'CONFIRMADO' || order.deliveryReview?.status === 'PENDING') return false;
     const review = order.prescriptionReview?.status;
-    if (review === 'PENDIENTE_REVISION' || review === 'RECHAZADA' || (order.items.some(item => item.requiresPrescription) && review !== 'APROBADA')) return;
+    if (review === 'PENDIENTE_REVISION' || review === 'RECHAZADA' || (order.items.some(item => item.requiresPrescription) && review !== 'APROBADA')) return false;
+    if (order.deliveryMode !== 'PROGRAMADO') return true;
+    const startsAt = scheduledPreparationAt(order);
+    return startsAt !== null && now >= startsAt;
+  }
+
+  /** Advance reserved bookings from durable state, including after a worker restart. */
+  public startDueScheduledPreparation(now: number) {
+    const due = this.orders.filter(order => order.deliveryMode === 'PROGRAMADO' &&
+      order.transportConfirmation && this.canStartReservedPreparation(order, now));
+    if (due.length) {
+      this.transaction(() => {
+        for (const order of due) this.startReservedPreparation(order, now);
+      });
+    }
+  }
+
+  /** Called inside the reservation, accepted delivery review, or prescription approval transaction. */
+  public startReservedPreparation(order: Order, now = Date.now()) {
+    if (!this.canStartReservedPreparation(order, now)) return;
     const deliveries = order.childShipments?.length ? order.childShipments : [order];
-    const confirmedAt = order.timestamps.confirmedAt ?? new Date().toISOString();
+    const confirmedAt = order.timestamps.confirmedAt ?? new Date(now).toISOString();
     order.timestamps.confirmedAt = confirmedAt;
     for (const delivery of deliveries) {
       if (delivery.fulfillmentStatus !== 'CONFIRMADO') continue;
       delivery.timestamps.confirmedAt ??= confirmedAt;
       const result = this.transitionStatus(order.id, 'EN_ALISTAMIENTO', { role: 'SISTEMA' }, {
         shipmentId: 'shipmentId' in delivery ? delivery.shipmentId : undefined,
+        effectiveAt: now,
         reason: 'Inventario reservado en la sede. Alistamiento iniciado.',
       });
       if (!result.success) throw new Error(result.error);
@@ -551,7 +571,14 @@ export class OrdersRepository {
       (order.prescriptionReview?.status === 'PENDIENTE_REVISION' || order.prescriptionReview?.status === 'RECHAZADA')) {
       return { success: false, code: 409, error: 'La fórmula veterinaria requiere aprobación antes de preparar o despachar el pedido.' };
     }
-    const nowIso = new Date(options?.effectiveAt ?? Date.now()).toISOString();
+    const now = options?.effectiveAt ?? Date.now();
+    if (newStatus === 'EN_ALISTAMIENTO' && order.fulfillmentStatus === 'CONFIRMADO') {
+      const startsAt = scheduledPreparationAt(order);
+      if (startsAt !== null && now < startsAt) {
+        return { success: false, code: 409, error: 'El pedido programado sigue reservado para su franja. El alistamiento comienza a la hora prevista.' };
+      }
+    }
+    const nowIso = new Date(now).toISOString();
 
     // -------------------------------------------------------------
     if(order.isSplitOrder && order.childShipments?.length && !shipmentId) return {success:false,code:400,error:'Gestiona cada entrega por separado; el estado principal se calcula al completar todas.'};

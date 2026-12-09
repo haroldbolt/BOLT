@@ -1,7 +1,7 @@
 import type { ChildShipment, GPSTelemetry, Order, Store } from '../types';
 import type { DispatchRun } from '../types/dispatch';
 import type { CustomerTracking, CustomerTrackingCoordinates, CustomerTrackingTiming } from '../types/customerTracking';
-import { TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
+import { bookedDeliveryWindow, TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
 import { orderWarehouse, visibleWindow } from './orderViews';
 import { customerMayCancelDelivery, dispatchBlocksCancellation } from './orderCancellation';
 
@@ -38,20 +38,6 @@ function coordinates(point?: CustomerTrackingCoordinates | null): CustomerTracki
   return { lat: point.lat, lng: point.lng };
 }
 
-function bookedWindow(order: Order, startedAt: string) {
-  const slot = order.scheduledWindow;
-  if (!slot?.slotId || !/^\d{4}-\d{2}-\d{2}$/.test(slot.date) ||
-    !/^\d{2}:\d{2}$/.test(slot.startTime) || !/^\d{2}:\d{2}$/.test(slot.endTime)) return null;
-  const opening = dateMillis(`${slot.date}T${slot.startTime}:00-05:00`);
-  const closing = dateMillis(`${slot.date}T${slot.endTime}:00-05:00`);
-  if (!opening || !closing || closing <= opening || closing <= Date.parse(startedAt)) return null;
-  // Date.parse rolls certain impossible calendar dates into the following month.
-  const bogotaDate = new Date(opening - 5 * 60 * 60_000).toISOString().slice(0, 10);
-  if (bogotaDate !== slot.date) return null;
-  if (!order.transportConfirmation && dateMillis(order.originalPromiseWindow?.end) !== closing) return null;
-  return new Date(closing).toISOString();
-}
-
 export function buildTrackingTiming(order: Order, child: ChildShipment | undefined, now: number, run?: DispatchRun): CustomerTrackingTiming {
   const tracked = child ?? order;
   const selected = child ? child.parentOrderId === order.id : !(order.isSplitOrder || order.childShipments?.length || order.deliveryMode === 'TURBO_DIVIDIDO');
@@ -81,8 +67,11 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
   } else {
     timing.startedAt = isoDate(order.timestamps?.confirmedAt, now) ?? stages.confirmedAt;
     if (timing.startedAt && order.deliveryMode === 'PROGRAMADO') {
-      timing.dueAt = bookedWindow(order, timing.startedAt);
-      if (timing.dueAt) timing.source = 'BOOKED_WINDOW';
+      const window = bookedDeliveryWindow(order, Date.parse(timing.startedAt));
+      if (window) {
+        timing.dueAt = new Date(window.closesAt).toISOString();
+        timing.source = 'BOOKED_WINDOW';
+      }
     }
   }
   return timing;

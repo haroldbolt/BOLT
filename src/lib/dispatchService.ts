@@ -302,7 +302,7 @@ export class DispatchService {
         const replay = saved.id !== order.id || (guestSession && this.state.guestAccess?.grants[saved.id]?.length);
         if (guestSession && replay && !this.guestAccess.allows(saved.id, guestSession))
           throw new DispatchError(409, 'CHECKOUT_REVIEW_REQUIRED', 'Recupera el seguimiento privado de la compra.');
-        if (result.created) this.repo.startReservedPreparation(saved);
+        if (result.created) this.repo.startReservedPreparation(saved, this.now());
         this.registerOrder(saved);
         if (guestSession && !replay) this.guestAccess.grant(saved, guestSession, 'checkout');
       }
@@ -322,7 +322,7 @@ export class DispatchService {
       this.checkResult(result);
       Object.assign(order!,candidate,identity,{fulfillmentStatus:'CONFIRMADO',payment:{...candidate.payment,status:'PENDIENTE',transactionId:undefined},deliveryReview:{...review,status:'CONFIRMED',confirmedAt:new Date(this.now()).toISOString(),confirmedBy:actorId,customerAgreementReference,confirmationToken:candidate.transportConfirmation}});
       if(order!.childShipments) order!.childShipments.forEach((s,i)=>{s.assignmentId=`${order!.assignmentId}-${i+1}`;s.tripId=`${order!.tripId}-${i+1}`;s.statusHistory=[]});
-      this.repo.startReservedPreparation(order!);
+      this.repo.startReservedPreparation(order!, this.now());
       this.registerOrder(order!);
       this.event('DELIVERY_REVIEW_CONFIRMED',actorId,undefined,id);
       return {success:true,order:order!};
@@ -2040,6 +2040,7 @@ export class DispatchService {
   }
   async tick() {
     this.synchronizeOrders();
+    this.repo.startDueScheduledPreparation(this.now());
     if (this.cargoMapEnabled()) {
       this.cargoLocations.sweep(id => this.cargoCustody(this.state.runs[id]), this.now(), this.state.config.locationMaxAgeSeconds);
     }

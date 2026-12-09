@@ -58,7 +58,8 @@ async function assertPanels() {
         assert.equal(tracking.timing.startedAt, null);
         assert.equal(tracking.timing.dueAt, null);
       }
-      assert.equal(tracking.status, 'EN_ALISTAMIENTO');
+      assert.equal(tracking.status, mode === 'PROGRAMADO' ? 'CONFIRMADO' : 'EN_ALISTAMIENTO');
+      if (mode === 'PROGRAMADO') assert.equal(tracking.scheduledWindow?.slotId, recorded.scheduledWindow?.slotId);
     }
     const sales = await request<{summary: {collectedCOP: number}}>('/bolt-admin/sales?storeId=' + id, { token: admin });
     assert.equal(sales.summary.collectedCOP, 0);
@@ -97,7 +98,7 @@ try {
       let quote = await request<DeliveryQuote>('/delivery/quote', { body: quoteInput });
       let selected: ScheduledDeliveryWindow | undefined;
       if (mode === 'PROGRAMADO') {
-        selected = quote.scheduledSlots.find(slot => slot.availableCapacity > 0 && !slot.cutoffPassed);
+        selected = quote.scheduledSlots.filter(slot => slot.availableCapacity > 0 && !slot.cutoffPassed).at(-1);
         assert.ok(selected, id + ' sin franja verificada');
         quote = await request<DeliveryQuote>('/delivery/quote', { body: { ...quoteInput, scheduledWindow: selected } });
         assert.equal(quote.transportWindow?.slotId, selected.slotId);
@@ -121,7 +122,11 @@ try {
       assert.ok(order.guestAccessToken && order.purchaseCode);
       assert.equal(order.deliveryMode, mode);
       assert.equal(order.storeId, id);
-      assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
+      assert.equal(order.fulfillmentStatus, mode === 'PROGRAMADO' ? 'CONFIRMADO' : 'EN_ALISTAMIENTO');
+      if (selected) {
+        assert.equal(order.timestamps.prepStartedAt, undefined);
+        await request('/bolt-admin/orders/' + order.id + '/start-preparation', { token: admin, body: {}, status: 409 });
+      }
       assert.equal(order.scheduledWindow?.slotId, selected?.slotId);
       assert.equal(order.totals.total, quote.charges.total);
       assert.equal(order.payment.method, 'CASH_ON_DELIVERY');

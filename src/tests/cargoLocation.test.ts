@@ -95,6 +95,7 @@ function fixture(readStatus: () => Promise<ProviderResult>) {
     isSplitOrder:false, childShipments:undefined, fulfillmentStatus:'EN_CAMINO', deliveryMode:'TURBO'};
   state.runs[run.id] = run;
   const repo = {dispatchState: state, getOrderById: (id: string) => id === order.id ? order : undefined,
+    startDueScheduledPreparation: () => {},
     transaction: (fn: () => unknown) => fn()} as unknown as OrdersRepository;
   const provider: DispatchProvider = {id: active.providerId, name:'Cargo ficticio', simulation:false,
     capabilities:{quote:false,status:true,request:false,cancel:false,cashCollection:false},

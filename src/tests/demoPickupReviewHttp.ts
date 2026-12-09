@@ -36,8 +36,8 @@ async function checkout(app: Fixture, store: Store, mode: 'TURBO' | 'PROGRAMADO'
   const key = randomUUID();
   const order = await app.request<Order>('/orders', { key, body, status: 201 });
   assert.equal(order.storeId, store.id);
-  assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
-  assert.ok(order.timestamps.prepStartedAt);
+  assert.equal(order.fulfillmentStatus, mode === 'PROGRAMADO' ? 'CONFIRMADO' : 'EN_ALISTAMIENTO');
+  assert.equal(Boolean(order.timestamps.prepStartedAt), mode === 'TURBO');
   assert.equal(order.scheduledWindow?.slotId, slot?.slotId);
   assert.equal(order.id, (await app.request<Order>('/orders', { key, body })).id);
   assert.deepEqual(await reservations(app), { ...before, [store.id]: before[store.id] + quantity });
@@ -138,12 +138,14 @@ try {
   for (const store of testStores) {
     const scheduled = await checkout(app, store, 'PROGRAMADO');
     const before = await tracking(app, scheduled);
+    assert.equal(before.status, 'CONFIRMADO');
     assert.equal(before.timing.source, 'BOOKED_WINDOW');
     assert.ok(before.timing.dueAt);
     const path = '/bolt-admin/orders/' + scheduled.id;
-    await app.request(path + '/start-preparation', { token: admin, body: {} });
-    await app.request(path + '/ready-for-dispatch', { token: admin, body: {} });
+    await app.request(path + '/start-preparation', { token: admin, body: {}, status: 409 });
+    await app.request(path + '/ready-for-dispatch', { token: admin, body: {}, status: 409 });
     const after = await tracking(app, scheduled);
+    assert.equal(after.status, 'CONFIRMADO');
     assert.equal(after.timing.source, 'BOOKED_WINDOW');
     assert.equal(after.timing.dueAt, before.timing.dueAt);
     assert.equal(after.scheduledWindow?.slotId, scheduled.scheduledWindow?.slotId);
