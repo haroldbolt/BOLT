@@ -71,14 +71,16 @@ export function backendAuthorization(url: string | URL, token: string | null, or
   return headers;
 }
 
-/** Static PWAs keep receipt routes reloadable without a server path rewrite. */
+const customerViewPath = /^\/(?:pedidos|(?:pedido|confirmacion)\/[A-Za-z0-9_-]+)\/?$/;
+
+/** Static PWAs keep order views reloadable without a server path rewrite. */
 export function customerNavigationUrl(path: string, split = isBoltSplitDeployment()) {
-  if (!split || !/^\/(pedido|confirmacion)\/[A-Za-z0-9_-]+\/?$/.test(path)) return path;
+  if (!split || !customerViewPath.test(path)) return path;
   return '/?vista=' + encodeURIComponent(path);
 }
 export function customerNavigationPath(location: Pick<Location, 'pathname' | 'search'>) {
   const requested = new URLSearchParams(location.search).get('vista');
   return location.pathname === '/' && requested &&
-    /^\/(pedido|confirmacion)\/[A-Za-z0-9_-]+\/?$/.test(requested)
+    customerViewPath.test(requested)
       ? requested : location.pathname;
 }

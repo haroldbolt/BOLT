@@ -34,11 +34,12 @@ interface Props {
   destination: { name?: string; coordinates?: Coordinates | null };
   offline?: boolean;
   schematicOnly?: boolean;
+  initiallyExpanded?: boolean;
 }
 
 export function CargoTrackingView({ status, cargoLocation, locationMaxAgeSeconds, serverTime, origin, destination,
-  offline = false, schematicOnly = false }: Props) {
-  const [expanded, setExpanded] = useState(false);
+  offline = false, schematicOnly = false, initiallyExpanded = false }: Props) {
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const mapId = useId();
   const clock = useMemo(() => {
     const baseline = Date.parse(serverTime), start = performance.now(), wallTime = Date.now();

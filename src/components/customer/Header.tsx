@@ -40,6 +40,7 @@ interface HeaderProps {
   selectedScheduledWindow?: ScheduledDeliveryWindow | null;
   onOpenScheduledModal?: () => void;
   onOpenTour?: () => void;
+  onOpenFavorites: () => void;
   onOpenWishlist?: () => void;
   wishlistCollectionsCount?: number;
 }
@@ -93,6 +94,7 @@ export const Header: React.FC<HeaderProps> = ({
   selectedScheduledWindow,
   onOpenScheduledModal,
   onOpenTour,
+  onOpenFavorites,
   onOpenWishlist,
   wishlistCollectionsCount = 0,
 }) => {
@@ -154,7 +156,7 @@ export const Header: React.FC<HeaderProps> = ({
                   title="Ver pedido en curso" aria-label={`Ver pedidos en curso (${activeOrdersCount})`}
                 >
                   <Clock className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">En camino</span>
+                  <span className="hidden sm:inline">Pedidos</span>
                   <span className="turbo-header__count">
                     {activeOrdersCount}
                   </span>
@@ -249,7 +251,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </button>
 
                     <button
-                      onClick={() => { setShowAccountMenu(false); onSelectCategory('Todo'); }}
+                      onClick={() => { setShowAccountMenu(false); onOpenFavorites(); }}
                       className="w-full text-left px-4 py-2.5 hover:bg-slate-50 flex items-center gap-2.5 text-slate-700 font-semibold transition"
                     >
                       <Heart className="w-4 h-4 text-red-600" />

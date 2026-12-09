@@ -18,6 +18,7 @@ interface OrderTrackingProps {
   orderId: string;
   guestOnly?: boolean;
   adminView?: boolean;
+  embedded?: boolean;
   onBack: () => void;
   onViewSummary?: (order: Order) => void;
 }
@@ -84,7 +85,7 @@ export function OrderTracking(props: OrderTrackingProps) {
     {...props} customerScope={user?.id ?? null} />;
 }
 
-function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false, onViewSummary, customerScope }: OrderTrackingProps & { customerScope: string | null }) {
+function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false, embedded = false, onViewSummary, customerScope }: OrderTrackingProps & { customerScope: string | null }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -207,38 +208,40 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
     } finally { setCancelling(false); }
   };
 
-  const Container = adminView ? 'section' : 'main';
-  if (!order) return <Container className="min-h-screen bg-slate-50 p-6 text-slate-900">
+  const Container = adminView || embedded ? 'section' : 'main';
+  const Heading = embedded ? 'h2' : 'h1';
+  if (!order) return <Container className={embedded ? undefined : 'min-h-screen bg-slate-50 p-6 text-slate-900'}>
     <div className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-5">
-      <h1 className="text-lg font-bold">{adminView ? 'Seguimiento del pedido' : 'Seguimiento de tu pedido'}</h1>
+      <Heading className="text-lg font-bold">{adminView ? 'Seguimiento del pedido' : 'Seguimiento de tu pedido'}</Heading>
       <p className="mt-2 text-sm text-slate-600" role={loadError ? 'alert' : 'status'}>{offline
         ? 'Sin conexión. Vuelve a conectarte para consultar tu entrega.' : loadError || 'Cargando los detalles de tu entrega…'}</p>
       {(loadError || offline) && <div className="mt-3 flex flex-wrap gap-3 text-sm font-semibold text-red-700">
         <button type="button" onClick={() => void load(true)} className="min-h-11 underline">Reintentar</button>
         {!adminView && <a href="/recuperar-seguimiento" className="inline-flex min-h-11 items-center underline">Recuperar seguimiento privado</a>}
       </div>}
-      <button type="button" onClick={onBack} className="min-h-11 text-sm underline">Volver</button>
+      {!embedded && <button type="button" onClick={onBack} className="min-h-11 text-sm underline">Volver</button>}
     </div>
   </Container>;
 
-  if (!adminView && approvedDemo && !demoRunning) return <main className="min-h-dvh bg-slate-50 p-4 text-slate-950 sm:p-8">
+  if (!adminView && approvedDemo && !demoRunning) return <Container className={embedded ? undefined : 'min-h-dvh bg-slate-50 p-4 text-slate-950 sm:p-8'}>
     <section className="mx-auto max-w-xl space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
-      <div className="flex flex-wrap justify-between gap-2">
+      {!embedded && <div className="flex flex-wrap justify-between gap-2">
         <button type="button" onClick={onBack} className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-red-800">
           <ArrowLeft className="size-4" aria-hidden="true" /> Volver a BOLT</button>
         {onViewSummary && <button type="button" onClick={() => onViewSummary(order)} className="min-h-11 rounded-full border border-slate-200 px-3 text-sm font-bold">Resumen</button>}
-      </div>
+      </div>}
       <p className="text-sm font-semibold text-slate-600">Pedido {order.purchaseCode || order.orderNumber}</p>
-      <h1 className="text-2xl font-black">Recorrido de prueba aprobado</h1>
+      <Heading className="text-2xl font-black">Recorrido de prueba aprobado</Heading>
       <p className="text-sm text-slate-700">Sigue una recogida y un trayecto simulados de cuatro minutos. Cobro de la prueba: {formatCOP(0)}.</p>
       <button type="button" onClick={() => void startDemoTracking()} disabled={startingDemo || !tracking?.timing.serverTime}
         className="min-h-11 rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-50">
         {startingDemo ? 'Iniciando…' : 'Iniciar recorrido de prueba'}</button>
       {loadError && <p role="alert" className="text-sm text-red-800">{loadError}</p>}
     </section>
-  </main>;
+  </Container>;
 
   if (!adminView && !approvedDemo && (order.deliveryReview?.status === 'PENDING' || order.deliveryReview?.status === 'SIMULATED')) return <PendingDeliveryReceipt order={order} onBack={onBack}
+    embedded={embedded}
     onViewSummary={onViewSummary && (() => onViewSummary(order))}
     onRefresh={() => void load(true)} onCancel={() => void cancel()} cancelling={cancelling} error={cancelError} />;
 
@@ -270,11 +273,12 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
   const supportEmail = import.meta.env?.VITE_BOLT_SUPPORT_EMAIL || BUSINESS.email;
   const supportHref = /^\S+@\S+\.\S+$/.test(supportEmail) ? `mailto:${supportEmail}` : null;
 
-  return <Container className="min-h-dvh bg-slate-50 px-4 pb-10 pt-3 text-slate-950 sm:px-6">
+  return <Container className={embedded ? undefined : 'min-h-dvh bg-slate-50 px-4 pb-10 pt-3 text-slate-950 sm:px-6'}>
     <div className="mx-auto max-w-6xl">
-      <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <header className={`mb-3 flex flex-wrap items-center gap-2 ${embedded ? 'justify-end' : 'justify-between'}`}>
+        {!embedded &&
         <button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-sm font-semibold hover:bg-slate-100"
-          onClick={onBack}><ArrowLeft className="size-4" aria-hidden="true" /> {adminView ? 'Volver a BOLT Admin' : 'Volver a la tienda'}</button>
+          onClick={onBack}><ArrowLeft className="size-4" aria-hidden="true" /> {adminView ? 'Volver a BOLT Admin' : 'Volver a la tienda'}</button>}
         <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold">
           {onViewSummary && <button type="button" onClick={() => onViewSummary(order)} className="min-h-11 rounded-full border border-slate-200 bg-white px-3">Resumen</button>}
           {!adminView && supportHref && <a className="inline-flex min-h-11 items-center gap-2 rounded-full border border-slate-200 bg-white px-3" href={supportHref}>
@@ -291,9 +295,9 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
                 {order.demoCustomerCheckout ? 'Prueba sin cobro' : 'Simulación'}
               </span>}
             </div>
-            <h1 aria-live="polite" className="text-2xl font-black leading-tight tracking-tight sm:text-3xl">{approvedDemo
+            <Heading aria-live="polite" className="text-2xl font-black leading-tight tracking-tight sm:text-3xl">{approvedDemo
               ? done ? 'Recorrido de prueba completado' : 'Tu pedido de prueba está en camino'
-              : headings[status]}</h1>
+              : headings[status]}</Heading>
             {approvedDemo && <p className="mt-2 text-sm font-semibold text-slate-700">Cobro de la prueba: {formatCOP(0)}</p>}
             {dispatch?.code && shipments.length > 1 && <p className="mt-1 text-sm text-slate-600">Despacho {dispatch.code}</p>}
             <OrderDeliveryTime mode={mode} status={status} timing={timing} scheduledWindow={tracking?.scheduledWindow} now={now} />
@@ -337,6 +341,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
         <div className="min-w-0 space-y-4">
           {!tracking ? <p role="status" className="rounded-2xl bg-white p-4 text-sm">Consultando esta entrega…</p>
           : tracking.cargoLocation ? <CargoTrackingView key={child?.shipmentId ?? order.id} status={status} cargoLocation={tracking.cargoLocation}
+            initiallyExpanded={embedded}
             locationMaxAgeSeconds={tracking.locationMaxAgeSeconds} serverTime={tracking.timing.serverTime} offline={offline}
             origin={tracking.origin} destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking.destination.coordinates }} />
           : <DeliveryMap key={child?.shipmentId ?? order.id}

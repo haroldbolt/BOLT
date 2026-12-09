@@ -4,12 +4,14 @@ import {formatCOP} from '../../lib/formatters';
 
 const DeliveryMap = lazy(() => import('./LiveDeliveryMap').then(({ LiveDeliveryMap }) => ({ default: LiveDeliveryMap })));
 
-export function PendingDeliveryReceipt({order,onBack,onViewSummary,onRefresh,onCancel,cancelling,error}:{order:Order;onBack:()=>void;onViewSummary?:()=>void;onRefresh:()=>void;onCancel:()=>void;cancelling:boolean;error:string|null}) {
+export function PendingDeliveryReceipt({order,onBack,onViewSummary,onRefresh,onCancel,cancelling,error,embedded=false}:{order:Order;onBack:()=>void;onViewSummary?:()=>void;onRefresh:()=>void;onCancel:()=>void;cancelling:boolean;error:string|null;embedded?:boolean}) {
   const cancelled=order.fulfillmentStatus==='CANCELADO';
   const simulated=order.deliveryReview?.status==='SIMULATED';
-  return <main className="min-h-screen bg-slate-50 p-4 sm:p-8"><section className="max-w-xl mx-auto bg-white rounded-3xl border p-5 sm:p-8 space-y-5">
-    <button onClick={onBack} className="min-h-11 text-red-700 font-bold">← Volver a BOLT</button>
-    <h1 className="text-2xl font-black text-slate-900">{simulated?'Entrega simulada completada':cancelled?'Solicitud cancelada':'Solicitud recibida'}</h1>
+  const Container = embedded ? 'section' : 'main';
+  const Heading = embedded ? 'h2' : 'h1';
+  return <Container className={embedded ? undefined : 'min-h-screen bg-slate-50 p-4 sm:p-8'}><div className="max-w-xl mx-auto bg-white rounded-3xl border p-5 sm:p-8 space-y-5">
+    {!embedded && <button onClick={onBack} className="min-h-11 text-red-700 font-bold">← Volver a BOLT</button>}
+    <Heading className="text-2xl font-black text-slate-900">{simulated?'Entrega simulada completada':cancelled?'Solicitud cancelada':'Solicitud recibida'}</Heading>
     <p className="font-bold">{order.purchaseCode||order.orderNumber}</p>
     {onViewSummary && <button type="button" onClick={onViewSummary} className="min-h-11 font-semibold text-red-700 underline">Resumen</button>}
     <div role="status" className="rounded-2xl bg-amber-50 p-4 text-sm">
@@ -27,5 +29,5 @@ export function PendingDeliveryReceipt({order,onBack,onViewSummary,onRefresh,onC
     <p className="flex justify-between font-bold"><span>Subtotal de productos</span><span>{formatCOP(order.totals.subtotal)}</span></p>
     {!cancelled&&!simulated&&<><p className="text-sm text-slate-600">Envío, total final y horario: pendientes de tu aceptación. Puedes consultar aquí la actualización o cancelar tu solicitud.</p><button onClick={onRefresh} className="min-h-11 px-5 rounded-xl bg-red-600 text-white font-bold">Actualizar seguimiento</button><button onClick={onCancel} disabled={cancelling} className="block min-h-11 underline text-slate-600">{cancelling?'Cancelando…':'Cancelar solicitud'}</button></>}
     {error&&<p role="alert" className="text-red-700">{error}</p>}
-  </section></main>;
+  </div></Container>;
 }

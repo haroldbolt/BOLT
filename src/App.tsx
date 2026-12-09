@@ -21,6 +21,7 @@ import { saleVariant, salesCatalog } from './lib/variantCommerce';
 import { useGuestCart } from './components/customer/useGuestCart';
 import { productReference, readCartReference, resolveGuestCart, type CartReference } from './lib/guestCart';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { Header } from './components/customer/Header';
 import { BoltLoading, BoltReadyStrike } from './components/common/BoltLoading';
 import { CampaignBanner } from './components/customer/CampaignBanner';
@@ -29,7 +30,8 @@ import { ProductPhotoSearch } from './components/customer/ProductPhotoSearch';
 import { CategoryCollageCard } from './components/customer/CategoryCollageCard';
 import { FarmaciaView } from './components/customer/FarmaciaView';
 import { ProductDetailModal } from './components/customer/ProductDetailModal';
-import { FloatingNav, CustomerNavTab } from './components/customer/FloatingNav';
+import { FloatingNav, type CustomerDestination, type CustomerNavTab } from './components/customer/FloatingNav';
+import { CustomerOrdersPage } from './components/customer/CustomerOrdersPage';
 import { CartDrawer } from './components/customer/CartDrawer';
 import { CheckoutModal } from './components/customer/CheckoutModal';
 import { OrderConfirmationPage } from './components/customer/OrderConfirmationPage';
@@ -53,6 +55,9 @@ import { DeliveryQuote, LatLng } from './lib/deliveryService';
 import { INITIAL_PRODUCTS, INITIAL_STORES } from './data/seedData';
 import { api } from './lib/api';
 import { pushService } from './lib/notifications';
+
+const EMPTY_ORDERS: Order[] = [];
+
 export default function App() {
   const customerSession=useCustomer();
   const customerStorage=customerSession.storage;
@@ -60,6 +65,7 @@ export default function App() {
   // Navigation / Routing
   const [currentPath, setCurrentPath] = useState<string>(() => customerNavigationPath(window.location));
   const checkoutPage = /^\/checkout\/?$/.test(currentPath);
+  const ordersPage = /^\/pedidos\/?$/.test(currentPath);
   const [directPurchase, setDirectPurchase] = useState(() => readCartReference(window.history.state?.directPurchase));
   const orderRoute = currentPath.match(/^\/(?:pedido|confirmacion)\/([a-zA-Z0-9_-]+)\/?$/);
   const [photoNotice, setPhotoNotice] = useState<{ orderId: string; message: string } | null>(null);
@@ -81,11 +87,16 @@ export default function App() {
   const [stores, setStores] = useState<Store[]>(() => isBoltSplitDeployment() ? [] : INITIAL_STORES.filter(store => store.isActive));
   const [products, setProducts] = useState<Product[]>(() => isBoltSplitDeployment() ? [] : INITIAL_PRODUCTS);
   const orderScope = customerSession.user?.id ?? null;
-  const [orderHistory, setOrderHistory] = useState<{ scope: string | null; orders: Order[] }>({ scope: null, orders: [] });
-  const orders = orderHistory.scope === orderScope ? orderHistory.orders : [];
-  useDeliveryNotifications(orders, orderScope, orderRoute?.[1] ?? null,
-    currentPath === '/' || checkoutPage || !!orderRoute);
-  const [historyError, setHistoryError] = useState('');
+  const [orderHistory, setOrderHistory] = useState<{ scope: string | null; orders: Order[]; error?: string } | null>(null);
+  const currentHistory = orderHistory?.scope === orderScope ? orderHistory : null;
+  const orders = currentHistory?.orders ?? EMPTY_ORDERS;
+  const activeOrders = useMemo(() => orders.filter(order =>
+    order.fulfillmentStatus !== 'ENTREGADO' && order.fulfillmentStatus !== 'CANCELADO',
+  ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [orders]);
+  const [selectedOrderId, setSelectedOrderId] = useState<string>();
+  const activeOrderId = activeOrders.find(order => order.id === selectedOrderId)?.id ?? activeOrders[0]?.id;
+  useDeliveryNotifications(orders, orderScope, (ordersPage ? activeOrderId : orderRoute?.[1]) ?? null,
+    currentPath === '/' || checkoutPage || ordersPage || !!orderRoute);
   const [historyAttempt, setHistoryAttempt] = useState(0);
   const [customerDemoCheckoutEnabled, setCustomerDemoCheckoutEnabled] = useState(false);
   useEffect(() => {
@@ -182,10 +193,6 @@ export default function App() {
     });
     return set;
   }, [wishlistCollections]);
-
-  const totalWishlistItemsCount = useMemo(() => {
-    return wishlistProductIds.size;
-  }, [wishlistProductIds]);
 
   const handleOpenSaveToWishlist = (product: Product) => {
     setSaveModalProduct(product);
@@ -299,7 +306,6 @@ export default function App() {
   }, []);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false);
-  const [orderHistoryInitialTab, setOrderHistoryInitialTab] = useState<'history' | 'profile'>('history');
   const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(() => pushService.getUnreadCount());
 
@@ -399,8 +405,50 @@ export default function App() {
     else window.history.pushState(state, '', customerNavigationUrl(path));
     setDirectPurchase(purchase);
     setCurrentPath(path);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'instant' });
   };
+
+  function openCustomerProfile() {
+    if (customerSession.user) window.location.assign('/cuenta');
+    else setAccountAccess(customerSession.config?.registrationEnabled ? 'register' : 'login');
+  }
+
+  function openOrders() {
+    if (!ordersPage) navigateTo('/pedidos');
+  }
+
+  function selectCatalogTab(tab: CustomerNavTab) {
+    setCurrentTab(tab);
+    setSelectedCategory('Todo');
+    setSelectedBrandId(null);
+    setSearchQuery('');
+    setProductFilters(INITIAL_FILTER_STATE);
+    if (ordersPage) navigateTo('/');
+    else window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function navigateCustomerMenu(destination: CustomerDestination) {
+    switch (destination) {
+      case 'inicio':
+        selectCatalogTab('turbo');
+        break;
+      case 'buscar':
+        // Mount the input before focus so Safari can open the keyboard on the original tap.
+        if (ordersPage) flushSync(() => navigateTo('/'));
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        document.getElementById('catalog-text-search')?.focus({ preventScroll: true });
+        break;
+      case 'pedidos':
+        openOrders();
+        break;
+      case 'ofertas':
+        selectCatalogTab('ofertas');
+        break;
+      case 'cuenta':
+        openCustomerProfile();
+        break;
+    }
+  }
 
   useEffect(() => {
     const onPopState = () => {
@@ -444,17 +492,17 @@ export default function App() {
     let generation = 0;
     const reload = () => {
       const version = ++generation;
-      if (isOrderHistoryOpen && firstPartySessions()) setOrderHistory({ scope: orderScope, orders: [] });
+      if (isOrderHistoryOpen && !ordersPage && firstPartySessions()) setOrderHistory(null);
       api.getCustomerOrders(!!orderScope).then(loaded => {
-        if (generation === version) { setOrderHistory({ scope: orderScope, orders: loaded }); setHistoryError(''); }
+        if (generation === version) setOrderHistory({ scope: orderScope, orders: loaded });
       }).catch(() => {
-        if (generation === version) { setOrderHistory({ scope: orderScope, orders: [] }); setHistoryError('No pudimos consultar tu historial de pedidos.'); }
+        if (generation === version) setOrderHistory({ scope: orderScope, orders: [], error: 'No pudimos consultar tus pedidos.' });
       });
     };
     reload();
-    if (isOrderHistoryOpen) window.addEventListener('focus', reload);
+    if (isOrderHistoryOpen || ordersPage) window.addEventListener('focus', reload);
     return () => { generation++; window.removeEventListener('focus', reload); };
-  }, [currentPath, isOrderHistoryOpen, orderScope, historyAttempt]);
+  }, [currentPath, isOrderHistoryOpen, ordersPage, orderScope, historyAttempt]);
 
   const invalidateDestination = () => {
     ++deliveryRequest.current;
@@ -612,11 +660,6 @@ export default function App() {
     setIsCartOpen(true);
   };
 
-  // Active customer orders
-  const activeOrders = useMemo(() => {
-    return orders.filter(o => o.fulfillmentStatus !== 'ENTREGADO' && o.fulfillmentStatus !== 'CANCELADO');
-  }, [orders]);
-
   const browsingProducts=useMemo(()=>customerCatalog(products,currentStore),[products,currentStore]);
   const brandEntries=useMemo(()=>catalogBrands(browsingProducts),[browsingProducts]);
   const selectedBrand=brandEntries.find(entry=>entry.id===selectedBrandId);
@@ -717,14 +760,14 @@ export default function App() {
   // -------------------------------------------------------------
   // RENDER: MAIN CUSTOMER SHOPPING EXPERIENCE (/)
   // -------------------------------------------------------------
-  if (catalogLoading && cartCatalog === null && document.documentElement.dataset.boltSurface === 'cliente') {
+  if (!ordersPage && catalogLoading && cartCatalog === null && document.documentElement.dataset.boltSurface === 'cliente') {
     return <BoltLoading />;
   }
   return (
     <PresentationProvider deliveryQuote={deliveryQuote} quantities={cartQuantities} request={{destination:{address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},items:deliveryItems.map(i=>({productId:i.product.id,quantity:i.quantity})),requestedMode:selectedDeliveryMode,scheduledWindow:selectedDeliveryMode==='PROGRAMADO' ? selectedScheduledWindow || undefined : undefined}}>
-    <div className="min-h-screen bg-[#F8F9FA] text-slate-900 pb-28">
+    <div className="min-h-screen bg-[#F8F9FA] pb-[calc(8rem+var(--safe-bottom))] text-slate-900">
       {showStartupStrike && <BoltReadyStrike onComplete={() => setShowStartupStrike(false)} />}
-      {webMapIssue && !isAddressModalOpen && (
+      {webMapIssue && !ordersPage && !isAddressModalOpen && (
         <div role="status" className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           El mapa no está disponible en esta página. Puedes escribir y seleccionar tu dirección de entrega.
         </div>
@@ -756,6 +799,10 @@ export default function App() {
             navigateTo('/pedido/' + encodeURIComponent(order.id), true);
           }}
         />
+      ) : ordersPage ? (
+        <CustomerOrdersPage activeOrders={activeOrders} activeOrderId={activeOrderId} onSelectOrder={setSelectedOrderId} loading={!currentHistory}
+          error={currentHistory?.error} onRetry={() => setHistoryAttempt(n => n + 1)}
+          onOpenHistory={() => setIsOrderHistoryOpen(true)} onContinueShopping={() => selectCatalogTab('turbo')} />
       ) : <>
       {/* Header */}
       <Header
@@ -772,16 +819,9 @@ export default function App() {
         onSearchChange={changeSearch}
         onOpenPhotoSearch={cartCatalog && !catalogError ? () => setIsPhotoSearchOpen(true) : undefined}
         activeOrdersCount={activeOrders.length}
-        onOpenActiveOrders={() => {
-          if (activeOrders.length > 0) {
-            navigateTo(`/pedido/${activeOrders[0].id}`);
-          }
-        }}
-        onOpenOrderHistory={() => {
-          setOrderHistoryInitialTab('history');
-          setIsOrderHistoryOpen(true);
-        }}
-        onOpenProfile={() => customerSession.user ? window.location.assign('/cuenta') : setAccountAccess(customerSession.config?.registrationEnabled ? 'register' : 'login')}
+        onOpenActiveOrders={openOrders}
+        onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
+        onOpenProfile={openCustomerProfile}
         onOpenNotifications={() => setIsNotificationCenterOpen(true)}
         unreadNotificationsCount={unreadNotificationsCount}
         totalOrdersCount={orders.length}
@@ -798,10 +838,8 @@ export default function App() {
         selectedScheduledWindow={headerScheduledWindow}
         onOpenScheduledModal={canScheduleBasket ? () => setIsScheduledModalOpen(true) : undefined}
         onOpenTour={handleRestartTour}
-        onOpenWishlist={() => {
-          setCurrentTab('deseos');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
+        onOpenFavorites={() => selectCatalogTab('favoritos')}
+        onOpenWishlist={() => selectCatalogTab('deseos')}
         wishlistCollectionsCount={wishlistCollections.length}
       />
       {customerDemoCheckoutEnabled && <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
@@ -1185,10 +1223,7 @@ export default function App() {
                     </h3>
                   </div>
                   <button
-                    onClick={() => {
-                      setOrderHistoryInitialTab('history');
-                      setIsOrderHistoryOpen(true);
-                    }}
+                    onClick={() => setIsOrderHistoryOpen(true)}
                     className="text-xs bg-red-50 hover:bg-red-100 text-red-700 px-3 py-1 rounded-full font-bold transition flex items-center gap-1"
                   >
                     <span>Ver historial</span>
@@ -1435,11 +1470,13 @@ export default function App() {
         isOpen={isOrderHistoryOpen}
         onClose={() => setIsOrderHistoryOpen(false)}
         orders={orders}
-        error={historyError} retry={() => setHistoryAttempt(n => n+1)}
+        error={currentHistory?.error} retry={() => setHistoryAttempt(n => n+1)}
         products={products}
-        onViewOrderTracking={(orderId) => navigateTo(`/pedido/${orderId}`)}
+        onViewOrderTracking={(orderId) => {
+          setIsOrderHistoryOpen(false);
+          navigateTo(`/pedido/${encodeURIComponent(orderId)}`);
+        }}
         onReorder={handleReorder}
-        initialTab={orderHistoryInitialTab}
       />
 
       {/* Push Notification Real-Time Toast Banner */}
@@ -1455,24 +1492,14 @@ export default function App() {
         onNavigateToOrder={(orderId) => navigateTo(`/pedido/${orderId}`)}
       />
 
-      {/* Floating 5-Destination Bottom Navigation Bar + Circular Search */}
       {!checkoutPage && <FloatingNav
-        currentTab={currentTab}
-        onSelectTab={(tab) => {
-          setCurrentTab(tab);
-          setSearchQuery('');
-          if (tab === 'turbo') setSelectedCategory('Todo');
-        }}
-        onTriggerSearch={() => {
-          const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-          window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
-          document.getElementById('catalog-text-search')?.focus({ preventScroll: true });
-        }}
+        destination={ordersPage ? 'pedidos' : hasSearch ? 'buscar' : currentTab === 'ofertas' ? 'ofertas' : 'inicio'}
+        onNavigate={navigateCustomerMenu}
+        activeOrdersCount={activeOrders.length}
         cartLineCount={cartReferences.length}
         cartTotal={cartTotal}
         cartTotalPending={!!cartBlockReason}
         onOpenCart={() => setIsCartOpen(true)}
-        wishlistCount={totalWishlistItemsCount}
       />}
 
       {/* Save to Wishlist Modal */}
@@ -1487,7 +1514,7 @@ export default function App() {
 
       {/* Guided Onboarding Coach Mark Tour */}
       <CoachMarkTour
-        isOpen={!checkoutPage && isTourOpen}
+        isOpen={!checkoutPage && !ordersPage && isTourOpen}
         onClose={handleDismissTour}
         onComplete={handleDismissTour}
       />

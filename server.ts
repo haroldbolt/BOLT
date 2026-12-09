@@ -246,7 +246,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   });
   monitoring.observeDispatchEvents(ordersRepository.dispatchState.events);
   app.disable('x-powered-by');
-  app.use(['/admin', '/operacion', '/conductor', '/pedido', '/confirmacion', '/cuenta', '/recuperar-seguimiento', '/simulacion'], (_req, res, next) => {
+  app.use(['/admin', '/operacion', '/conductor', '/pedido', '/pedidos', '/confirmacion', '/cuenta', '/recuperar-seguimiento', '/simulacion'], (_req, res, next) => {
     res.set('Cache-Control', privateResponse);
     next();
   });
