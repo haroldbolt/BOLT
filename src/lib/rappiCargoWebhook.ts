@@ -2,8 +2,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import express, { type Express } from 'express';
 import type { DispatchService } from './dispatchService';
 import { normalizeRappiCargoStatus } from './rappiCargoProvider';
+import { rappiCargoWebhookPath } from './panelSessionRoutes.mjs';
 
-const path = '/api/v1/webhooks/rappi-cargo';
 const tokenHeader = 'x-bolt-cargo-token';
 const digest = (secret: string) => createHash('sha256').update(secret).digest();
 
@@ -11,7 +11,7 @@ export function mountRappiCargoWebhook(app: Express, dispatch: DispatchService, 
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(secret)) throw Error('Configura un secreto privado válido para el webhook de Rappi Cargo.');
   const expected = digest(secret);
   const readJson = express.json({ limit: '512kb' });
-  app.post(path, (req, res, next) => {
+  app.post(rappiCargoWebhookPath, (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const token = req.get(tokenHeader);
     if (!token || !timingSafeEqual(expected, digest(token))) return res.status(401).end();

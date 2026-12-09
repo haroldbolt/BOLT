@@ -114,6 +114,10 @@ test('R5 exposes the policy, binds writes to the HTTPS origin and isolates split
     assert.equal((await call('/api/v1/orders/example',{...forPanel(staff),'X-Bolt-Actor':'staff'})).status,200);
     assert.equal((await call('/api/v1/orders/example',forPanel(staff))).status,404);
     assert.equal((await call('/api/customer/orders/example/link',forPanel(canonical),'POST')).status,200);
+    const cargoCallback = '/api/v1/webhooks/rappi-cargo';
+    const serviceRequest = { Host: new URL(canonical).host, 'X-Forwarded-Proto': 'https' };
+    assert.equal((await call(cargoCallback, serviceRequest, 'POST')).status, 200);
+    assert.equal((await call(cargoCallback, { ...serviceRequest, Host: new URL(staff).host }, 'POST')).status, 404);
     for (const headers of [
       {...forPanel(canonical),Origin:'https://old-pwa.example.test'},
       {...forPanel(canonical),Origin:'null'},

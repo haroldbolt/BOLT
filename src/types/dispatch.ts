@@ -60,6 +60,7 @@ export interface ExternalRequest {
   reference?: string;
   cargoOrderId?: string;
   cargoUpdatedAt?: number;
+  cargoArrivalReportedAt?: number;
   status:
     | "REQUESTING"
     | "UNKNOWN"
@@ -150,6 +151,7 @@ export interface DispatchStageOutbox {
   events: Record<string, DispatchStageEvent | null>;
 }
 export interface DispatchState {
+  deliveryPush?: import("../lib/deliveryWebPush").DeliveryPushState;
   demoStageOutbox?: DispatchStageOutbox;
   guestAccess?: import("../lib/guestOrderAccess").GuestOrderState;
   recoveries?: Record<string, import("../lib/trackingRecovery").RecoveryCase>;

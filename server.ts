@@ -8,6 +8,7 @@ import { acceptsDemoOrigin } from './src/lib/demoOrigin';
 import { pilotScope } from './src/lib/pilotScope';
 import { configureRappiCargo } from './src/lib/rappiCargoConfig';
 import { mountRappiCargoWebhook } from './src/lib/rappiCargoWebhook';
+import { deliveryPushConfig, DeliveryWebPush, mountDeliveryWebPush, sendDeliveryPush } from './src/lib/deliveryWebPush';
 import { providerShipment } from './src/lib/dispatchProviders';
 import { adminEntry, adminEntryPath } from './deployment/admin-entry.mjs';
 import { mountCustomerAccounts } from './src/customer/routes';
@@ -157,6 +158,7 @@ function currentSalesProducts(): Product[] {
 const transportRepository = new TransportRepository();
 const simulationProvider=isDispatchSimulation?new LocalSimulationProvider(()=>transportRepository.read().config.vehicles[0]):undefined;
 const rappiCargo = pilot && !ownFleetOnly && !isDispatchSimulation ? configureRappiCargo(process.env, pilot.storeIds) : undefined;
+const webPushConfig = rappiCargo && deliveryPushConfig(process.env);
 const pilotCheckoutHeld = !!pilot && (process.env.BOLT_PILOT_CHECKOUT_ENABLED !== '1' || (!ownFleetOnly && !rappiCargo));
 const dispatchService = new DispatchService({
   repo: ordersRepository,
@@ -168,6 +170,7 @@ const dispatchService = new DispatchService({
   externalBudgetCOP: rappiCargo?.externalBudgetCOP,
   ownFleetOnly,
   cargoOnly,
+  cargoPushTracking: !!webPushConfig,
   holdDispatch: order => (isDispatchSimulation && isCashReviewOrder(order)) || (isBoltAdminDemoOrder(order) && !customerDemoDispatch?.isStarting(order.id)),
   simulationVehicle: order => isDemoCashCheckoutOrder(order) ? cashDemoVehicle : boltCustomerDemoVehicle(order),
   isSimulationDriver: id => id === cashDemoDriverId || isBoltCustomerDemoDriver(id),
@@ -427,6 +430,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   else app.get('/api/v1/simulation',(_q,res)=>res.json({enabled:false}));
   app.use('/api/v1/operations',requireAdminAuth);
   mountOrderAccess(app,dispatchService,token=>adminAuthService.verifySession(token),customerAccounts.authorizeOrder);
+  const deliveryPush = webPushConfig && new DeliveryWebPush(ordersRepository,
+    (run, order) => dispatchService.cargoLocationForRun(run, order), sendDeliveryPush(webPushConfig));
+  if (deliveryPush && webPushConfig) mountDeliveryWebPush(app, deliveryPush, webPushConfig);
   mountEntrancePhotos(app,ordersRepository,dispatchService,path.join(process.env.BOLT_DATA_DIR || path.join(process.cwd(),'src/data'),'private-entrance-photos'));
   // The worker searches only after preparation and reconciles existing reservations by their durable reference.
   let dispatchTickRunning=false;
@@ -1850,6 +1856,11 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     console.log(`Bolt Pets Authoritative Full-Stack Server running on port ${PORT}`);
   });
   if (stopStageWebhook) server.once('close', stopStageWebhook);
+  if (deliveryPush) {
+    const pushTimer = setInterval(() => void deliveryPush.tick().catch(() => monitoring.workerFailure('dispatch')), 1000);
+    pushTimer.unref();
+    server.once('close', () => clearInterval(pushTimer));
+  }
   return server;
 }
 

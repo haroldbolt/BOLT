@@ -7,6 +7,7 @@ import { BUSINESS } from '../../customer/legal';
 import { useCustomer } from '../../customer/client';
 import { api } from '../../lib/api';
 import { OrderDeliveryTime } from './OrderDeliveryTime';
+import { DeliveryPushButton } from './DeliveryPushButton';
 import { formatCOP, formatTimeBogota } from '../../lib/formatters';
 import { pushService } from '../../lib/notifications';
 import { CargoTrackingView, DeliveryMap } from './CargoTrackingView';
@@ -323,6 +324,8 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
             {approvedDemo && <p className="mt-2 text-sm font-semibold text-slate-700">Cobro de la prueba: {formatCOP(0)}</p>}
             {dispatch?.code && shipments.length > 1 && <p className="mt-1 text-sm text-slate-600">Despacho {dispatch.code}</p>}
             <OrderDeliveryTime mode={mode} status={status} timing={timing} scheduledWindow={tracking?.scheduledWindow} now={now} />
+            {!adminView && !approvedDemo && !order.demoCustomerCheckout && !tracking?.simulation && !terminal &&
+              <DeliveryPushButton orderId={order.id} />}
             {approvedDemo && done && <button type="button" onClick={() => void startDemoTracking()} disabled={startingDemo}
               className="mt-3 min-h-11 rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-50">
               {startingDemo ? 'Iniciando…' : 'Repetir recorrido de prueba'}</button>}

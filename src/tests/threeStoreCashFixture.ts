@@ -14,6 +14,7 @@ import { WAREHOUSES } from '../data/warehouseConfig';
 import { FulfillmentStorage } from '../lib/fulfillmentStorage';
 import { newDispatchState } from '../types/dispatch';
 import type { Product } from '../types';
+import type { DeliveryPushConfig } from '../lib/deliveryWebPush';
 import { fixtureConfig, fixtureDrivers, fixtureProduct } from './transportFixtures';
 
 export const testSku = 'RDI-EFECTIVO-1KG';
@@ -30,7 +31,10 @@ const source = fileURLToPath(new URL('../../', import.meta.url));
 type RequestOptions = { method?: string; body?: unknown; token?: string; key?: string; guest?: string; status?: number };
 
 /** Empty temporary installation using the Express checkout and real auth, without demo orders or dispatch shortcuts. */
-export async function createThreeStoreCashFixture(options: { respondAsCargo?: boolean; cargoWebhookSecret?: string; simulation?: boolean; ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[] } = {}) {
+export async function createThreeStoreCashFixture(options: {
+  respondAsCargo?: boolean; cargoWebhookSecret?: string; webPush?: DeliveryPushConfig; simulation?: boolean;
+  ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[];
+} = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
   await once(socket, 'listening');
@@ -43,6 +47,7 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
   const localData = path.join(runtime, 'src/data');
   const egressLog = path.join(runtime, 'egress.log');
   const cargoLog = path.join(runtime, 'cargo-fixture.log');
+  const pushLog = path.join(runtime, 'push-fixture.log');
   const fleet = testStores.flatMap(store => fixtureDrivers.filter(driver =>
     driver.id === 'SIM-' + store.id + '-1' || (options.splitSuba && store.id === 'HUB_SUBA' && driver.id === 'SIM-HUB_SUBA-2'),
   ).map(driver => ({ store, driver })));
@@ -93,6 +98,10 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
         ...(options.simulation ? { BOLT_DISPATCH_SIMULATION: '1' } : { BOLT_PILOT_STORE_IDS: storeIds.join(',') }),
         ...(options.respondAsCargo && { BOLT_TEST_CARGO_LOG: cargoLog, BOLT_CARGO_TRACKING_MAP_ENABLED: '1' }),
         ...(options.cargoWebhookSecret && { BOLT_RAPPI_CARGO_WEBHOOK_SECRET: options.cargoWebhookSecret }),
+        ...(options.webPush && {
+          BOLT_TEST_PUSH_LOG: pushLog, BOLT_WEB_PUSH_SUBJECT: options.webPush.subject,
+          BOLT_WEB_PUSH_PUBLIC_KEY: options.webPush.publicKey, BOLT_WEB_PUSH_PRIVATE_KEY: options.webPush.privateKey,
+        }),
         ...staffFixture?.env,
         ...(!options.simulation && options.ownFleetOnly && { BOLT_PILOT_OWN_FLEET_ONLY: '1' }),
         ...(!options.simulation && options.cargoOnly && { BOLT_PILOT_CARGO_ONLY: '1' }),
@@ -139,6 +148,9 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
   function cargoCalls(): { operation: string; reference?: string }[] {
     return fs.existsSync(cargoLog) ? fs.readFileSync(cargoLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   }
+  function pushCalls(): { encrypted: boolean; authenticated: boolean; topic: string; ttl: number }[] {
+    return fs.existsSync(pushLog) ? fs.readFileSync(pushLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  }
   function setCargoStatus(response: Record<string, unknown>) {
     assert.ok(options.respondAsCargo);
     fs.writeFileSync(cargoLog + '.status.json', JSON.stringify(response));
@@ -173,6 +185,6 @@ export async function createThreeStoreCashFixture(options: { respondAsCargo?: bo
       }
     }
     fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts }));
-    return { origin, adminCredentials, start, stop, request, login, registerFleet, driverTokens, cargoCalls, setCargoStatus, verifyNoEgress, dispose };
+    return { origin, adminCredentials, start, stop, request, login, registerFleet, driverTokens, cargoCalls, pushCalls, setCargoStatus, verifyNoEgress, dispose };
   } catch (error) { await dispose(); throw error; }
 }

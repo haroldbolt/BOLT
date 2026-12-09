@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { generateVAPIDKeys } from 'web-push';
 import type { AdminOrder } from '../components/admin-next/adminClient';
 import type { DeliveryQuote } from '../lib/deliveryService';
 import type { Order } from '../types';
@@ -9,7 +10,8 @@ import type { DispatchRun } from '../types/dispatch';
 import { createThreeStoreCashFixture, testPrice, testSku, testStores } from './threeStoreCashFixture';
 
 const secret = randomBytes(32).toString('hex');
-const fixture = await createThreeStoreCashFixture({ respondAsCargo: true, cargoOnly: true, cargoWebhookSecret: secret });
+const webPush = { ...generateVAPIDKeys(), subject: 'mailto:prueba@rdi.invalid' };
+const fixture = await createThreeStoreCashFixture({ respondAsCargo: true, cargoOnly: true, cargoWebhookSecret: secret, webPush });
 const controller = new AbortController();
 const suba = testStores.find(store => store.id === 'HUB_SUBA')!;
 
@@ -30,6 +32,16 @@ async function expectUpdate(reader: ReadableStreamDefaultReader<string>) {
   }
 }
 
+async function expectPush(count: number) {
+  for (let attempt = 0; attempt < 40 && fixture.pushCalls().length < count; attempt++) await delay(100);
+  const calls = fixture.pushCalls();
+  assert.equal(calls.length, count);
+  const alert = calls.at(-1)!;
+  assert.equal(alert.encrypted, true);
+  assert.equal(alert.authenticated, true);
+  return alert;
+}
+
 try {
   await fixture.start(true);
   let token = await fixture.login();
@@ -47,6 +59,21 @@ try {
     },
   });
   assert.ok(order.guestAccessToken);
+  const pushRoute = '/orders/' + order.id + '/delivery-push';
+  const key = await fixture.request<{ publicKey: string }>(pushRoute, { guest: order.guestAccessToken });
+  assert.deepEqual(key, { publicKey: webPush.publicKey });
+  const point = createECDH('prime256v1');
+  const subscription = {
+    endpoint: 'https://fcm.googleapis.com/fcm/send/bolt-fixture',
+    keys: { p256dh: point.generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+  };
+  await fixture.request(pushRoute, { body: subscription, status: 403 });
+  await fixture.request(pushRoute, { guest: order.guestAccessToken, status: 409,
+    body: { ...subscription, endpoint: 'https://localhost/fixture' } });
+  const enrolled = await fetch(fixture.origin + '/api/v1' + pushRoute, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Order-Token': order.guestAccessToken },
+    body: JSON.stringify(subscription) });
+  assert.equal(enrolled.status, 204);
   const readRun = async () => {
     const { orders } = await fixture.request<{ orders: { id: string; dispatches: DispatchRun[] }[] }>('/admin/dispatch', { token });
     return orders.find(entry => entry.id === order.id)!.dispatches[0];
@@ -101,6 +128,18 @@ try {
   assert.equal((await adminOrder()).timing?.startedAt, pickupAt);
   const pin = clocked.secretDeliveryCode;
   assert.ok(pin);
+  const approach = (eta: number) => ({
+    ...pickup, current_eta: eta,
+    storeKeeper: { ...pickup.storeKeeper, lat: 4.74, lng: -74.07, timestamp: new Date().toISOString() },
+  });
+  await send(approach(3));
+  assert.equal((await tracking()).cargoLocation?.etaMinutes, 3);
+  assert.ok((await expectPush(1)).ttl <= 45);
+  await send(approach(1));
+  assert.ok((await expectPush(2)).ttl <= 30);
+  await send({ ...pickup, state: 'arrive' });
+  assert.ok((await expectPush(3)).ttl <= 120);
+  assert.ok((await tracking()).cargoMilestones?.arrivedAt);
 
   const [adminEvents, buyerEvents] = await Promise.all([
     openEvents('/bolt-admin/orders/events?storeId=' + suba.id, { Authorization: 'Bearer ' + token }),
@@ -110,6 +149,7 @@ try {
     order_update: [...pickup.order_update, { order_id: '1', core_status: 'delivered_to_user', updated_at: new Date().toISOString() }],
     collect_cash: order.totals.total };
   await send(delivered);
+  assert.ok((await expectPush(4)).ttl > 120);
   await Promise.all([expectUpdate(adminEvents), expectUpdate(buyerEvents)]);
   controller.abort();
   const reported = await adminOrder();
@@ -136,8 +176,11 @@ try {
   assert.equal((await tracking()).status, 'ENTREGADO');
   assert.equal((await adminOrder()).payment?.status, 'APROBADO');
   assert.equal((await readRun()).cashCollected, order.totals.total);
+  await delay(1200);
+  assert.equal(fixture.pushCalls().length, 4);
+  assert.equal(new Set(fixture.pushCalls().map(alert => alert.topic)).size, 1);
   fixture.verifyNoEgress();
-  console.log('PASS webhook Cargo con autenticación, aislamiento por despacho, avisos a Admin y Cliente, reloj de recogida, reinicio y recaudo por comprobar.');
+  console.log('PASS webhook Cargo, cuatro avisos Web Push cifrados, reinicio sin duplicados y recaudo por comprobar.');
 } finally {
   controller.abort();
   await fixture.dispose();

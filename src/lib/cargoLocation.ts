@@ -67,6 +67,10 @@ export class CargoLocationCache {
       return;
     }
     if (result.reference !== after.reference || result.status === 'UNKNOWN') return;
+    // A status read can still show the search or store visit after a newer route callback.
+    // Keep its existing expiry and leave courier changes and terminal reports authoritative.
+    if (!result.stage && !result.cargoLocation && (result.status === 'ACCEPTED' ||
+        (result.status === 'ASSIGNED' && result.driver?.id === after.courierId))) return;
     let entry = this.entries.get(after.runId);
     if (!entry || !sameCustody(entry.custody, after)) {
       entry = { custody: { ...after } };

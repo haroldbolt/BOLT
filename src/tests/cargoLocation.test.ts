@@ -48,6 +48,9 @@ test('duplicados, respuestas antiguas, tiempo futuro y caducidad no fabrican mov
   update(normalize(report(new Date(active.custodyStartedAt - 1).toISOString())), time);
   assert.deepEqual(cache.view(active, time, maxAge), {status: 'UNAVAILABLE', measuredAt: null});
   update(normalize(), time);
+  update(normalize(report(undefined, {state: 'finding_courier'})), time + 2);
+  update(normalize(report(undefined, {state: 'in_store'})), time + 3);
+  assert.deepEqual(cache.view(active, time + 3, maxAge), live);
   update(normalize(report(new Date(time - 15_000).toISOString())), time + 1);
   update(normalize(), time + 75_000);
   assert.deepEqual(cache.view(active, time + 90_000, maxAge), live);

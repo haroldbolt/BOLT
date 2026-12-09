@@ -75,6 +75,7 @@ export interface DispatchDependencies {
   externalBudgetCOP?: number;
   ownFleetOnly?: boolean;
   cargoOnly?: boolean;
+  cargoPushTracking?: boolean;
   simulation?: boolean;
   holdDispatch?: (order: Order) => boolean;
   simulationVehicle?: (order: Order) => TransportVehicle | undefined;
@@ -1112,6 +1113,7 @@ export class DispatchService {
           this.event("EXTERNAL_PROVIDER_" + result.stage, actorId, r.id);
         }
         if (result.cashCollectionIndicated !== undefined) e.cashCollectionIndicated = result.cashCollectionIndicated;
+        if (result.stage === "PICKED_UP" && result.cargoArrived) e.cargoArrivalReportedAt ??= this.now();
         e.cargoUpdatedAt = result.cargoUpdatedAt ?? e.cargoUpdatedAt;
         if (result.stage === "PICKED_UP" || result.stage === "DELIVERED") {
           this.applyCargoPickupEvidence(r, result);
@@ -1226,10 +1228,15 @@ export class DispatchService {
     const external = current?.external;
     if (!external || external.startedAt !== booking.startedAt || !result.cargoOrderId ||
         external.cargoOrderId !== result.cargoOrderId) return;
-    if (external.providerStage && external.providerStage === result.stage &&
+    const repeatedStage = external.providerStage && external.providerStage === result.stage &&
         (result.cargoUpdatedAt ?? 0) <= (external.cargoUpdatedAt ?? 0) &&
-        (result.cargoPickedUpAt === undefined || current.pickedUpAt !== undefined)) return;
-    this.applyExternal(current.id, reference, result, "RAPPI_CARGO_WEBHOOK");
+        (result.cargoPickedUpAt === undefined || current.pickedUpAt !== undefined) &&
+        (!result.cargoArrived || external.cargoArrivalReportedAt !== undefined);
+    if (!repeatedStage) this.applyExternal(current.id, reference, result, "RAPPI_CARGO_WEBHOOK");
+    if (result.cargoLocation && this.tracksCargoLocations()) {
+      const custody = this.cargoCustody(this.state.runs[reference]);
+      if (custody) this.cargoLocations.record(custody, custody, result, this.now(), this.state.config.locationMaxAgeSeconds);
+    }
   }
 
   private applyCargoPickupEvidence(run: DispatchRun, result: ProviderResult) {
@@ -1249,9 +1256,13 @@ export class DispatchService {
       "Recogida física reportada en el historial verificado de Rappi Cargo.");
   }
   private cargoMapEnabled() {
-    if ((this.deps.sessionEnv ?? process.env).BOLT_CARGO_TRACKING_MAP_ENABLED === '1') return true;
-    this.cargoLocations.clear();
-    return false;
+    const enabled = (this.deps.sessionEnv ?? process.env).BOLT_CARGO_TRACKING_MAP_ENABLED === '1';
+    if (!enabled && !this.deps.cargoPushTracking) this.cargoLocations.clear();
+    return enabled;
+  }
+
+  private tracksCargoLocations() {
+    return this.deps.cargoPushTracking || this.cargoMapEnabled();
   }
 
   private cargoCustody(run?: DispatchRun, order = run && this.repo.getOrderById(run.orderId)): CargoCustody | undefined {
@@ -1283,6 +1294,10 @@ export class DispatchService {
     const assignment = shipmentId ? order.childShipments?.find(child => child.shipmentId === shipmentId)?.assignmentId : order.assignmentId;
     const run = assignment && Object.hasOwn(this.state.runs, assignment) ? this.state.runs[assignment] : undefined;
     if (!run || run.orderId !== orderId || run.shipmentId !== shipmentId) return;
+    return this.cargoLocationForRun(run, order);
+  }
+
+  cargoLocationForRun(run: DispatchRun, order: Order) {
     const custody = this.cargoCustody(run, order);
     if (!custody) {
       this.cargoLocations.remove(run.id);
@@ -1302,7 +1317,7 @@ export class DispatchService {
     let pollFailed = true;
     if (!p.simulation) this.nextProviderPoll.set(id, {nextAt: this.now() + 15_000, delayMs: 15_000});
     try {
-      const custody = this.cargoMapEnabled() ? this.cargoCustody(r) : undefined;
+      const custody = this.tracksCargoLocations() ? this.cargoCustody(r) : undefined;
       const {key, reference, startedAt, providerId, simulation} = e;
       const result = await this.bounded(p.status(simulation ? reference || key : key));
       pollFailed = result.status === "UNKNOWN";
@@ -1311,7 +1326,7 @@ export class DispatchService {
           current.external.providerId !== providerId || current.external.simulation !== simulation ||
           current.external.reference !== reference) return;
       if (current.external.cargoOrderId && result.cargoOrderId && current.external.cargoOrderId !== result.cargoOrderId) return;
-      if (custody && this.cargoMapEnabled()) {
+      if (custody && this.tracksCargoLocations()) {
         // Coordinates are independent of the operational transition, even on a repeated state.
         this.cargoLocations.record(custody, this.cargoCustody(current), result, this.now(), this.state.config.locationMaxAgeSeconds);
       }
@@ -1320,7 +1335,7 @@ export class DispatchService {
     } catch {
       /* Keep unknown/pending. Never book a second service on timeout. */
     } finally {
-      if (pollFailed && !p.simulation && this.cargoMapEnabled()) {
+      if (pollFailed && !p.simulation && this.tracksCargoLocations()) {
         // Status/quotas use the same upstream request; a failing map never starts its own retry loop.
         const delayMs = Math.min(previousDelay * 2, 120_000);
         this.nextProviderPoll.set(id, {nextAt: this.now() + delayMs, delayMs});
@@ -2099,9 +2114,9 @@ export class DispatchService {
   async tick() {
     this.synchronizeOrders();
     this.repo.startDueScheduledPreparation(this.now());
-    if (this.cargoMapEnabled()) {
+    if (this.tracksCargoLocations()) {
       this.cargoLocations.sweep(id => this.cargoCustody(this.state.runs[id]), this.now(), this.state.config.locationMaxAgeSeconds);
-    }
+    } else this.cargoLocations.clear();
     if (
       Object.values(this.state.offers).some(
         (o) => o.status === "PENDING" && o.expiresAt <= this.now(),

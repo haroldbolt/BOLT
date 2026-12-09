@@ -189,6 +189,21 @@ export const api = {
     return await res.json();
   },
 
+  async getDeliveryPushKey(orderId: string, signal: AbortSignal) {
+    const res = await authorizedFetch(`${BASE_URL}/orders/${encodeURIComponent(orderId)}/delivery-push`,
+      { cache: 'no-store', signal }, true);
+    if (!res.ok || !res.headers.get('Content-Type')?.includes('application/json')) return;
+    const data = await res.json();
+    return typeof data.publicKey === 'string' ? data.publicKey : undefined;
+  },
+
+  async updateDeliveryPush(orderId: string, method: 'POST' | 'DELETE', subscription: PushSubscriptionJSON) {
+    const res = await authorizedFetch(`${BASE_URL}/orders/${encodeURIComponent(orderId)}/delivery-push`, {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(subscription),
+    }, true);
+    if (!res.ok) throw new Error(method === 'POST' ? 'No se pudieron activar los avisos.' : 'No se pudieron desactivar los avisos.');
+  },
+
   async getGuestOrders():Promise<Order[]> {
     if (firstPartySessions()) return firstPartyGuestOrders();
     const results=await Promise.allSettled(Object.keys(legacyGuestTokens()).map(id=>api.getOrder(id,true)));

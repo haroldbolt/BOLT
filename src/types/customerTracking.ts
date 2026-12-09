@@ -36,6 +36,7 @@ export interface CustomerTracking {
   shipmentId?: string;
   status: FulfillmentStatus;
   cargoStatus?: CargoDeliveryStatus;
+  cargoMilestones?: { arrivedAt?: number; deliveredAt?: number };
   canCancel?: boolean;
   deliveryMode?: DeliveryMode;
   scheduledWindow?: ScheduledDeliveryWindow;

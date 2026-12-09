@@ -23,6 +23,7 @@ export interface ProviderResult {
   cargoOrderId?: string;
   cargoUpdatedAt?: number;
   cargoPickedUpAt?: number;
+  cargoArrived?: true;
   /** Allowlisted location sample. Never persist in the dispatch ledger. */
   cargoLocation?: CargoLocationSample;
 }

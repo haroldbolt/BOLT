@@ -93,7 +93,8 @@ export function normalizeRappiCargoStatus(payload: Json, reference: string): Pro
     case 'arrive': {
       const point = driver && isJson(courier) ? readCargoPosition(courier, payload.current_eta) : undefined;
       return { ...result, status: 'ASSIGNED', stage: 'PICKED_UP', ...(point && { cargoLocation: point }),
-        ...(cargoPickedUpAt !== undefined && { cargoPickedUpAt }) };
+        ...(cargoPickedUpAt !== undefined && { cargoPickedUpAt }),
+        ...(payload.state === 'arrive' && { cargoArrived: true as const }) };
     }
     case 'delivered_to_user':
       return { ...result, status: 'ASSIGNED', stage: 'DELIVERED',

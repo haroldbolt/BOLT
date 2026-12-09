@@ -48,6 +48,13 @@ El aviso se vincula al despacho por `external_order_id` y al servicio contratado
 
 Cuando el historial de Cargo incluye el evento de salida con hora verificable, BOLT usa esa hora para registrar la recogida y el reloj Turbo. Si Cargo reporta salida con hora pendiente, Pedidos muestra el estado de ruta y Coordinación puede acreditar la hora. Cuando Cargo reporta la entrega, ambas vistas la muestran. Bolt Admin mantiene el recaudo pendiente hasta la verificación del PIN, el importe y el comprobante.
 
+## Avisos push en Bolt Cliente
+
+- Configura `BOLT_WEB_PUSH_PUBLIC_KEY`, `BOLT_WEB_PUSH_PRIVATE_KEY` y `BOLT_WEB_PUSH_SUBJECT` en el backend operativo. Usa un par VAPID persistente y un contacto con formato `mailto:`. La clave privada permanece en el servidor.
+- El cliente toca **Activar avisos del pedido** en el seguimiento. En iPhone con iOS 16.4 o posterior, primero agrega Bolt Cliente a la pantalla de inicio y ábrelo desde su ícono. El permiso se solicita al activar los avisos.
+- Los avisos de 3 y 1 minuto usan lecturas vigentes de Cargo. El aviso de llegada se envía cuando Cargo reporta que el repartidor está en la dirección del cliente. El aviso de entrega usa el estado reportado por Cargo. Cada dispositivo recibe el avance de ese pedido y se omiten avisos anteriores cuando llega una etapa más reciente.
+- En caso de rotación de claves VAPID, los dispositivos deben volver a activar suscripciones con el nuevo par. Las suscripciones se conservan hasta 30 días y se eliminan antes si el servicio push las da de baja o termina el pedido.
+
 ## Mapa privado del despacho
 
 El servidor controla la visualización con `BOLT_CARGO_TRACKING_MAP_ENABLED`, desactivada de forma predeterminada. El seguimiento aprovecha la respuesta de estado del despacho. Cada teléfono consulta a BOLT con el acceso de su compra. La llave de Cargo permanece en el servidor.

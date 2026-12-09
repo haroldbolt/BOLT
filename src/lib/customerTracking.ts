@@ -4,6 +4,7 @@ import type { CargoDeliveryStatus, CustomerTracking, CustomerTrackingCoordinates
 import { bookedDeliveryWindow, TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
 import { orderWarehouse, visibleWindow } from './orderViews';
 import { customerMayCancelDelivery, dispatchBlocksCancellation } from './orderCancellation';
+import { cargoNotificationTimes } from './deliveryPushMilestones';
 
 export const CUSTOMER_TRACKING_TRAIL_POINTS = 24;
 const TRAIL_MAX_AGE_MS = 5 * 60_000;
@@ -109,6 +110,7 @@ export function buildCustomerTracking({
   const destination = { address: order.deliveryAddress.address, coordinates: coordinates(order.deliveryAddress.coordinates) };
 
   const timing = buildTrackingTiming(order, child, now, run);
+  const cargoStatus = cargoDeliveryStatus(order, child, run);
   const pending = order.deliveryReview?.status === 'PENDING' || tracked.fulfillmentStatus === 'PENDIENTE_CONFIRMACION';
   const isSelectedShipment = !isSplitOrder || !!child;
   const isTurbo = order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO';
@@ -151,7 +153,7 @@ export function buildCustomerTracking({
 
   return {
     orderId: order.id, orderNumber: order.orderNumber, shipmentId, status: tracked.fulfillmentStatus,
-    cargoStatus: cargoDeliveryStatus(order, child, run),
+    cargoStatus, cargoMilestones: cargoStatus ? cargoNotificationTimes(run) : undefined,
     canCancel: isSelectedShipment && customerMayCancelDelivery(tracked) &&
       (!run || (isMatchingAssignment && !dispatchBlocksCancellation(run))),
     deliveryMode: order.deliveryMode, scheduledWindow: timing.source === 'BOOKED_WINDOW' ? visibleWindow(order.scheduledWindow) : undefined,
