@@ -34,21 +34,27 @@ const positiveMoney = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const hasSurcharge = (value: unknown) => value !== undefined && value !== null && value !== 0 && value !== false;
 const referenceValid = (value: string) => /^[\w.:-]{1,255}$/.test(value);
+const cargoId = (value: unknown) =>
+  positiveMoney(value) || typeof value === 'string' && /^[1-9]\d{0,30}$/.test(value) ? String(value) : undefined;
 const draftHash = (dispatchId: string, value: Json) =>
   createHash('sha256').update(JSON.stringify([dispatchId, value])).digest('hex');
 
-function readCargoPosition(courier: Json, eta: unknown): CargoLocationSample | undefined {
-  const { lat, lng, timestamp } = courier;
-  if (typeof lat !== 'number' || typeof lng !== 'number' || !validCargoCoordinates(lat, lng) ||
-      typeof timestamp !== 'string') return;
-  // Cargo's sample must identify its time zone. A poll time is never a substitute.
+function cargoTimestamp(timestamp: unknown) {
+  if (typeof timestamp !== 'string') return;
   const iso = /^(\d{4}-\d{2}-\d{2})[T ]([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
   const time = iso.exec(timestamp);
   if (!time) return;
   const date = Date.parse(time[1] + 'T00:00:00Z');
   if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== time[1]) return;
-  const measuredAt = Date.parse(timestamp.replace(' ', 'T'));
-  if (!Number.isFinite(measuredAt)) return;
+  const millis = Date.parse(timestamp.replace(' ', 'T'));
+  return Number.isFinite(millis) ? millis : undefined;
+}
+
+function readCargoPosition(courier: Json, eta: unknown): CargoLocationSample | undefined {
+  const { lat, lng, timestamp } = courier;
+  const measuredAt = cargoTimestamp(timestamp);
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !validCargoCoordinates(lat, lng) ||
+      measuredAt === undefined) return;
   return {latitude: lat, longitude: lng, measuredAt,
     ...(typeof eta === 'number' && Number.isFinite(eta) && eta >= 0 && {etaMinutes: eta})};
 }
@@ -62,7 +68,19 @@ export function normalizeRappiCargoStatus(payload: Json, reference: string): Pro
       name: [courier.first_name, courier.last_name].filter(nonEmpty).join(' ').trim() || 'Repartidor de Rappi Cargo',
     }
     : undefined;
-  const result = { reference, ...(driver && { driver }) };
+  const cargoOrderId = cargoId(payload.cargo_order_id);
+  const history = Array.isArray(payload.order_update) ? payload.order_update : [];
+  let cargoUpdatedAt: number | undefined;
+  let cargoPickedUpAt: number | undefined;
+  for (const event of history) {
+    if (!isJson(event) || (cargoOrderId && cargoId(event.order_id) !== cargoOrderId)) continue;
+    const when = cargoTimestamp(event.updated_at);
+    if (when === undefined) continue;
+    if (event.core_status === payload.state) cargoUpdatedAt = Math.max(cargoUpdatedAt ?? when, when);
+    if (event.core_status === 'on_the_route') cargoPickedUpAt = Math.min(cargoPickedUpAt ?? when, when);
+  }
+  const result = { reference, ...(driver && { driver }), ...(cargoOrderId && { cargoOrderId }),
+    ...(cargoUpdatedAt !== undefined && { cargoUpdatedAt }) };
   switch (payload.state) {
     case 'created':
     case 'finding_courier':
@@ -74,10 +92,13 @@ export function normalizeRappiCargoStatus(payload: Json, reference: string): Pro
     case 'on_the_route':
     case 'arrive': {
       const point = driver && isJson(courier) ? readCargoPosition(courier, payload.current_eta) : undefined;
-      return { ...result, status: 'ASSIGNED', stage: 'PICKED_UP', ...(point && { cargoLocation: point }) };
+      return { ...result, status: 'ASSIGNED', stage: 'PICKED_UP', ...(point && { cargoLocation: point }),
+        ...(cargoPickedUpAt !== undefined && { cargoPickedUpAt }),
+        ...(payload.state === 'arrive' && { cargoArrived: true as const }) };
     }
     case 'delivered_to_user':
-      return { ...result, status: 'ASSIGNED', stage: 'DELIVERED' };
+      return { ...result, status: 'ASSIGNED', stage: 'DELIVERED',
+        ...(cargoPickedUpAt !== undefined && { cargoPickedUpAt }) };
     case 'pending_review':
     case 'failed_delivery':
     case 'return_in_store':
@@ -134,7 +155,8 @@ export class RappiCargoProvider implements DispatchProvider {
 
   supports(storeId: string, mode: string, cashCOP: number) {
     return Object.hasOwn(this.config.sites, storeId) &&
-      ['TURBO', 'TURBO_DIVIDIDO'].includes(mode) &&
+      (mode === 'TURBO' || mode === 'TURBO_DIVIDIDO' || mode === 'PROGRAMADO') &&
+      this.config.sites[storeId].vehicle.modes.includes(mode === 'TURBO_DIVIDIDO' ? 'TURBO' : mode) &&
       positiveMoney(cashCOP) && cashCOP <= this.config.maxCashCOP;
   }
 
@@ -199,6 +221,11 @@ export class RappiCargoProvider implements DispatchProvider {
     };
   }
 
+  acceptsShipment(input: Omit<Parameters<DispatchProvider['quote']>[0], 'dispatchId'>) {
+    return this.supports(input.storeId, input.mode, input.cashCOP) &&
+      !!this.orderData(this.config.sites[input.storeId], input.cashCOP, input.shipment);
+  }
+
   async quote(input: Parameters<DispatchProvider['quote']>[0]): Promise<ProviderQuote | null> {
     if (!this.supports(input.storeId, input.mode, input.cashCOP)) return null;
     const site = this.config.sites[input.storeId];
@@ -238,7 +265,10 @@ export class RappiCargoProvider implements DispatchProvider {
     try {
       const result = await this.post('order-create', reference, { ...payload, order_id: reference }, 201);
       if (result.external_order_id === reference &&
-          (result.cargo_order_id != null || result.rappi_order_id != null)) return { status: 'ACCEPTED', reference };
+          (result.cargo_order_id != null || result.rappi_order_id != null)) {
+        const cargoOrderId = cargoId(result.cargo_order_id);
+        return { status: 'ACCEPTED', reference, ...(cargoOrderId && { cargoOrderId }) };
+      }
     } catch (error) {
       if (error instanceof CargoRequestNotSent) return { status: 'REJECTED', reference };
       // After an ambiguous response, reconcile the same reference and do not attempt another creation.

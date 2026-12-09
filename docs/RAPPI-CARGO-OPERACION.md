@@ -1,6 +1,6 @@
 # Rappi Cargo en BOLT Despachos
 
-BOLT Despachos prioriza un vehículo propio apto y disponible. Cargo es un respaldo para Turbo y Turbo Dividido cuando la capacidad, el plazo y el presupuesto lo permiten. Programado sigue usando la flota propia y la sede territorial. El adaptador de producción usa exclusivamente el gateway oficial de Colombia y queda desactivado por defecto. [Documentación oficial de Cargo](https://cargo-docs.dev.rappi.com/api/) · [Ambientes](https://cargo-docs.dev.rappi.com/getting-started/environments)
+BOLT Despachos prioriza por defecto un vehículo propio apto y disponible, con Cargo como respaldo para Turbo y Turbo Dividido. En el piloto exclusivo de Cargo, Turbo solicita el servicio al quedar listo y Programado solicita un servicio inmediato dentro de la franja reservada, si la estimación de Cargo cabe antes del cierre. El adaptador de producción usa el gateway oficial de Colombia y queda desactivado de forma predeterminada. [Documentación oficial de Cargo](https://cargo-docs.dev.rappi.com/api/) · [Ambientes](https://cargo-docs.dev.rappi.com/getting-started/environments)
 
 En el [modo exclusivo de flota propia](OPERACION-PWA.md#apertura-del-checkout-real), el servidor omite Cargo aunque encuentre credenciales en el entorno.
 
@@ -13,9 +13,10 @@ Para Álamos, Kennedy y Suba se necesita el ID de recogida autorizado, su corres
 ## Variables del servidor
 
 - `BOLT_RAPPI_CARGO_ENABLED=1` una vez que la empresa haya autorizado la operación.
+- `BOLT_PILOT_CARGO_ONLY=1` selecciona Cargo para los nuevos despachos del piloto. Es incompatible con `BOLT_PILOT_OWN_FLEET_ONLY=1`. El checkout comprueba la carga configurada de la sede y el límite de efectivo. Despachos valida la disponibilidad y la tarifa con Cargo al solicitar el servicio.
 - `BOLT_RAPPI_CARGO_USER_TOKEN` como variable privada del servidor. La credencial debe corresponder al ambiente de producción en Colombia.
 - `BOLT_RAPPI_CARGO_SETTINGS` como JSON con los campos de la tabla. Los valores deben corresponder a los datos aprobados por Cargo y la operación de BOLT.
-- `BOLT_PILOT_CHECKOUT_ENABLED=1` es la apertura del checkout en producción. Configúrala después de verificar las tres sedes, el recaudo y la flota propia con cupos y capacidad.
+- `BOLT_PILOT_CHECKOUT_ENABLED=1` abre el checkout en producción. Configúrala después de verificar las sedes, el recaudo y la capacidad para el modo de despacho elegido.
 
 | Campo | Valor requerido |
 | --- | --- |
@@ -39,6 +40,21 @@ BOLT limita por separado la cotización, las solicitudes de servicio y el seguim
 
 Agrega al prefijo `PER_IDENTITY_PER_MINUTE`, `TOTAL_PER_MINUTE`, `MAX_CONCURRENT` o `DAILY_LIMIT` para ajustar la columna correspondiente. El piloto conserva el uso diario en el volumen operativo y renueva el cupo a medianoche de Bogotá. Si se agota el cupo de seguimiento, el despacho conserva su referencia y queda pendiente de conciliación. Una cotización o un aviso de entrega del proveedor deja intactos el saldo por recaudar y la liquidación bancaria.
 
+## Avisos de estado de Cargo
+
+Configura en el servidor un secreto independiente de la llave de Cargo en `BOLT_RAPPI_CARGO_WEBHOOK_SECRET`. Coordina con el ejecutivo de Rappi Cargo el alta de `POST /api/v1/webhooks/rappi-cargo` en el dominio HTTPS de BOLT y de la cabecera `X-Bolt-Cargo-Token` con el mismo secreto. El endpoint se habilita en la instalación operativa de Cargo. [Contrato de Order Status y su callback](https://cargo-docs.dev.rappi.com/api/)
+
+El aviso se vincula al despacho por `external_order_id` y al servicio contratado por `cargo_order_id`. Bolt Admin y Pedidos actualizan la vista al registrar un cambio. La consulta de estado sigue disponible para despachos anteriores y avisos que se retrasen. Los cambios de estado repetidos conservan la referencia, la reserva de inventario y el saldo.
+
+Cuando el historial de Cargo incluye el evento de salida con hora verificable, BOLT usa esa hora para registrar la recogida y el reloj Turbo. Si Cargo reporta salida con hora pendiente, Pedidos muestra el estado de ruta y Coordinación puede acreditar la hora. Cuando Cargo reporta la entrega, ambas vistas la muestran. Bolt Admin mantiene el recaudo pendiente hasta la verificación del PIN, el importe y el comprobante.
+
+## Avisos push en Bolt Cliente
+
+- Configura `BOLT_WEB_PUSH_PUBLIC_KEY`, `BOLT_WEB_PUSH_PRIVATE_KEY` y `BOLT_WEB_PUSH_SUBJECT` en el backend operativo. Usa un par VAPID persistente y un contacto con formato `mailto:`. La clave privada permanece en el servidor.
+- El cliente toca **Activar avisos del pedido** en el seguimiento. En iPhone con iOS 16.4 o posterior, primero agrega Bolt Cliente a la pantalla de inicio y ábrelo desde su ícono. El permiso se solicita al activar los avisos.
+- Los avisos de 3 y 1 minuto usan lecturas vigentes de Cargo. El aviso de llegada se envía cuando Cargo reporta que el repartidor está en la dirección del cliente. El aviso de entrega usa el estado reportado por Cargo. Cada dispositivo recibe el avance de ese pedido y se omiten avisos anteriores cuando llega una etapa más reciente.
+- En caso de rotación de claves VAPID, los dispositivos deben volver a activar suscripciones con el nuevo par. Las suscripciones se conservan hasta 30 días y se eliminan antes si el servicio push las da de baja o termina el pedido.
+
 ## Mapa privado del despacho
 
 El servidor controla la visualización con `BOLT_CARGO_TRACKING_MAP_ENABLED`, desactivada de forma predeterminada. El seguimiento aprovecha la respuesta de estado del despacho. Cada teléfono consulta a BOLT con el acceso de su compra. La llave de Cargo permanece en el servidor.
@@ -55,6 +71,6 @@ Para retirar el GPS externo, quita la bandera o usa el valor `0` y reinicia la m
 
 BOLT envía como `total_value` el saldo de efectivo ya calculado para ese despacho y deja `user_tip` en cero para evitar sumarlo dos veces. Cada solicitud real usa la referencia estable de BOLT. Si la creación no responde, Despachos consulta esa misma referencia y conserva la solicitud pendiente mientras el resultado siga inconcluyente. Los cambios de custodia y el recaudo requieren conciliación en BOLT. La entrega reportada por Cargo requiere evidencia de recaudo antes de registrar el pago. [Referencia de Cargo v3](https://cargo-docs.dev.rappi.com/api/)
 
-En Despachos, Coordinación confirma la recogida física de cada entrega. Si Cargo ya reportó la recogida y Coordinación la presencia en ese momento, puede acreditarla al instante. Para una recogida anterior, registra la hora real con zona horaria y la referencia de su soporte. También se exige esa evidencia si Cargo ya reporta la entrega al destinatario y la recogida sigue pendiente en BOLT. El seguimiento cuenta los 35 minutos de Turbo desde la hora acreditada para ese despacho.
+En Despachos, Coordinación puede acreditar una recogida con hora pendiente cuando la presencia. Para una recogida anterior, registra la hora real con zona horaria y la referencia del soporte. También se exige esa evidencia si Cargo ya reporta la entrega al destinatario y la recogida sigue pendiente en BOLT. El seguimiento cuenta los 35 minutos de Turbo desde la hora acreditada para ese despacho.
 
-Para cerrar la entrega, Coordinación verifica el PIN y la referencia de recaudo con el importe exacto del despacho. La liquidación bancaria registra por separado la línea del comprobante, el neto y las deducciones verificadas. Un retorno libera inventario cuando Coordinación confirma la devolución física y que el despacho no recaudó. Programado y el cálculo de disponibilidad del checkout siguen dependiendo de la flota propia.
+Para cerrar la entrega, Coordinación verifica el PIN y la referencia de recaudo con el importe exacto del despacho. La liquidación bancaria registra por separado la línea del comprobante, el neto y las deducciones verificadas. Un retorno libera inventario cuando Coordinación confirma la devolución física y que el despacho no recaudó.

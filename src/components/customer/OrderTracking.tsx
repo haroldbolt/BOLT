@@ -7,6 +7,7 @@ import { BUSINESS } from '../../customer/legal';
 import { useCustomer } from '../../customer/client';
 import { api } from '../../lib/api';
 import { OrderDeliveryTime } from './OrderDeliveryTime';
+import { DeliveryPushButton } from './DeliveryPushButton';
 import { formatCOP, formatTimeBogota } from '../../lib/formatters';
 import { pushService } from '../../lib/notifications';
 import { CargoTrackingView, DeliveryMap } from './CargoTrackingView';
@@ -245,21 +246,22 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
     onViewSummary={onViewSummary && (() => onViewSummary(order))}
     onRefresh={() => void load(true)} onCancel={() => void cancel()} cancelling={cancelling} error={cancelError} />;
 
-  const status = tracking?.status ?? child?.fulfillmentStatus ?? order.fulfillmentStatus;
+  const status = tracking?.cargoStatus ?? tracking?.status ?? child?.fulfillmentStatus ?? order.fulfillmentStatus;
   const done = status === 'ENTREGADO';
   const cancelled = status === 'CANCELADO';
   const incident = status === 'CON_INCIDENCIA';
   const terminal = done || cancelled;
   const timing = tracking?.timing;
+  const scheduledWaiting = status === 'CONFIRMADO' && timing?.source === 'BOOKED_WINDOW';
   const canCancel = tracking && (tracking.canCancel ?? (status === 'PENDIENTE_CONFIRMACION' || status === 'CONFIRMADO'));
   const mode = tracking?.deliveryMode ?? order.deliveryMode;
-  const dispatches: PublicDispatch[] = (order as Order & { dispatches?: PublicDispatch[] }).dispatches ?? [];
+  const dispatches: PublicDispatch[] = tracking?.dispatches ?? (order as Order & { dispatches?: PublicDispatch[] }).dispatches ?? [];
   const dispatch = approvedDemo ? undefined : dispatches.find(entry => entry.shipmentId === child?.shipmentId);
   const driver = tracking?.driver;
   const contact = !approvedDemo && (status === 'REPARTIDOR_ASIGNADO' || status === 'EN_CAMINO') ? clientPhone(driver?.phone) : null;
   const locationAt = tracking?.lastLocationAt;
   const telemetry = tracking?.telemetry;
-  const fresh = status === 'EN_CAMINO' && tracking?.locationStatus === 'LIVE' && telemetry &&
+  const fresh = !offline && status === 'EN_CAMINO' && tracking?.locationStatus === 'LIVE' && telemetry &&
     telemetry.timestamp <= now && now - telemetry.timestamp <= tracking.locationMaxAgeSeconds * 1000;
   const stale = status === 'EN_CAMINO' && !!locationAt && !fresh;
   const provider = dispatch?.driverConfirmed ? dispatch.provider : null;
@@ -273,20 +275,41 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
   const supportEmail = import.meta.env?.VITE_BOLT_SUPPORT_EMAIL || BUSINESS.email;
   const supportHref = /^\S+@\S+\.\S+$/.test(supportEmail) ? `mailto:${supportEmail}` : null;
 
-  return <Container className={embedded ? undefined : 'min-h-dvh bg-slate-50 px-4 pb-10 pt-3 text-slate-950 sm:px-6'}>
-    <div className="mx-auto max-w-6xl">
-      <header className={`mb-3 flex flex-wrap items-center gap-2 ${embedded ? 'justify-end' : 'justify-between'}`}>
-        {!embedded &&
-        <button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-sm font-semibold hover:bg-slate-100"
-          onClick={onBack}><ArrowLeft className="size-4" aria-hidden="true" /> {adminView ? 'Volver a BOLT Admin' : 'Volver a la tienda'}</button>}
-        <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold">
-          {onViewSummary && <button type="button" onClick={() => onViewSummary(order)} className="min-h-11 rounded-full border border-slate-200 bg-white px-3">Resumen</button>}
-          {!adminView && supportHref && <a className="inline-flex min-h-11 items-center gap-2 rounded-full border border-slate-200 bg-white px-3" href={supportHref}>
-            <CircleHelp className="size-4" aria-hidden="true" /> Ayuda</a>}
-        </div>
-      </header>
+  const actions = <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold">
+    {onViewSummary && <button type="button" onClick={() => onViewSummary(order)} className="min-h-11 rounded-full border border-slate-200 bg-white px-3">Resumen</button>}
+    {!adminView && supportHref && <a className="inline-flex min-h-11 items-center gap-2 rounded-full border border-slate-200 bg-white px-3" href={supportHref}>
+      <CircleHelp className="size-4" aria-hidden="true" /> Ayuda</a>}
+  </div>;
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+  const timeline = <section aria-label="Avance del pedido" className="rounded-2xl border border-slate-200 bg-white p-4">
+    <div aria-hidden="true" className="mb-3 grid grid-cols-6 gap-1">
+      {stages.map((stage, index) => <span key={stage.time} className={`h-1.5 rounded-full ${index <= progress ? 'bg-red-700' : 'bg-slate-200'}`} />)}
+    </div>
+    <ol className={`grid grid-cols-3 gap-x-2 gap-y-3 sm:grid-cols-6 ${embedded ? '' : 'lg:grid-cols-3 xl:grid-cols-6'}`}>
+      {stages.map((stage, index) => {
+        const at = timing?.stages[stage.time];
+        const completed = Boolean(at) || (focusedStep >= index && !cancelled);
+        return <li key={stage.time} aria-current={focusedStep === index ? 'step' : undefined} className="min-w-0 text-xs">
+          <span className={`mb-1 grid size-6 place-items-center rounded-full ${completed ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'}`}>
+            {completed ? <Check className="size-3.5" aria-hidden="true" /> : index + 1}
+          </span>
+          <span className={focusedStep === index ? 'font-bold text-red-800' : 'font-semibold text-slate-700'}>{stage.label}</span>
+          {at && <time className="block text-slate-600" dateTime={at}>{formatDate.format(new Date(at))} · {formatTimeBogota(at)}</time>}
+        </li>;
+      })}
+    </ol>
+    {incident && order.dispatchStatusMessage && <p className="mt-3 text-sm text-slate-700">{order.dispatchStatusMessage}</p>}
+  </section>;
+
+  return <Container className={embedded ? undefined : 'min-h-dvh bg-slate-50 px-4 pb-10 pt-3 text-slate-950 sm:px-6'}>
+    <div className={`mx-auto ${embedded ? 'max-w-3xl' : 'max-w-6xl'}`}>
+      {!embedded && <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-sm font-semibold hover:bg-slate-100"
+          onClick={onBack}><ArrowLeft className="size-4" aria-hidden="true" /> {adminView ? 'Volver a BOLT Admin' : 'Volver a la tienda'}</button>
+        {actions}
+      </header>}
+
+      <div className={`grid items-start gap-4 ${embedded ? '' : 'lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]'}`}>
         <div className="space-y-4">
           <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5" aria-label="Estado y tiempo de la entrega">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -297,10 +320,12 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
             </div>
             <Heading aria-live="polite" className="text-2xl font-black leading-tight tracking-tight sm:text-3xl">{approvedDemo
               ? done ? 'Recorrido de prueba completado' : 'Tu pedido de prueba está en camino'
-              : headings[status]}</Heading>
+              : scheduledWaiting ? 'Tu entrega está programada' : headings[status]}</Heading>
             {approvedDemo && <p className="mt-2 text-sm font-semibold text-slate-700">Cobro de la prueba: {formatCOP(0)}</p>}
             {dispatch?.code && shipments.length > 1 && <p className="mt-1 text-sm text-slate-600">Despacho {dispatch.code}</p>}
             <OrderDeliveryTime mode={mode} status={status} timing={timing} scheduledWindow={tracking?.scheduledWindow} now={now} />
+            {!adminView && !approvedDemo && !order.demoCustomerCheckout && !tracking?.simulation && !terminal &&
+              <DeliveryPushButton orderId={order.id} />}
             {approvedDemo && done && <button type="button" onClick={() => void startDemoTracking()} disabled={startingDemo}
               className="mt-3 min-h-11 rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-50">
               {startingDemo ? 'Iniciando…' : 'Repetir recorrido de prueba'}</button>}
@@ -317,25 +342,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
             </button>)}
           </nav>}
 
-          <section aria-label="Avance del pedido" className="rounded-2xl border border-slate-200 bg-white p-4">
-            <div aria-hidden="true" className="mb-3 grid grid-cols-6 gap-1">
-              {stages.map((stage, index) => <span key={stage.time} className={`h-1.5 rounded-full ${index <= progress ? 'bg-red-700' : 'bg-slate-200'}`} />)}
-            </div>
-            <ol className="grid grid-cols-3 gap-x-2 gap-y-3 sm:grid-cols-6 lg:grid-cols-3 xl:grid-cols-6">
-              {stages.map((stage, index) => {
-                const at = timing?.stages[stage.time];
-                const completed = Boolean(at) || (focusedStep >= index && !cancelled);
-                return <li key={stage.time} aria-current={focusedStep === index ? 'step' : undefined} className="min-w-0 text-xs">
-                  <span className={`mb-1 grid size-6 place-items-center rounded-full ${completed ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'}`}>
-                    {completed ? <Check className="size-3.5" aria-hidden="true" /> : index + 1}
-                  </span>
-                  <span className={focusedStep === index ? 'font-bold text-red-800' : 'font-semibold text-slate-700'}>{stage.label}</span>
-                  {at && <time className="block text-slate-600" dateTime={at}>{formatDate.format(new Date(at))} · {formatTimeBogota(at)}</time>}
-                </li>;
-              })}
-            </ol>
-            {incident && order.dispatchStatusMessage && <p className="mt-3 text-sm text-slate-700">{order.dispatchStatusMessage}</p>}
-          </section>
+          {!embedded && timeline}
         </div>
 
         <div className="min-w-0 space-y-4">
@@ -347,6 +354,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
           : <DeliveryMap key={child?.shipmentId ?? order.id}
             origin={tracking.origin}
             destination={{ name: adminView ? 'Dirección de entrega' : 'Tu dirección de entrega', coordinates: tracking.destination.coordinates }}
+            schematic={embedded ? (offline ? 'always' : 'fallback') : undefined}
             route={fresh ? tracking?.trail : undefined}
             inTransit={status === 'EN_CAMINO'}
             courier={fresh ? { coordinates: { lat: telemetry.latitude, lng: telemetry.longitude }, updatedAt: telemetry.timestamp, freshness: 'live' }
@@ -378,6 +386,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
             <strong className="text-lg tracking-widest">{pin}</strong>
           </div>}
         </div>
+        {embedded && timeline}
       </div>
 
       <section aria-label="Detalles del pedido" className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -394,7 +403,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
         {handoffLabel && <p className="mt-2 text-sm text-slate-700">{handoffLabel}</p>}
         {order.deliveryAddress.details && <p className="mt-2 break-words text-sm text-slate-700">Instrucciones: {order.deliveryAddress.details}</p>}
         {!approvedDemo && order.totals.tip > 0 && <p className="mt-2 text-sm text-slate-700">Propina del pedido: {formatCOP(order.totals.tip)}</p>}
-        {!approvedDemo && (order.demoCustomerCheckout || cashToCollect > 0) && <p className="mt-2 text-sm font-semibold">
+        {!approvedDemo && (order.demoCustomerCheckout || !terminal && cashToCollect > 0) && <p className="mt-2 text-sm font-semibold">
           {order.demoCustomerCheckout ? 'Total a cobrar' : 'Pago contra entrega'}: {formatCOP(cashToCollect)}</p>}
         {!approvedDemo && <div className="mt-3 flex justify-between border-t border-slate-100 pt-3 font-bold"><span>{order.demoCustomerCheckout ? 'Total de prueba' : 'Total del pedido'}</span><span>{formatCOP(order.totals.total)}</span></div>}
         {!adminView && !approvedDemo && canCancel && <button type="button" disabled={cancelling}
@@ -402,6 +411,7 @@ function TrackingSession({ orderId, onBack, guestOnly = false, adminView = false
           {cancelling ? 'Cancelando…' : child ? 'Cancelar esta entrega' : 'Cancelar pedido'}</button>}
         {cancelError && <p role="alert" className="mt-2 text-sm text-red-800">{cancelError}</p>}
       </section>
+      {embedded && <footer className="mt-4">{actions}</footer>}
     </div>
   </Container>;
 }

@@ -1,7 +1,7 @@
 import { isIP } from 'node:net';
 import type { TLSSocket } from 'node:tls';
 import cors from 'cors';
-import { panelAllowsApi } from './panelSessionRoutes.mjs';
+import { panelAllowsApi, rappiCargoWebhookPath } from './panelSessionRoutes.mjs';
 import type { Express, Request } from 'express';
 
 function exactHttpsOrigin(value: string) {
@@ -117,6 +117,8 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
     app.use((req, res, next) => {
       if (!/^\/api(?:\/v1|\/customer)(?:\/|$)/i.test(req.path) ||
           ['GET','HEAD','OPTIONS'].includes(req.method)) return next();
+      // Cargo authenticates its server-to-server callback with its dedicated secret.
+      if (req.method === 'POST' && req.path === rappiCargoWebhookPath) return next();
       // Better Auth's OAuth callback and provider state checks use their own protocol.
       const canonical = simulation && env.BOLT_DEMO_PUBLIC_ORIGIN
         ? env.BOLT_DEMO_PUBLIC_ORIGIN

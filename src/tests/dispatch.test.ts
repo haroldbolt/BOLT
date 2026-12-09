@@ -17,6 +17,7 @@ import {
   type DispatchProvider,
 } from "../lib/dispatchProviders";
 import type { Order } from "../types";
+import { generateScheduledSlots } from "../lib/deliveryService";
 import { sameEnabledGpsArea } from "../lib/serverGeography";
 import municipalFixtures from "./municipal-coverage-fixtures.json";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "bolt-dispatch-"));
@@ -89,7 +90,9 @@ function setup(
     });
     return id;
   }
-  function order(count = 1, cash = false, overrides: Partial<Pick<Order, 'deliveryAddress' | 'deliveryMode' | 'scheduledWindow' | 'payment'>> = {}): Order {
+  function order(count = 1, cash = false, overrides: Partial<Pick<Order,
+    'deliveryAddress' | 'deliveryMode' | 'scheduledWindow' | 'payment' | 'fulfillmentStatus' |
+    'transportConfirmation' | 'estimatedDeliveryMinutes'>> = {}): Order {
     const base = structuredClone(INITIAL_ORDERS[0]);
     const id = "TEST-" + crypto.randomUUID(),
       item = {
@@ -188,6 +191,40 @@ function setup(
     restart: () => new OrdersRepository({ dataDir: dir }),
   };
 }
+test("Cash checkout prepares Turbo immediately and releases a scheduled reservation at its window lead time after restart", async () => {
+  const x = setup();
+  const turbo = x.order(1, true, { fulfillmentStatus: "CONFIRMADO" });
+  assert.equal(turbo.fulfillmentStatus, "EN_ALISTAMIENTO");
+
+  const slot = generateScheduledSlots(new Date(x.now())).at(-1)!;
+  const scheduled = x.order(1, true, {
+    fulfillmentStatus: "CONFIRMADO", deliveryMode: "PROGRAMADO", scheduledWindow: slot,
+    transportConfirmation: "confirmed-fixture", estimatedDeliveryMinutes: 25,
+  });
+  const startsAt = Date.parse(`${slot.date}T${slot.startTime}:00-05:00`) - 25 * 60_000;
+  assert.equal(scheduled.fulfillmentStatus, "CONFIRMADO");
+  assert.equal(scheduled.timestamps.prepStartedAt, undefined);
+  assert.equal(x.product.reservedStockByStore.HUB_SUBA, 2);
+  assert.equal(x.repo.transitionStatus(scheduled.id, "EN_ALISTAMIENTO", { role: "BODEGA" }, { effectiveAt: x.now() }).code, 409);
+  x.advance(startsAt - x.now() - 1);
+  await x.service.tick();
+  assert.equal(x.repo.getOrderById(scheduled.id)?.fulfillmentStatus, "CONFIRMADO");
+
+  const repo = x.restart();
+  const service = new DispatchService({
+    repo, stores: () => INITIAL_STORES, products: () => [x.product], transport: () => x.config, now: x.now,
+  });
+  x.advance(1);
+  await service.tick();
+  await service.tick();
+  const prepared = x.restart().getOrderById(scheduled.id)!;
+  assert.equal(prepared.fulfillmentStatus, "EN_ALISTAMIENTO");
+  assert.equal(prepared.timestamps.prepStartedAt, new Date(startsAt).toISOString());
+  assert.equal(prepared.scheduledWindow?.slotId, slot.slotId);
+  assert.equal(prepared.payment.cashToCollect, scheduled.totals.total);
+  assert.equal(x.product.reservedStockByStore.HUB_SUBA, 2);
+  assert.equal(prepared.statusHistory?.filter(event => event.newStatus === "EN_ALISTAMIENTO").length, 1);
+});
 test("Closest eligible driver is measured to pickup warehouse, stable codes and no early driver disclosure", async () => {
   const x = setup();
   x.provision(x.ids[0], 0.02);

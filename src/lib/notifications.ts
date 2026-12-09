@@ -1,15 +1,13 @@
 import type { CustomerTracking, CustomerTrackingCoordinates } from '../types/customerTracking';
 import { estimateRoadTravel, haversine } from './deliveryService';
+import { deliveryPushTitles } from './deliveryPushMilestones';
 
 const titles = {
   PREPARING: 'En preparación',
   READY: 'Pedido preparado',
   PICKED_UP: 'Entregado al conductor',
   ON_THE_WAY: 'En camino',
-  THREE_MINUTES: 'Estamos a unos 3 minutos',
-  ONE_MINUTE: 'Estamos a 1 minuto aproximadamente',
-  ARRIVED: 'Ya llegamos',
-  DELIVERED: 'Pedido entregado',
+  ...deliveryPushTitles,
 } as const;
 
 type DeliveryStage = keyof typeof titles;
@@ -62,14 +60,15 @@ function approachStage(tracking: CustomerTracking, serverNow: number): DeliveryS
 
 function deliveryStages(tracking: CustomerTracking): DeliveryStage[] {
   if (tracking.isSplitOrder && !tracking.shipmentId) return [];
-  const { status, timing } = tracking;
+  const { timing } = tracking;
+  const status = tracking.cargoStatus ?? tracking.status;
   if (timing.source === 'SIMULATION' || status === 'PENDIENTE_CONFIRMACION' ||
     status === 'CANCELADO' || status === 'CON_INCIDENCIA') return [];
 
   const serverNow = Date.parse(timing.serverTime);
   if (!Number.isFinite(serverNow)) return [];
-  const recent = (value: string | null) => {
-    const time = Date.parse(value ?? '');
+  const recent = (value: string | number | null | undefined) => {
+    const time = typeof value === 'number' ? value : Date.parse(value ?? '');
     return Number.isFinite(time) && time <= serverNow && serverNow - time <= recentStageMs;
   };
   const stages: DeliveryStage[] = [];
@@ -79,10 +78,10 @@ function deliveryStages(tracking: CustomerTracking): DeliveryStage[] {
     if (recent(timing.stages.pickedUpAt)) stages.push('PICKED_UP', 'ON_THE_WAY');
   }
   if (status === 'EN_CAMINO') {
-    const approach = approachStage(tracking, serverNow);
+    const approach = recent(tracking.cargoMilestones?.arrivedAt) ? 'ARRIVED' : approachStage(tracking, serverNow);
     if (approach) stages.push(approach);
   }
-  if (status === 'ENTREGADO' && recent(timing.stages.deliveredAt)) stages.push('DELIVERED');
+  if (status === 'ENTREGADO' && recent(tracking.cargoMilestones?.deliveredAt ?? timing.stages.deliveredAt)) stages.push('DELIVERED');
   return stages;
 }
 

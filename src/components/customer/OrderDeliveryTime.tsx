@@ -1,5 +1,6 @@
 import { Clock3 } from 'lucide-react';
 import { formatDeliveryClock, readDeliveryClock } from '../../lib/customerTrackingTiming';
+import { formatDateBogota } from '../../lib/formatters';
 import type { DeliveryMode, FulfillmentStatus, ScheduledDeliveryWindow } from '../../types';
 import type { CustomerTrackingTiming } from '../../types/customerTracking';
 
@@ -19,9 +20,11 @@ export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }
   if (mode === 'PROGRAMADO') {
     if (terminal) return null;
     if (timing?.source === 'BOOKED_WINDOW' && scheduledWindow) {
+      const scheduledDate = `${scheduledWindow.date}T12:00:00-05:00`;
+      const dateLabel = Number.isFinite(Date.parse(scheduledDate)) ? formatDateBogota(scheduledDate) : scheduledWindow.dateLabel;
       return <div className="mt-4 rounded-2xl bg-blue-50 px-4 py-3 text-sm text-blue-950">
         <p className="font-bold">Entrega programada</p>
-        <p>{scheduledWindow.dateLabel} · {scheduledWindow.displayWindowShort || scheduledWindow.displayWindow}</p>
+        <p>{dateLabel} · {scheduledWindow.displayWindowShort || scheduledWindow.displayWindow}</p>
       </div>;
     }
     return active ? <p className="mt-3 text-sm text-slate-700">Franja de entrega por confirmar.</p> : null;

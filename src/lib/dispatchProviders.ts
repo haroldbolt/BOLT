@@ -1,4 +1,5 @@
 import type { CargoLocationSample } from "./cargoLocation";
+import type { Order, ChildShipment } from "../types";
 import type { TransportVehicle } from "../types/transport";
 import type { PickupEstimate } from "../types/dispatch";
 export interface ProviderQuote {
@@ -19,7 +20,11 @@ export interface ProviderResult {
   driver?: { id: string; name: string };
   stage?: 'PICKED_UP' | 'DELIVERED' | 'FAILED' | 'RETURNED';
   cashCollectionIndicated?: boolean;
-  /** Allowlisted sample from an order-status read. Never persist in the dispatch ledger. */
+  cargoOrderId?: string;
+  cargoUpdatedAt?: number;
+  cargoPickedUpAt?: number;
+  cargoArrived?: true;
+  /** Allowlisted location sample. Never persist in the dispatch ledger. */
   cargoLocation?: CargoLocationSample;
 }
 
@@ -30,6 +35,20 @@ export interface ProviderShipmentContext {
   hasRestrictedItems: boolean;
   customer?: { name: string; email: string; phone: string };
 }
+
+export function providerShipment(order: Order, shipment: Order | ChildShipment): ProviderShipmentContext {
+  const { address, municipality, coordinates, details } = order.deliveryAddress;
+  return {
+    destination: { address, city: municipality || '', coordinates, details },
+    items: shipment.items.map(({ productId, name, quantity, price }) => ({
+      productId, name, quantity, unitPriceCOP: price,
+    })),
+    totalValueCOP: shipment.items.reduce((total, item) => total + item.price * item.quantity, 0),
+    hasRestrictedItems: shipment.items.some(item => item.requiresPrescription),
+    customer: { name: order.customer.name, email: order.customer.email, phone: order.customer.phone },
+  };
+}
+
 export interface DispatchProvider {
   id: string;
   name: string;

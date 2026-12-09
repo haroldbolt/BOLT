@@ -59,6 +59,7 @@ async function check(store, mode, profile) {
     stage = 'elegir modalidad';
     if (mode === 'PROGRAMADO') {
       await page.getByText('📅 Envío Programado', { exact: true }).click();
+      await page.getByRole('button', { name: 'Mañana', exact: true }).click();
       // The UI shows official server windows as "name (hh:mm – hh:mm)".
       await page.locator('span').filter({ hasText: /^[^()]+\([^()]*\d[^()]*\)$/ }).and(
         page.locator('div.cursor-pointer span.font-extrabold')
@@ -145,21 +146,21 @@ async function check(store, mode, profile) {
     const clock = page.locator('time[aria-label="Tiempo estimado restante"]');
     assert.equal(await clock.count(), 0);
     stage = 'reserva automática y preparación en la sede';
-    assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
+    assert.equal(order.fulfillmentStatus, mode === 'PROGRAMADO' ? 'CONFIRMADO' : 'EN_ALISTAMIENTO');
     const detail = admin.getByRole('region', { name: 'Detalle del pedido' });
     const adminClock = detail.locator('time[aria-label="Tiempo estimado restante"]');
     assert.equal(await detail.getByRole('button', { name: /^(Iniciar preparación|Confirmar entrega)$/ }).count(), 0);
-    await page.getByRole('heading', { name: 'Tu pedido está en preparación' }).waitFor({ timeout: 5000 });
     await page.getByRole('button', { name: 'Cancelar pedido' }).waitFor();
     assert.equal(await clock.count(), 0);
-    if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'preparando.png'].join('-')) });
-    await detail.getByRole('button', { name: 'Marcar preparado para recoger' }).click();
-    await page.getByRole('heading', { name: 'Tu pedido está preparado para recoger' }).waitFor({ timeout: 7500 });
-    assert.equal(await page.getByRole('button', { name: 'Cancelar pedido' }).count(), 0);
-    assert.equal(await clock.count(), 0);
-    assert.equal(await adminClock.count(), 0);
-    if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'listo.png'].join('-')) });
     if (mode === 'TURBO') {
+      await page.getByRole('heading', { name: 'Tu pedido está en preparación' }).waitFor({ timeout: 5000 });
+      if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'preparando.png'].join('-')) });
+      await detail.getByRole('button', { name: 'Marcar preparado para recoger' }).click();
+      await page.getByRole('heading', { name: 'Tu pedido está preparado para recoger' }).waitFor({ timeout: 7500 });
+      assert.equal(await page.getByRole('button', { name: 'Cancelar pedido' }).count(), 0);
+      assert.equal(await clock.count(), 0);
+      assert.equal(await adminClock.count(), 0);
+      if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'listo.png'].join('-')) });
       stage = 'asignación y recogida física del conductor ficticio';
       const fleet = await app.request('/admin/dispatch', { token });
       const dispatchId = fleet.orders.find(item => item.id === order.id)?.dispatches[0]?.id;
@@ -195,7 +196,10 @@ async function check(store, mode, profile) {
       await clock.waitFor();
       assert.ok(await seconds(clock) <= beforeReload);
     } else {
+      await page.getByRole('heading', { name: 'Tu entrega está programada' }).waitFor();
       await page.getByText('Entrega programada', { exact: true }).waitFor();
+      await detail.getByText('Alistamiento previsto', { exact: true }).waitFor();
+      assert.equal(await detail.getByRole('button', { name: 'Marcar preparado para recoger' }).count(), 0);
       assert.equal(await clock.count(), 0);
     }
     if (captures) await admin.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'admin.png'].join('-')) });

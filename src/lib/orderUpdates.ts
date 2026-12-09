@@ -19,7 +19,7 @@ export class OrderUpdates {
       const stage = (item: Pick<Order, 'fulfillmentStatus' | 'assignmentId' | 'timestamps'>) => {
         const run = item.assignmentId ? this.repo.dispatchState.runs[item.assignmentId] : undefined;
         return [item.fulfillmentStatus, item.timestamps?.prepCompletedAt, item.assignmentId,
-          run?.status, run?.driverId, run?.providerId];
+          run?.status, run?.driverId, run?.providerId, run?.external?.status, run?.external?.providerStage, run?.external?.cargoArrivalReportedAt];
       };
       const version = JSON.stringify([order.storeId, order.statusHistory?.length, order.deliveryReview?.status,
         stage(order), order.childShipments?.map(stage)]);

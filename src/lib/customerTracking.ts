@@ -1,9 +1,10 @@
 import type { ChildShipment, GPSTelemetry, Order, Store } from '../types';
 import type { DispatchRun } from '../types/dispatch';
-import type { CustomerTracking, CustomerTrackingCoordinates, CustomerTrackingTiming } from '../types/customerTracking';
-import { TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
+import type { CargoDeliveryStatus, CustomerTracking, CustomerTrackingCoordinates, CustomerTrackingTiming } from '../types/customerTracking';
+import { bookedDeliveryWindow, TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
 import { orderWarehouse, visibleWindow } from './orderViews';
 import { customerMayCancelDelivery, dispatchBlocksCancellation } from './orderCancellation';
+import { cargoNotificationTimes } from './deliveryPushMilestones';
 
 export const CUSTOMER_TRACKING_TRAIL_POINTS = 24;
 const TRAIL_MAX_AGE_MS = 5 * 60_000;
@@ -38,20 +39,6 @@ function coordinates(point?: CustomerTrackingCoordinates | null): CustomerTracki
   return { lat: point.lat, lng: point.lng };
 }
 
-function bookedWindow(order: Order, startedAt: string) {
-  const slot = order.scheduledWindow;
-  if (!slot?.slotId || !/^\d{4}-\d{2}-\d{2}$/.test(slot.date) ||
-    !/^\d{2}:\d{2}$/.test(slot.startTime) || !/^\d{2}:\d{2}$/.test(slot.endTime)) return null;
-  const opening = dateMillis(`${slot.date}T${slot.startTime}:00-05:00`);
-  const closing = dateMillis(`${slot.date}T${slot.endTime}:00-05:00`);
-  if (!opening || !closing || closing <= opening || closing <= Date.parse(startedAt)) return null;
-  // Date.parse rolls certain impossible calendar dates into the following month.
-  const bogotaDate = new Date(opening - 5 * 60 * 60_000).toISOString().slice(0, 10);
-  if (bogotaDate !== slot.date) return null;
-  if (!order.transportConfirmation && dateMillis(order.originalPromiseWindow?.end) !== closing) return null;
-  return new Date(closing).toISOString();
-}
-
 export function buildTrackingTiming(order: Order, child: ChildShipment | undefined, now: number, run?: DispatchRun): CustomerTrackingTiming {
   const tracked = child ?? order;
   const selected = child ? child.parentOrderId === order.id : !(order.isSplitOrder || order.childShipments?.length || order.deliveryMode === 'TURBO_DIVIDIDO');
@@ -81,11 +68,30 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
   } else {
     timing.startedAt = isoDate(order.timestamps?.confirmedAt, now) ?? stages.confirmedAt;
     if (timing.startedAt && order.deliveryMode === 'PROGRAMADO') {
-      timing.dueAt = bookedWindow(order, timing.startedAt);
-      if (timing.dueAt) timing.source = 'BOOKED_WINDOW';
+      const window = bookedDeliveryWindow(order, Date.parse(timing.startedAt));
+      if (window) {
+        timing.dueAt = new Date(window.closesAt).toISOString();
+        timing.source = 'BOOKED_WINDOW';
+      }
     }
   }
   return timing;
+}
+
+export function cargoDeliveryStatus(order: Order, child?: ChildShipment, run?: DispatchRun): CargoDeliveryStatus | undefined {
+  const shipment = child ?? order;
+  const booking = run?.external;
+  if (!run || !booking || booking.providerId !== 'rappi-cargo' || booking.simulation ||
+    run.orderId !== order.id || run.id !== shipment.assignmentId || run.shipmentId !== child?.shipmentId ||
+    (child ? child.parentOrderId !== order.id : order.isSplitOrder || order.childShipments?.length) ||
+    order.deliveryReview?.status === 'PENDING' || ['ENTREGADO', 'CANCELADO'].includes(shipment.fulfillmentStatus)) return;
+  switch (booking.providerStage) {
+    case 'PICKED_UP': return shipment.fulfillmentStatus === 'CON_INCIDENCIA' ? undefined : 'EN_CAMINO';
+    case 'DELIVERED': return 'ENTREGADO';
+    case 'FAILED':
+    case 'RETURNED': return 'CON_INCIDENCIA';
+    default: if (booking.status === 'CANCELLED') return 'CON_INCIDENCIA';
+  }
 }
 
 export function buildCustomerTracking({
@@ -104,9 +110,11 @@ export function buildCustomerTracking({
   const destination = { address: order.deliveryAddress.address, coordinates: coordinates(order.deliveryAddress.coordinates) };
 
   const timing = buildTrackingTiming(order, child, now, run);
+  const cargoStatus = cargoDeliveryStatus(order, child, run);
   const pending = order.deliveryReview?.status === 'PENDING' || tracked.fulfillmentStatus === 'PENDIENTE_CONFIRMACION';
   const isSelectedShipment = !isSplitOrder || !!child;
   const isTurbo = order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO';
+  const isCargoDelivery = isTurbo || (!isSplitOrder && order.deliveryMode === 'PROGRAMADO' && timing.source === 'BOOKED_WINDOW');
   const shipmentId = child?.shipmentId;
   const isInTransit = isSelectedShipment && !pending && tracked.fulfillmentStatus === 'EN_CAMINO';
   const isMatchingAssignment = !!run && isSelectedShipment && run.id === tracked.assignmentId &&
@@ -116,7 +124,7 @@ export function buildCustomerTracking({
   const custodyReleased = !!run?.transfer?.releasedAt && !run.transfer.acceptedAt;
   const currentCustody = isInTransit && isMatchingRun && run?.status === 'PICKED_UP' && !custodyReleased && custodyStartedAt > 0;
   // Cargo has its own custody and freshness checks. Reading its snapshot never polls the provider.
-  const cargoLocation = isTurbo && isInTransit && isMatchingAssignment && run.external && !run.driverId &&
+  const cargoLocation = isCargoDelivery && isInTransit && isMatchingAssignment && run.external && !run.driverId &&
     run.status === 'PICKED_UP' && (!child || child.parentOrderId === order.id)
     ? getCargoLocation?.(order.id, shipmentId) : undefined;
   const driverIsVisible = !pending && isMatchingRun && !custodyReleased &&
@@ -145,6 +153,7 @@ export function buildCustomerTracking({
 
   return {
     orderId: order.id, orderNumber: order.orderNumber, shipmentId, status: tracked.fulfillmentStatus,
+    cargoStatus, cargoMilestones: cargoStatus ? cargoNotificationTimes(run) : undefined,
     canCancel: isSelectedShipment && customerMayCancelDelivery(tracked) &&
       (!run || (isMatchingAssignment && !dispatchBlocksCancellation(run))),
     deliveryMode: order.deliveryMode, scheduledWindow: timing.source === 'BOOKED_WINDOW' ? visibleWindow(order.scheduledWindow) : undefined,

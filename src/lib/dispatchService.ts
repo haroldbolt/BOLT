@@ -19,16 +19,15 @@ import type {
 import type { TransportConfig, TransportVehicle } from "../types/transport";
 import { planTransport } from "./transportPlanner";
 import { visibleDestination, visibleCoordinates } from "./orderViews";
-import { TURBO_PICKUP_MINUTES } from "./customerTrackingTiming";
+import { bookedDeliveryWindow, TURBO_PICKUP_MINUTES } from "./customerTrackingTiming";
 import { GuestOrderAccess } from "./guestOrderAccess";
 import { OrdersRepository } from "./ordersRepository";
 import type {
   DispatchProvider,
   ProviderQuote,
   ProviderResult,
-  ProviderShipmentContext,
 } from "./dispatchProviders";
-import { DISABLED_LIVE_PROVIDERS } from "./dispatchProviders";
+import { DISABLED_LIVE_PROVIDERS, providerShipment } from "./dispatchProviders";
 import { CargoLocationCache, type CargoCustody, type CargoLocationView } from "./cargoLocation";
 import { DispatchError } from "./dispatchError";
 export { DispatchError } from "./dispatchError";
@@ -75,6 +74,8 @@ export interface DispatchDependencies {
   providers?: DispatchProvider[];
   externalBudgetCOP?: number;
   ownFleetOnly?: boolean;
+  cargoOnly?: boolean;
+  cargoPushTracking?: boolean;
   simulation?: boolean;
   holdDispatch?: (order: Order) => boolean;
   simulationVehicle?: (order: Order) => TransportVehicle | undefined;
@@ -302,7 +303,7 @@ export class DispatchService {
         const replay = saved.id !== order.id || (guestSession && this.state.guestAccess?.grants[saved.id]?.length);
         if (guestSession && replay && !this.guestAccess.allows(saved.id, guestSession))
           throw new DispatchError(409, 'CHECKOUT_REVIEW_REQUIRED', 'Recupera el seguimiento privado de la compra.');
-        if (result.created) this.repo.startReservedPreparation(saved);
+        if (result.created) this.repo.startReservedPreparation(saved, this.now());
         this.registerOrder(saved);
         if (guestSession && !replay) this.guestAccess.grant(saved, guestSession, 'checkout');
       }
@@ -322,7 +323,7 @@ export class DispatchService {
       this.checkResult(result);
       Object.assign(order!,candidate,identity,{fulfillmentStatus:'CONFIRMADO',payment:{...candidate.payment,status:'PENDIENTE',transactionId:undefined},deliveryReview:{...review,status:'CONFIRMED',confirmedAt:new Date(this.now()).toISOString(),confirmedBy:actorId,customerAgreementReference,confirmationToken:candidate.transportConfirmation}});
       if(order!.childShipments) order!.childShipments.forEach((s,i)=>{s.assignmentId=`${order!.assignmentId}-${i+1}`;s.tripId=`${order!.tripId}-${i+1}`;s.statusHistory=[]});
-      this.repo.startReservedPreparation(order!);
+      this.repo.startReservedPreparation(order!, this.now());
       this.registerOrder(order!);
       this.event('DELIVERY_REVIEW_CONFIRMED',actorId,undefined,id);
       return {success:true,order:order!};
@@ -642,7 +643,7 @@ export class DispatchService {
       return this.state.config;
     });
   }
-  private fit(r: DispatchRun, v: TransportVehicle) {
+  private fit(r: DispatchRun, v: TransportVehicle, cargo = false) {
     const { order, shipment } = this.target(r),
       mode = order.deliveryMode === "PROGRAMADO" ? "PROGRAMADO" : "TURBO";
     if (
@@ -673,6 +674,7 @@ export class DispatchService {
         },
         drivers: [fake],
         orders: [],
+        cargoVehicles: cargo ? [v] : undefined,
       },
       slot,
     );
@@ -762,18 +764,6 @@ export class DispatchService {
     }
     return this.now() + (pickupSeconds + Math.max(0, order.estimatedDeliveryMinutes * 60)) * 1000 <= this.dispatchWindowEnd(order);
   }
-  private providerShipment(order: Order, shipment: Order | ChildShipment): ProviderShipmentContext {
-    const { address, municipality, coordinates, details } = order.deliveryAddress;
-    return {
-      destination: { address, city: municipality || '', coordinates, details },
-      items: shipment.items.map(({ productId, name, quantity, price }) => ({
-        productId, name, quantity, unitPriceCOP: price,
-      })),
-      totalValueCOP: shipment.items.reduce((total, item) => total + item.price * item.quantity, 0),
-      hasRestrictedItems: shipment.items.some(item => item.requiresPrescription),
-      customer: { name: order.customer.name, email: order.customer.email, phone: order.customer.phone },
-    };
-  }
   private providerEnabled(provider: DispatchProvider | undefined, simulation: boolean) {
     return provider && provider.simulation === simulation && simulation === !!this.deps.simulation &&
       (simulation || provider.id === 'rappi-cargo') ? provider : undefined;
@@ -794,8 +784,13 @@ export class DispatchService {
       const r = this.run(id),
         { order, shipment } = this.target(r);
       if (this.deps.simulation && this.deps.holdDispatch?.(order)) return;
+      const cargoScheduled = this.deps.cargoOnly && order.deliveryMode === "PROGRAMADO";
+      const cargoWindow = cargoScheduled
+        ? bookedDeliveryWindow(order, Date.parse(order.timestamps?.confirmedAt ?? order.createdAt))
+        : null;
+      if (cargoWindow && this.now() < cargoWindow.opensAt) return;
       if (
-        order.scheduledWindow &&
+        !cargoScheduled && order.scheduledWindow &&
         this.now() + Math.max(0, order.estimatedDeliveryMinutes * 60) * 1000 <
           Date.parse(
             `${order.scheduledWindow.date}T${order.scheduledWindow.startTime}:00-05:00`,
@@ -815,7 +810,7 @@ export class DispatchService {
       )
         return;
       if (this.holdForPrescription(r, order, shipment)) return;
-      const windowEnd = this.dispatchWindowEnd(order);
+      const windowEnd = cargoScheduled ? cargoWindow?.closesAt ?? -Infinity : this.dispatchWindowEnd(order);
       if (
         this.now() >= windowEnd ||
         (r.searchStartedAt !== undefined &&
@@ -850,7 +845,7 @@ export class DispatchService {
         vehicle: TransportVehicle;
         estimate: PickupEstimate;
       }[] = [];
-      for (const a of Object.values(this.state.accounts)) {
+      for (const a of this.deps.cargoOnly ? [] : Object.values(this.state.accounts)) {
         if (r.attempted.includes(a.driverId)) continue;
         const c = this.eligible(r, a.driverId);
         if (!c) continue;
@@ -901,7 +896,7 @@ export class DispatchService {
           !this.providerEnabled(p, p.simulation) ||
           (p.simulation && this.deps.simulationVehicle?.(order)) ||
           (!p.simulation && (candidates.some(candidate => this.eligible(r, candidate.id)) ||
-            order.deliveryMode === "PROGRAMADO" ||
+            (order.deliveryMode === "PROGRAMADO" && !this.deps.cargoOnly) ||
             shipment.items.some(item => item.requiresPrescription) ||
             !this.externalCostAllowed(r, 0, p))) ||
           !p.capabilities.quote ||
@@ -913,7 +908,7 @@ export class DispatchService {
           continue;
         if (!p.simulation) {
           const vehicle = p.vehicleFor?.(order.storeId, order.deliveryMode || "TURBO", r.cashDue);
-          if (!vehicle || !this.fit(r, vehicle)) continue;
+          if (!vehicle || !this.fit(r, vehicle, true)) continue;
         }
         try {
           const q = await this.bounded(
@@ -922,7 +917,7 @@ export class DispatchService {
               storeId: order.storeId,
               mode: order.deliveryMode || "TURBO",
               cashCOP: r.cashDue,
-              ...(!p.simulation && { shipment: this.providerShipment(order, shipment) }),
+              ...(!p.simulation && { shipment: providerShipment(order, shipment) }),
             }),
           );
           if (
@@ -936,7 +931,7 @@ export class DispatchService {
             this.now() - q.estimate.observedAt <=
               this.state.config.routeMaxAgeSeconds * 1000 &&
             this.externalFitsWindow(order, q) &&
-            this.fit(r, q.vehicle) &&
+            this.fit(r, q.vehicle, !p.simulation) &&
             (!r.cashDue || q.canCollectCash) &&
             this.externalCostAllowed(r, q.costCOP, p)
           )
@@ -1006,11 +1001,14 @@ export class DispatchService {
           d.activeAssignmentId = id;
           this.event("OFFER_CREATED", adminId, id, offer.id);
         });
-      else if (r.reason !== "NO_ELIGIBLE_CAPACITY")
+      else {
+        const reason = this.deps.cargoOnly ? "CARGO_CAPACITY_UNAVAILABLE" : "NO_ELIGIBLE_CAPACITY";
+        if (r.reason === reason) return;
         this.repo.transaction(() => {
-          r.reason = "NO_ELIGIBLE_CAPACITY";
-          this.event("NO_ELIGIBLE_CAPACITY", "SYSTEM", id);
+          r.reason = reason;
+          this.event(reason, "SYSTEM", id);
         });
+      }
     } finally {
       this.inFlight.delete(id);
     }
@@ -1041,13 +1039,14 @@ export class DispatchService {
         r !== this.state.runs[r.id] ||
         r.status !== "SEARCHING" ||
         q.expiresAt <= this.now() ||
-        !this.fit(r, q.vehicle) ||
         !this.externalFitsWindow(this.target(r).order, q) ||
         (r.external &&
           !["REJECTED", "CANCELLED"].includes(r.external.status)) ||
         !this.externalCostAllowed(r, q.costCOP, p)
       )
         return;
+      const confirmedLoad = this.fit(r, q.vehicle, !p.simulation);
+      if (!confirmedLoad) return;
       const key = p.simulation ? `${r.id}:${crypto.randomUUID()}` : r.id;
       r.attempted.push("provider:" + p.id);
       r.external = {
@@ -1056,7 +1055,7 @@ export class DispatchService {
         status: "REQUESTING",
         quoteId: q.id,
         providerName: p.name,
-        confirmedLoad: this.fit(r, q.vehicle)!,
+        confirmedLoad,
         costCOP: q.costCOP,
         startedAt: this.now(),
         updatedAt: this.now(),
@@ -1074,7 +1073,7 @@ export class DispatchService {
       idempotencyKey: key,
       quote: q,
       dispatchId: r.id,
-      ...(!p.simulation && { cashCOP: r.cashDue, shipment: this.providerShipment(order, shipment) }),
+      ...(!p.simulation && { cashCOP: r.cashDue, shipment: providerShipment(order, shipment) }),
     }));
     // A timed-out call can still complete. Apply that response only to the same durable request key.
     void pending
@@ -1093,22 +1092,32 @@ export class DispatchService {
       if (
         !e ||
         e.key !== key ||
+        (!e.simulation && result.cargoOrderId && e.cargoOrderId && e.cargoOrderId !== result.cargoOrderId) ||
+        (!e.simulation && result.cargoUpdatedAt !== undefined &&
+          (result.cargoUpdatedAt < e.startedAt || result.cargoUpdatedAt > this.now() ||
+           result.cargoUpdatedAt < (e.cargoUpdatedAt ?? 0))) ||
         ["CANCELLED", "REJECTED"].includes(e.status) ||
         ["DELIVERED", "CANCELLED"].includes(r.status)
       )
         return;
+      e.cargoOrderId ??= result.cargoOrderId;
       if (!e.simulation && result.stage) {
-        if (e.providerStage === "DELIVERED" || e.providerStage === "RETURNED" ||
+        if ((e.providerStage === "DELIVERED" && result.stage !== "DELIVERED") || e.providerStage === "RETURNED" ||
             (e.providerStage === "FAILED" && result.stage === "PICKED_UP")) return;
-        const narrower = e.providerStage !== result.stage;
-        e.providerStage = result.stage;
+        if (e.providerStage !== result.stage) {
+          e.providerStage = result.stage;
+          e.updatedAt = this.now();
+          e.reference = result.reference || e.reference;
+          if (result.stage === "FAILED" || result.stage === "RETURNED") r.status = "INCIDENT";
+          r.reason = "EXTERNAL_PROVIDER_" + result.stage + "_REQUIRES_RECONCILIATION";
+          this.event("EXTERNAL_PROVIDER_" + result.stage, actorId, r.id);
+        }
         if (result.cashCollectionIndicated !== undefined) e.cashCollectionIndicated = result.cashCollectionIndicated;
-        e.updatedAt = this.now();
-        e.reference = result.reference || e.reference;
-        if (!narrower) return;
-        if (result.stage === "FAILED" || result.stage === "RETURNED") r.status = "INCIDENT";
-        r.reason = "EXTERNAL_PROVIDER_" + result.stage + "_REQUIRES_RECONCILIATION";
-        this.event("EXTERNAL_PROVIDER_" + result.stage, actorId, r.id);
+        if (result.stage === "PICKED_UP" && result.cargoArrived) e.cargoArrivalReportedAt ??= this.now();
+        e.cargoUpdatedAt = result.cargoUpdatedAt ?? e.cargoUpdatedAt;
+        if (result.stage === "PICKED_UP" || result.stage === "DELIVERED") {
+          this.applyCargoPickupEvidence(r, result);
+        }
         return;
       }
       if (!e.simulation && e.providerStage) return;
@@ -1124,6 +1133,7 @@ export class DispatchService {
         (e.status === "ACCEPTED" && result.status === "UNKNOWN")
       )
         return;
+      e.cargoUpdatedAt = result.cargoUpdatedAt ?? e.cargoUpdatedAt;
       if (e.status === "ASSIGNED" && result.status === "ASSIGNED") return;
       if (result.status === "CANCELLED") e.cancellationPending = false;
       e.status =
@@ -1197,17 +1207,69 @@ export class DispatchService {
       }
     });
   }
+
+  /** A callback must match the durable Cargo booking, including after BOLT restarts it under the same reference. */
+  async receiveCargoWebhook(reference: string, result: ProviderResult) {
+    const run = Object.hasOwn(this.state.runs, reference) ? this.state.runs[reference] : undefined;
+    const booking = run?.external;
+    if (this.deps.simulation || !run || !booking || booking.simulation || booking.providerId !== "rappi-cargo" ||
+        booking.key !== reference || result.reference !== reference ||
+        run.driverId || ["DELIVERED", "CANCELLED"].includes(run.status) ||
+        ["REJECTED", "CANCELLED"].includes(booking.status)) return;
+    const order = this.repo.getOrderById(run.orderId);
+    const shipment = run.shipmentId ? order?.childShipments?.find(item => item.shipmentId === run.shipmentId) : order;
+    if (shipment?.assignmentId !== run.id || order?.deliveryReview?.status === "PENDING" ||
+        terminal(shipment.fulfillmentStatus)) return;
+    if (!booking.cargoOrderId || !result.cargoOrderId) {
+      // Bookings created before the ID was persisted can be bound by a trusted order-status read.
+      await this.reconcile(run.id);
+    }
+    const current = this.state.runs[reference];
+    const external = current?.external;
+    if (!external || external.startedAt !== booking.startedAt || !result.cargoOrderId ||
+        external.cargoOrderId !== result.cargoOrderId) return;
+    const repeatedStage = external.providerStage && external.providerStage === result.stage &&
+        (result.cargoUpdatedAt ?? 0) <= (external.cargoUpdatedAt ?? 0) &&
+        (result.cargoPickedUpAt === undefined || current.pickedUpAt !== undefined) &&
+        (!result.cargoArrived || external.cargoArrivalReportedAt !== undefined);
+    if (!repeatedStage) this.applyExternal(current.id, reference, result, "RAPPI_CARGO_WEBHOOK");
+    if (result.cargoLocation && this.tracksCargoLocations()) {
+      const custody = this.cargoCustody(this.state.runs[reference]);
+      if (custody) this.cargoLocations.record(custody, custody, result, this.now(), this.state.config.locationMaxAgeSeconds);
+    }
+  }
+
+  private applyCargoPickupEvidence(run: DispatchRun, result: ProviderResult) {
+    const booking = run.external!;
+    const at = result.cargoPickedUpAt;
+    if (at === undefined || !Number.isSafeInteger(at) || at < booking.startedAt || at > this.now() ||
+        at > (result.cargoUpdatedAt ?? Infinity) ||
+        !result.cargoOrderId || booking.cargoOrderId !== result.cargoOrderId ||
+        run.pickedUpAt !== undefined || run.driverId || booking.cancellationPending) return;
+    const { order, shipment } = this.target(run);
+    if (shipment.assignmentId !== run.id || order.deliveryReview?.status === "PENDING" ||
+        !["LISTO_PARA_DESPACHO", "REPARTIDOR_ASIGNADO"].includes(shipment.fulfillmentStatus) ||
+        this.prescriptionPending(order, shipment)) return;
+    booking.driver ??= result.driver;
+    booking.pickupEvidence = { pickedUpAt: new Date(at).toISOString(), sourceReference: "RAPPI_CARGO:" + result.cargoOrderId };
+    this.completeCargoPickup(run, order, shipment, { role: "SISTEMA", id: "RAPPI_CARGO" }, at,
+      "Recogida física reportada en el historial verificado de Rappi Cargo.");
+  }
   private cargoMapEnabled() {
-    if ((this.deps.sessionEnv ?? process.env).BOLT_CARGO_TRACKING_MAP_ENABLED === '1') return true;
-    this.cargoLocations.clear();
-    return false;
+    const enabled = (this.deps.sessionEnv ?? process.env).BOLT_CARGO_TRACKING_MAP_ENABLED === '1';
+    if (!enabled && !this.deps.cargoPushTracking) this.cargoLocations.clear();
+    return enabled;
+  }
+
+  private tracksCargoLocations() {
+    return this.deps.cargoPushTracking || this.cargoMapEnabled();
   }
 
   private cargoCustody(run?: DispatchRun, order = run && this.repo.getOrderById(run.orderId)): CargoCustody | undefined {
     const external = run?.external;
     if (!run || !order || !external || run.orderId !== order.id || run.driverId || run.transfer ||
         terminal(order.fulfillmentStatus) || order.deliveryReview?.status === 'PENDING' ||
-        (order.deliveryMode !== 'TURBO' && order.deliveryMode !== 'TURBO_DIVIDIDO') ||
+        (!isTurbo(order) && order.deliveryMode !== 'PROGRAMADO') ||
         run.status !== 'PICKED_UP' || !run.pickedUpAt || !external.driver?.id ||
         external.status !== 'ASSIGNED' || external.cancellationPending ||
         (external.providerStage && external.providerStage !== 'PICKED_UP') ||
@@ -1232,6 +1294,10 @@ export class DispatchService {
     const assignment = shipmentId ? order.childShipments?.find(child => child.shipmentId === shipmentId)?.assignmentId : order.assignmentId;
     const run = assignment && Object.hasOwn(this.state.runs, assignment) ? this.state.runs[assignment] : undefined;
     if (!run || run.orderId !== orderId || run.shipmentId !== shipmentId) return;
+    return this.cargoLocationForRun(run, order);
+  }
+
+  cargoLocationForRun(run: DispatchRun, order: Order) {
     const custody = this.cargoCustody(run, order);
     if (!custody) {
       this.cargoLocations.remove(run.id);
@@ -1251,7 +1317,7 @@ export class DispatchService {
     let pollFailed = true;
     if (!p.simulation) this.nextProviderPoll.set(id, {nextAt: this.now() + 15_000, delayMs: 15_000});
     try {
-      const custody = this.cargoMapEnabled() ? this.cargoCustody(r) : undefined;
+      const custody = this.tracksCargoLocations() ? this.cargoCustody(r) : undefined;
       const {key, reference, startedAt, providerId, simulation} = e;
       const result = await this.bounded(p.status(simulation ? reference || key : key));
       pollFailed = result.status === "UNKNOWN";
@@ -1259,7 +1325,8 @@ export class DispatchService {
       if (!current?.external || current.external.key !== key || current.external.startedAt !== startedAt ||
           current.external.providerId !== providerId || current.external.simulation !== simulation ||
           current.external.reference !== reference) return;
-      if (custody && this.cargoMapEnabled()) {
+      if (current.external.cargoOrderId && result.cargoOrderId && current.external.cargoOrderId !== result.cargoOrderId) return;
+      if (custody && this.tracksCargoLocations()) {
         // Coordinates are independent of the operational transition, even on a repeated state.
         this.cargoLocations.record(custody, this.cargoCustody(current), result, this.now(), this.state.config.locationMaxAgeSeconds);
       }
@@ -1268,7 +1335,7 @@ export class DispatchService {
     } catch {
       /* Keep unknown/pending. Never book a second service on timeout. */
     } finally {
-      if (pollFailed && !p.simulation && this.cargoMapEnabled()) {
+      if (pollFailed && !p.simulation && this.tracksCargoLocations()) {
         // Status/quotas use the same upstream request; a failing map never starts its own retry loop.
         const delayMs = Math.min(previousDelay * 2, 120_000);
         this.nextProviderPoll.set(id, {nextAt: this.now() + delayMs, delayMs});
@@ -1341,8 +1408,8 @@ export class DispatchService {
       return this.driverDispatch(r, id);
     });
   }
-  private recordPickup(r: DispatchRun, actor: OrderActor, at = this.now()) {
-    const transition = this.repo.confirmPickup(r.orderId, actor, r.shipmentId, at);
+  private recordPickup(r: DispatchRun, actor: OrderActor, at = this.now(), reason?: string) {
+    const transition = this.repo.confirmPickup(r.orderId, actor, r.shipmentId, at, reason);
     this.checkResult(transition);
     const shipment = transition.childShipment ?? transition.order;
     const persistedAt = Date.parse(shipment?.timestamps?.pickedUpAt ?? '');
@@ -1623,20 +1690,26 @@ export class DispatchService {
         fail("PICKUP_EVIDENCE_REQUIRED", "Acredita la recogida física al presenciarla o registra su hora real con soporte.");
       }
       const actor = { role: "ADMINISTRADOR" as const, id: adminId };
-      if (shipment.fulfillmentStatus === 'LISTO_PARA_DESPACHO') {
-        this.checkResult(this.repo.transitionStatus(order.id, "REPARTIDOR_ASIGNADO", actor, {
-          shipmentId: r.shipmentId, effectiveAt: pickedUpAt, reason: "Coordinación verificó la recogida física por Rappi Cargo",
-        }));
-      }
-      if (e.confirmedLoad) shipment.transportLoad = e.confirmedLoad;
-      this.recordPickup(r, actor, pickedUpAt);
-      e.status = "ASSIGNED";
-      r.providerId = e.providerId;
-      r.assignedAt ??= pickedUpAt;
-      r.reason = e.providerStage === "DELIVERED" ? "EXTERNAL_PROVIDER_DELIVERED_REQUIRES_RECONCILIATION" : undefined;
-      this.event("PICKUP_CONFIRMED", adminId, id, "RAPPI_CARGO");
+      this.completeCargoPickup(r, order, shipment, actor, pickedUpAt, "Coordinación verificó la recogida física por Rappi Cargo.");
       return { ok: true };
     });
+  }
+
+  private completeCargoPickup(run: DispatchRun, order: Order, shipment: Order | ChildShipment,
+    actor: OrderActor, pickedUpAt: number, reason: string) {
+    const booking = run.external!;
+    if (shipment.fulfillmentStatus === "LISTO_PARA_DESPACHO") {
+      this.checkResult(this.repo.transitionStatus(order.id, "REPARTIDOR_ASIGNADO", actor, {
+        shipmentId: run.shipmentId, effectiveAt: pickedUpAt, reason,
+      }));
+    }
+    if (booking.confirmedLoad) shipment.transportLoad = booking.confirmedLoad;
+    this.recordPickup(run, actor, pickedUpAt, reason);
+    booking.status = "ASSIGNED";
+    run.providerId = booking.providerId;
+    run.assignedAt ??= pickedUpAt;
+    run.reason = booking.providerStage === "DELIVERED" ? "EXTERNAL_PROVIDER_DELIVERED_REQUIRES_RECONCILIATION" : undefined;
+    this.event("PICKUP_CONFIRMED", actor.id ?? "RAPPI_CARGO", run.id, "RAPPI_CARGO");
   }
   confirmCargoDelivery(id: string, pin: string, amountCOP: number, collectionReference: string, adminId: string) {
     const r = this.run(id);
@@ -2040,9 +2113,10 @@ export class DispatchService {
   }
   async tick() {
     this.synchronizeOrders();
-    if (this.cargoMapEnabled()) {
+    this.repo.startDueScheduledPreparation(this.now());
+    if (this.tracksCargoLocations()) {
       this.cargoLocations.sweep(id => this.cargoCustody(this.state.runs[id]), this.now(), this.state.config.locationMaxAgeSeconds);
-    }
+    } else this.cargoLocations.clear();
     if (
       Object.values(this.state.offers).some(
         (o) => o.status === "PENDING" && o.expiresAt <= this.now(),
@@ -2302,7 +2376,8 @@ export class DispatchService {
       config: this.state.config,
       providers: DISABLED_LIVE_PROVIDERS.map(provider =>
         provider.id === "rappi" && this.deps.providers?.some(candidate => this.providerEnabled(candidate, false))
-          ? { ...provider, name: "Rappi Cargo", enabled: true, reason: "Respaldo Turbo de la flota propia" }
+          ? { ...provider, name: "Rappi Cargo", enabled: true,
+              reason: this.deps.cargoOnly ? "Despacho exclusivo de Turbo y Programado" : "Respaldo Turbo de la flota propia" }
           : provider),
       simulation: !!this.deps.simulation,
       drivers: Object.keys(this.state.accounts).map((id) =>

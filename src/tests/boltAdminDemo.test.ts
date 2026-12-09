@@ -72,24 +72,25 @@ try {
   assert.equal(quote.recommendedMode, 'PROGRAMADO');
   assert.ok(quote.transportPlan?.feasible);
   assert.ok(quote.transportWindow);
+  const scheduledWindow = quote.scheduledSlots.filter(slot => slot.availableCapacity > 0 && !slot.cutoffPassed).at(-1)!;
   assert.equal(context.config.vehicles.length, 0);
   const confirmed = dispatch.confirmPendingOrder(order.id, {
     ...order,
     fulfillmentStatus: 'CONFIRMADO',
     deliveryMode: 'PROGRAMADO',
-    scheduledWindow: quote.transportWindow,
+    scheduledWindow,
     transportLoad: quote.transportPlan.shipments[0],
     transportConfirmation: 'demo-quote',
   }, 'demo-suba', 'Simulación: cliente acepta la franja y los costos.');
   assert.equal(confirmed.order?.id, order.id);
-  assert.equal(confirmed.order?.fulfillmentStatus, 'EN_ALISTAMIENTO');
+  assert.equal(confirmed.order?.fulfillmentStatus, 'CONFIRMADO');
   assert.equal(catalog.getSalesProducts()[0].reservedStockByStore[store.id], 2);
   assert.ok(dispatch.authorizeGuest(order.id, dispatch.guestToken(order)));
   const actor = { role: 'ADMINISTRADOR' as const, id: 'demo-suba' };
-  for (const status of ['EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO'] as const) {
-    assert.ok(orders.transitionStatus(order.id, status, actor).success);
-  }
-  time = Date.parse(quote.transportWindow.date + 'T' + quote.transportWindow.startTime + ':00-05:00') + 1000;
+  time = Date.parse(scheduledWindow.date + 'T' + scheduledWindow.startTime + ':00-05:00') + 1000;
+  await dispatch.tick();
+  assert.equal(confirmed.order?.fulfillmentStatus, 'EN_ALISTAMIENTO');
+  assert.ok(orders.transitionStatus(order.id, 'LISTO_PARA_DESPACHO', actor, { effectiveAt: time }).success);
   await dispatch.search(order.assignmentId!);
   assert.equal(orders.dispatchState.runs[order.assignmentId!].status, 'PENDING');
   assert.deepEqual(orders.dispatchState.offers, {});

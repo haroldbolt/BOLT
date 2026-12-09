@@ -99,10 +99,11 @@ function Brand() {
   return <div className="ba-brand"><span className="ba-brand-icon"><Zap size={23} fill="currentColor" aria-hidden="true" /></span><span>BOLT<small>ADMIN</small></span></div>;
 }
 
-function Status({ status }: { status: FulfillmentStatus }) {
+function Status({ status, cargoStatus }: { status: FulfillmentStatus; cargoStatus?: AdminOrder['cargoStatus'] }) {
+  status = cargoStatus ?? status;
   const tone = status === 'PENDIENTE_CONFIRMACION' ? 'warning' : status === 'CON_INCIDENCIA' ? 'danger'
     : status === 'ENTREGADO' || status === 'CONFIRMADO' ? 'success' : 'neutral';
-  return <span className={`ba-status ba-status-${tone}`}>{statusLabels[status] || status}</span>;
+  return <span className={`ba-status ba-status-${tone}`}>{cargoStatus === 'ENTREGADO' ? 'Entregado por Cargo' : statusLabels[status] || status}</span>;
 }
 
 function Empty({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
@@ -474,7 +475,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   const visibleOrders = scopedOrders?.filter(order => {
     const { status } = orderFiltersForView;
     const matchesStatus = status === 'all' || (status === 'active'
-      ? !isPending(order) && !isClosed(order) : order.fulfillmentStatus === status);
+      ? !isPending(order) && !isClosed(order) : (order.cargoStatus ?? order.fulfillmentStatus) === status);
     return matchesStatus && (!query || normalize(`${orderLabel(order)} ${order.items.map(item => item.name).join(' ')}`).includes(query));
   });
 
@@ -767,7 +768,7 @@ function OrderRows({ orders, selected, onSelect }: { orders: AdminOrder[]; selec
           {scheduled && <p className="ba-order-schedule"><DeliverySchedule window={order.scheduledWindow} showLabel /></p>}
           <small>Recibido · {timeLabel(order.createdAt)}</small>
         </th>
-        <td><Status status={order.fulfillmentStatus} /></td><td>{number.format(order.items.reduce((sum, item) => sum + item.quantity, 0))} ud.</td>
+        <td><Status status={order.fulfillmentStatus} cargoStatus={order.cargoStatus} /></td><td>{number.format(order.items.reduce((sum, item) => sum + item.quantity, 0))} ud.</td>
         <td><button type="button" className="ba-icon-btn" aria-label={`Ver pedido ${orderLabel(order)}`} onClick={() => onSelect(order)}><ChevronRight size={19} /></button></td>
       </tr>;
     })}
@@ -776,7 +777,8 @@ function OrderRows({ orders, selected, onSelect }: { orders: AdminOrder[]; selec
 
 function AdminTurboTime({ order, shipment }: { order: ReceivedOrder; shipment?: NonNullable<AdminOrder['childShipments']>[number] }) {
   const mode = order.deliveryMode;
-  const status = shipment ? shipment.fulfillmentStatus : order.fulfillmentStatus;
+  const delivery = shipment ?? order;
+  const status = delivery.cargoStatus ?? delivery.fulfillmentStatus;
   const timing = shipment ? shipment.timing : order.timing;
   const [, tick] = useState(0);
   const running = status === 'EN_CAMINO' && timing?.source === 'PHYSICAL_PICKUP';
@@ -841,6 +843,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
   };
   function preparationButton(status: FulfillmentStatus, shipmentId?: string) {
     if (!canPrepare || (status !== 'CONFIRMADO' && status !== 'EN_ALISTAMIENTO')) return null;
+    if (status === 'CONFIRMADO' && order.preparationStartsAt) return null;
     return <button type="button" className="ba-btn ba-btn-primary" disabled={preparing} onClick={() => void prepare(status, shipmentId)}>
       {preparing ? <LoaderCircle size={16} className="ba-spin" /> : <Box size={16} />} {status === 'CONFIRMADO' ? 'Iniciar preparación' : 'Marcar preparado para recoger'}
     </button>;
@@ -848,11 +851,14 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
   return <section className="ba-panel ba-order-detail" aria-label="Detalle del pedido">
     <div className="ba-panel-head"><div><p>Detalle del pedido</p><h2 ref={heading} tabIndex={-1}>{orderLabel(order)}</h2></div><button className="ba-icon-btn" type="button" aria-label="Cerrar detalle del pedido" onClick={close}><X size={19} /></button></div>
     <div className="ba-order-body">
-      <Status status={order.fulfillmentStatus} />
+      <Status status={order.fulfillmentStatus} cargoStatus={order.cargoStatus} />
       {!order.isSplitOrder && <AdminTurboTime order={order} />}
       <dl className="ba-order-meta"><div><dt>Sede</dt><dd>{order.storeName}</dd></div><div><dt>Recibido</dt><dd>{timeLabel(order.createdAt)}</dd></div>
         <div><dt>Modalidad</dt><dd>{deliveryModeLabel(orderMode(order))}</dd></div>
         {orderMode(order) === 'PROGRAMADO' && <div><dt>Franja</dt><dd><DeliverySchedule window={order.scheduledWindow} /></dd></div>}
+        {order.preparationStartsAt && <div><dt>Alistamiento previsto</dt>
+          <dd><time dateTime={order.preparationStartsAt}>{formatDateBogota(order.preparationStartsAt)} · {formatTimeBogota(order.preparationStartsAt)}</time></dd>
+        </div>}
         {order.customer?.name && <div><dt>Cliente</dt><dd>{order.customer.name}{order.customer.phone && <> · {order.customer.phone}</>}</dd></div>}
         {order.deliveryAddress?.address && <div><dt>Destino</dt><dd>{order.deliveryAddress.address}</dd></div>}
       </dl>
@@ -860,7 +866,8 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
         <div><span>{isPending(order) ? 'Subtotal de productos' : 'Total del pedido'}</span><strong>{formatCOP(isPending(order) ? order.totals.subtotal : order.totals.total)}</strong></div>
       </section>
       {!order.demoCustomerCheckout && order.payment?.status === 'PENDIENTE' && cashToCollect > 0 &&
-      <p className="ba-info">{order.demoCashCheckout ? 'Efectivo de prueba' : 'Efectivo por recaudar'} · {formatCOP(cashToCollect)}</p>}
+      <p className="ba-info">{order.demoCashCheckout ? 'Efectivo de prueba' :
+        order.cargoStatus === 'ENTREGADO' ? 'Recaudo por verificar' : 'Efectivo por recaudar'} · {formatCOP(cashToCollect)}</p>}
       {order.demoCustomerCheckout && <p className="ba-info"><FlaskConical size={16} aria-hidden="true" /> Pedido de prueba{order.payment?.cashToCollect === 0 && <> · Recaudo {formatCOP(order.payment.cashToCollect)}</>}</p>}
       {order.deliveryReview?.status === 'SIMULATED' && <p className="ba-info">Entrega simulada sin cobro.</p>}
       {isDemo && actor.role === 'COORDINACION' && order.canSimulateDelivery &&
@@ -873,7 +880,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
         onConfirmed={result => changed(result, 'Entrega confirmada. Puedes consultar el nuevo estado del pedido.')} />
         : <p className="ba-info"><ShieldCheck size={16} /> Tu perfil no puede confirmar entregas.</p>)}
       {order.isSplitOrder ? order.childShipments?.map(child => <section key={child.shipmentId} className="ba-order-items" aria-label={`Entrega ${child.shipmentIndex}`}>
-        <h3>Entrega {child.shipmentIndex}</h3><Status status={child.fulfillmentStatus} />
+        <h3>Entrega {child.shipmentIndex}</h3><Status status={child.fulfillmentStatus} cargoStatus={child.cargoStatus} />
         <AdminTurboTime order={order} shipment={child} />
         <ul>{child.items.map(item => <li key={`${item.productId}:${item.presentation}`}><span>{item.name}<small>{item.presentation}</small></span><strong>×{number.format(item.quantity)}</strong></li>)}</ul>
         {preparationButton(child.fulfillmentStatus, child.shipmentId)}

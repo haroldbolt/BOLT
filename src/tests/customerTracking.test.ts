@@ -145,6 +145,19 @@ test('a booked window uses its real closing time in Bogotá', () => {
   const noBookingEvidence = buildCustomerTracking({ ...fixture, order: { ...order, transportConfirmation: undefined } });
   assert.equal(noBookingEvidence.timing.dueAt, null);
   assert.equal(noBookingEvidence.scheduledWindow, undefined);
+
+  const cargoPickup = Date.parse('2026-11-17T14:05:00-05:00');
+  const location = { status: 'LIVE' as const, measuredAt: cargoPickup, coordinates: { lat: 4.725, lng: -74.075 }, etaMinutes: 8 };
+  const cargo = buildCustomerTracking({
+    ...fixture, order: { ...order, timestamps: { ...order.timestamps, pickedUpAt: iso(cargoPickup) } },
+    now: cargoPickup + 1000, getCargoLocation: () => location,
+    run: { ...run, driverId: undefined, providerId: 'rappi-cargo', pickedUpAt: cargoPickup,
+      external: { key: run.id, reference: run.id, providerId: 'rappi-cargo', status: 'ASSIGNED', simulation: false,
+        quoteId: 'fixture', startedAt: cargoPickup - 5000, updatedAt: cargoPickup, costCOP: 0 } },
+  });
+  assert.deepEqual(cargo.cargoLocation, location);
+  assert.equal(cargo.timing.source, 'BOOKED_WINDOW');
+  assert.equal(cargo.estimatedMinutes, undefined);
 });
 
 test('GPS is restricted to fresh, accurate telemetry from the driver in custody', () => {

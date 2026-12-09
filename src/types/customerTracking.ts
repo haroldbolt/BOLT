@@ -6,6 +6,7 @@ export type CustomerTrackingCoordinates = { lat: number; lng: number };
 
 export type TrackingStage = 'confirmedAt' | 'prepStartedAt' | 'prepCompletedAt' |
   'assignedAt' | 'pickedUpAt' | 'deliveredAt' | 'cancelledAt';
+export type CargoDeliveryStatus = Extract<FulfillmentStatus, 'EN_CAMINO' | 'ENTREGADO' | 'CON_INCIDENCIA'>;
 
 export interface CustomerTrackingTiming {
   serverTime: string;
@@ -34,6 +35,8 @@ export interface CustomerTracking {
   orderNumber: string;
   shipmentId?: string;
   status: FulfillmentStatus;
+  cargoStatus?: CargoDeliveryStatus;
+  cargoMilestones?: { arrivedAt?: number; deliveredAt?: number };
   canCancel?: boolean;
   deliveryMode?: DeliveryMode;
   scheduledWindow?: ScheduledDeliveryWindow;

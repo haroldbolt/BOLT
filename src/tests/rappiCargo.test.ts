@@ -154,7 +154,7 @@ test('vincula cotización a sede, despacho, contacto e importe; una aceptación 
     { ...request, shipment: { ...shipped, customer: { ...shipped.customer!, phone: '3000001234' } } },
     { ...request, quote: { ...quote, expiresAt: now } },
   ]) assert.equal((await provider.request(invalid)).status, 'REJECTED');
-  assert.deepEqual(await provider.request(request), { status: 'ACCEPTED', reference });
+  assert.deepEqual(await provider.request(request), { status: 'ACCEPTED', reference, cargoOrderId: '1' });
   assert.deepEqual(traffic.map(({ endpoint }) => endpoint), ['order-validate', 'order-create']);
   assert.equal(traffic[1].payload.order_id, reference);
 });

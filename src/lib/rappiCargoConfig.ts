@@ -5,7 +5,7 @@ const isJson = (value: unknown): value is Json => !!value && typeof value === 'o
 const positiveInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
-function parseSite(storeId: string, raw: unknown): RappiCargoSite {
+function parseSite(storeId: string, raw: unknown, cargoOnly: boolean): RappiCargoSite {
   if (!isJson(raw)) throw Error('Sede sin configuración.');
   const { pickingPointId, vehicleType, maxLoadGrams, cargoDimensionsCm, maxVolumeCm3, packagingGrams } = raw;
   const pointValid = typeof pickingPointId === 'string'
@@ -27,7 +27,7 @@ function parseSite(storeId: string, raw: unknown): RappiCargoSite {
       enabled: true,
       driverId: 'rappi-cargo-' + storeId,
       storeIds: [storeId],
-      modes: ['TURBO'],
+      modes: cargoOnly ? ['TURBO', 'PROGRAMADO'] : ['TURBO'],
       maxLoadGrams,
       maxVolumeCm3,
       packagingGrams,
@@ -52,11 +52,13 @@ export function configureRappiCargo(env: NodeJS.ProcessEnv, operationalStoreIds:
       throw Error('Falta confirmación comercial, credencial o configuración de las sedes del piloto.');
     }
     const rawSites = settings.sites;
-    const sites = Object.fromEntries(operationalStoreIds.map(storeId => [storeId, parseSite(storeId, rawSites[storeId])]));
+    const cargoOnly = env.BOLT_PILOT_CARGO_ONLY === '1';
+    const sites = Object.fromEntries(operationalStoreIds.map(storeId => [storeId, parseSite(storeId, rawSites[storeId], cargoOnly)]));
     const points = Object.values(sites).map(site => String(site.pickingPointId));
     if (new Set(points).size !== points.length) throw Error('El punto de recogida debe corresponder a cada sede.');
     return {
       provider: new RappiCargoProvider({ token, sites, maxCashCOP: settings.maxCashCOP, env }),
+      vehicles: Object.values(sites).map(site => site.vehicle),
       maxCashCOP: settings.maxCashCOP,
       externalBudgetCOP: settings.externalBudgetCOP,
     };
