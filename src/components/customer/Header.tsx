@@ -7,6 +7,7 @@ import React, { useEffect, useState } from 'react';
 import { Search, Camera, MapPin, ChevronDown, User, ShoppingBag, Heart, Clock, X, Bell, Calendar, Compass, Bookmark, Zap } from 'lucide-react';
 import type { Store, DeliveryMode, ScheduledDeliveryWindow } from '../../types';
 import { DeliveryQuote } from '../../lib/deliveryService';
+import { canRequestDeliveryReview } from '../../lib/checkoutReadiness';
 import { photoSearchAvailable } from '../../lib/photoSearchClient';
 
 interface HeaderProps {
@@ -43,12 +44,13 @@ interface HeaderProps {
   wishlistCollectionsCount?: number;
 }
 
-type DeliveryState = 'address' | 'checking' | 'outside' | 'scheduled' | 'turbo' | 'unavailable';
+type DeliveryState = 'address' | 'checking' | 'outside' | 'review' | 'scheduled' | 'turbo' | 'unavailable';
 
 function deliveryStateFor(address: string | undefined, quote: DeliveryQuote | null | undefined, selectedMode?: DeliveryMode): DeliveryState {
   if (!address || quote?.eligibilityStatus === 'ADDRESS_NEEDS_CONFIRMATION') return 'address';
   if (!quote) return 'checking';
   if (quote.eligibilityStatus === 'OUT_OF_COVERAGE') return 'outside';
+  if (canRequestDeliveryReview(quote)) return 'review';
   const { turbo, turboDividido, scheduled } = quote.availableModes;
   if (scheduled && (selectedMode === 'PROGRAMADO' || quote.effectiveMode === 'PROGRAMADO' || (!turbo && !turboDividido))) return 'scheduled';
   return turbo || turboDividido ? 'turbo' : 'unavailable';
@@ -132,6 +134,7 @@ export const Header: React.FC<HeaderProps> = ({
     address: 'Confirma tu dirección para ver las entregas',
     checking: 'Consultando opciones de entrega…',
     outside: COVERAGE_NOTICE.title,
+    review: 'Entrega por confirmar',
     scheduled: 'Envío programado',
     turbo: turboMinutes === null ? 'Turbo disponible' : 'Turbo',
     unavailable: 'Entrega no disponible',
@@ -314,7 +317,7 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="turbo-header__symbol" aria-hidden="true">
                 <Zap className={`turbo-header__bolt${turboActivated ? ' is-activated' : ''}`} size={18} />
                 {deliveryState === 'scheduled' ? <Calendar size={18} /> :
-                  deliveryState === 'checking' ? <Clock size={18} /> :
+                  (deliveryState === 'checking' || deliveryState === 'review') ? <Clock size={18} /> :
                   deliveryState !== 'turbo' && <MapPin size={18} />}
               </span>
               <span>{deliveryLabels[deliveryState]}</span>
