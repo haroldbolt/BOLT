@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { REVIEW_MESSAGE } from '../lib/checkoutReadiness.ts';
 import { createThreeStoreCashFixture, testStores } from './threeStoreCashFixture.ts';
 import { fixtureProduct } from './transportFixtures.ts';
 
@@ -51,7 +52,23 @@ try {
   const plus = option => card.getByRole('button', {name: `Agregar una unidad de ${option.nombre}`, exact: true});
   const count = quantity => card.getByText(`${quantity} ${quantity === 1 ? 'unidad' : 'unidades'}`, {exact: true});
 
+  const quoteUrl = app.origin + '/api/v1/delivery/quote';
+  let quotedReview = false;
+  const reviewQuote = async route => {
+    const response = await route.fetch();
+    const { items } = route.request().postDataJSON();
+    if (!response.ok() || !items?.some(item => item.productId === product.id)) return route.fulfill({ response });
+    const quote = await response.json();
+    quotedReview = true;
+    await route.fulfill({ response, json: { ...quote, reasonCode: 'TRANSPORT_DATA_PENDING', inventoryValidated: true,
+      transportPlan: undefined, reviewRequestToken: 'catalog-fixture-review', message: REVIEW_MESSAGE } });
+  };
+  await page.route(quoteUrl, reviewQuote);
   await select(small);
+  await add(small).click({ trial: true });
+  assert.equal(quotedReview, true);
+  assert.equal(await card.getByText(REVIEW_MESSAGE, {exact: true}).count(), 0);
+  await page.unroute(quoteUrl, reviewQuote);
   await card.getByText(/\$\s*25\.000/).waitFor();
   assert.equal(await card.getByRole('img', {name: `${product.name} · 500 g`}).getAttribute('src'), small.foto);
   await add(small).click();
