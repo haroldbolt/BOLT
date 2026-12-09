@@ -19,7 +19,7 @@ import { COVERAGE_NOTICE } from './data/coverageConfig';
 import {PresentationProvider} from './components/customer/PresentationContext';
 import { saleVariant, salesCatalog } from './lib/variantCommerce';
 import { useGuestCart } from './components/customer/useGuestCart';
-import { productReference } from './lib/guestCart';
+import { productReference, readCartReference, resolveGuestCart, type CartReference } from './lib/guestCart';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { Header } from './components/customer/Header';
 import { BoltLoading, BoltReadyStrike } from './components/common/BoltLoading';
@@ -59,6 +59,8 @@ export default function App() {
   const showStorefrontAccess = !!customerSession.config?.configured && !customerSession.user;
   // Navigation / Routing
   const [currentPath, setCurrentPath] = useState<string>(() => customerNavigationPath(window.location));
+  const checkoutPage = /^\/checkout\/?$/.test(currentPath);
+  const [directPurchase, setDirectPurchase] = useState(() => readCartReference(window.history.state?.directPurchase));
   const orderRoute = currentPath.match(/^\/(?:pedido|confirmacion)\/([a-zA-Z0-9_-]+)\/?$/);
   const [photoNotice, setPhotoNotice] = useState<{ orderId: string; message: string } | null>(null);
   const [accountAccess, setAccountAccess] = useState<AccountAccessMode | null>(() =>
@@ -82,7 +84,7 @@ export default function App() {
   const [orderHistory, setOrderHistory] = useState<{ scope: string | null; orders: Order[] }>({ scope: null, orders: [] });
   const orders = orderHistory.scope === orderScope ? orderHistory.orders : [];
   useDeliveryNotifications(orders, orderScope, orderRoute?.[1] ?? null,
-    currentPath === '/' || /^\/checkout\/?$/.test(currentPath) || !!orderRoute);
+    currentPath === '/' || checkoutPage || !!orderRoute);
   const [historyError, setHistoryError] = useState('');
   const [historyAttempt, setHistoryAttempt] = useState(0);
   const [customerDemoCheckoutEnabled, setCustomerDemoCheckoutEnabled] = useState(false);
@@ -270,6 +272,16 @@ export default function App() {
   const cartBlockReason = catalogLoading ? 'Actualizando tu carrito con el catálogo vigente…' : catalogError ||
     (unavailableCartItems.length ? 'Revisa las presentaciones que ya no están disponibles antes de continuar.' :
     cartItems.some(item => !Number.isFinite(item.product.price) || item.product.price <= 0) ? 'Hay una presentación con precio pendiente de confirmar.' : '');
+  const directBasket = useMemo(() => checkoutPage && directPurchase
+    ? resolveGuestCart([directPurchase], cartCatalog)
+    : null, [checkoutPage, directPurchase, cartCatalog]);
+  const deliveryItems = directBasket?.items ?? cartItems;
+  const unavailableDeliveryItems = directBasket?.unavailable ?? unavailableCartItems;
+  const checkoutBlockReason = directBasket ? (
+    catalogLoading ? 'Actualizando el precio y la disponibilidad de tu producto…' : catalogError ||
+    (unavailableDeliveryItems.length ? 'Esta presentación ya no está disponible. Vuelve al catálogo para elegir otra.' :
+    deliveryItems.some(item => !Number.isFinite(item.product.price) || item.product.price <= 0) ? 'El precio de esta presentación está pendiente de confirmar.' : '')
+  ) : cartBlockReason;
   const refreshCatalog = useCallback(async () => {
     const requestId = ++catalogRequest.current;
     setCatalogLoading(true); setCatalogError('');
@@ -306,9 +318,9 @@ export default function App() {
   const customerAddressDetails = addressBook.current?.details || '';
   const customerCoordinates = addressBook.current?.coordinates;
   const customerTerritory = useMemo(()=>({municipality:addressBook.current?.municipality,locality:addressBook.current?.locality,neighborhood:addressBook.current?.neighborhood}),[addressBook.current?.municipality,addressBook.current?.locality,addressBook.current?.neighborhood]);
-  const [quoteState,setQuoteState]=useState<{quote:DeliveryQuote;revision:number}|null>(null);
-  const deliveryQuote=quoteState?.revision===addressBook.selectionRevision ? quoteState.quote : null;
-  const setDeliveryQuote=useCallback((quote:DeliveryQuote|null)=>setQuoteState(quote?{quote,revision:addressBook.selectionRevision}:null),[addressBook.selectionRevision]);
+  const [quoteState,setQuoteState]=useState<{quote:DeliveryQuote;revision:number;items:CartItem[]}|null>(null);
+  const deliveryQuote=quoteState?.revision===addressBook.selectionRevision && quoteState.items===deliveryItems ? quoteState.quote : null;
+  const setDeliveryQuote=useCallback((quote:DeliveryQuote|null)=>setQuoteState(quote?{quote,revision:addressBook.selectionRevision,items:deliveryItems}:null),[addressBook.selectionRevision,deliveryItems]);
   const currentStore=deliveryQuote ? stores.find(s=>s.id===deliveryQuote.assignedStoreId) || null : null;
   const [isAddressBookOpen,setIsAddressBookOpen]=useState(false);
   const [addressBookMessage,setAddressBookMessage]=useState('');
@@ -367,9 +379,11 @@ export default function App() {
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
 
   // Sync path changes
-  const navigateTo = (path: string, replace = false) => {
-    if (replace) window.history.replaceState({}, '', customerNavigationUrl(path));
-    else window.history.pushState({}, '', customerNavigationUrl(path));
+  const navigateTo = (path: string, replace = false, purchase: CartReference | null = null) => {
+    const state = purchase ? {directPurchase: purchase} : {};
+    if (replace) window.history.replaceState(state, '', customerNavigationUrl(path));
+    else window.history.pushState(state, '', customerNavigationUrl(path));
+    setDirectPurchase(purchase);
     setCurrentPath(path);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -377,6 +391,7 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       setCurrentPath(customerNavigationPath(window.location));
+      setDirectPurchase(readCartReference(window.history.state?.directPurchase));
     };
     window.addEventListener('popstate', onPopState);
 
@@ -442,10 +457,10 @@ export default function App() {
     let cancelled = false;
     const seq=++deliveryRequest.current, revision=addressBook.selectionRevision;
     setDeliveryQuote(null);
-    if (!customerAddress.trim() || !customerCoordinates || catalogLoading || catalogError || unavailableCartItems.length) return;
+    if (!customerAddress.trim() || !customerCoordinates || catalogLoading || catalogError || unavailableDeliveryItems.length) return;
     api.getDeliveryQuote({
       destination: {address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},
-      items:cartItems.map(i=>({productId:i.product.id,quantity:i.quantity})),
+      items:deliveryItems.map(i=>({productId:i.product.id,quantity:i.quantity})),
       requestedMode:selectedDeliveryMode,
       scheduledWindow:selectedDeliveryMode==='PROGRAMADO'?selectedScheduledWindow || undefined:undefined,
     },stores,products).then(q=>{
@@ -460,7 +475,7 @@ export default function App() {
       if(!cancelled && seq===deliveryRequest.current) setAddressBookMessage('No se pudo validar esta dirección. Vuelve a seleccionarla para reintentar.');
     });
     return ()=>{cancelled=true};
-  },[customerAddress,customerAddressDetails,customerCoordinates,customerTerritory,addressBook.selectionRevision,stores,products,cartItems,selectedDeliveryMode,selectedScheduledWindow,catalogLoading,catalogError,unavailableCartItems]);
+  },[customerAddress,customerAddressDetails,customerCoordinates,customerTerritory,addressBook.selectionRevision,stores,products,deliveryItems,selectedDeliveryMode,selectedScheduledWindow,catalogLoading,catalogError,unavailableDeliveryItems,setDeliveryQuote]);
 
   const openAddressBook = () => {setAddressBookMessage('');setIsAddressBookOpen(true)};
   const editDeliveryAddress = (saved?:SavedAddress, useCurrentLocation=false) => {
@@ -519,6 +534,15 @@ export default function App() {
   const handleUpdateQuantity = (product: Product, newQuantity: number) => {
     setDeliveryQuote(null);
     guestCart.setQuantity(productReference(product, newQuantity), Math.max(0, newQuantity));
+  };
+
+  const handleBuyNow = (product: Product, quantity: number) => {
+    invalidateDestination();
+    setDetailProduct(null);
+    setIsCartOpen(false);
+    navigateTo('/checkout', false, productReference(product, quantity));
+    void refreshCatalog();
+    if (!customerAddress.trim() || !customerCoordinates) openAddressBook();
   };
 
   const handleToggleFavorite = (product: Product) => {
@@ -669,9 +693,8 @@ export default function App() {
   if (catalogLoading && cartCatalog === null && document.documentElement.dataset.boltSurface === 'cliente') {
     return <BoltLoading />;
   }
-  const checkoutPage = /^\/checkout\/?$/.test(currentPath);
   return (
-    <PresentationProvider deliveryQuote={deliveryQuote} quantities={cartQuantities} request={{destination:{address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},items:cartItems.map(i=>({productId:i.product.id,quantity:i.quantity})),requestedMode:selectedDeliveryMode,scheduledWindow:selectedDeliveryMode==='PROGRAMADO' ? selectedScheduledWindow || undefined : undefined}}>
+    <PresentationProvider deliveryQuote={deliveryQuote} quantities={cartQuantities} request={{destination:{address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},items:deliveryItems.map(i=>({productId:i.product.id,quantity:i.quantity})),requestedMode:selectedDeliveryMode,scheduledWindow:selectedDeliveryMode==='PROGRAMADO' ? selectedScheduledWindow || undefined : undefined}}>
     <div className="min-h-screen bg-[#F8F9FA] text-slate-900 pb-28">
       {showStartupStrike && <BoltReadyStrike onComplete={() => setShowStartupStrike(false)} />}
       {webMapIssue && !isAddressModalOpen && (
@@ -684,9 +707,10 @@ export default function App() {
         <CheckoutModal
           isOpen
           asPage
-          onClose={() => { navigateTo('/', true); setIsCartOpen(true); }}
-          cartItems={cartItems}
-          cartBlockReason={cartBlockReason}
+          directPurchase={!!directBasket}
+          onClose={() => { navigateTo('/', true); setIsCartOpen(!directBasket); }}
+          cartItems={deliveryItems}
+          cartBlockReason={checkoutBlockReason}
           onRefreshCatalog={() => void refreshCatalog()}
           currentStore={currentStore}
           customerAddress={customerAddress}
@@ -701,7 +725,7 @@ export default function App() {
           onChangeAddress={openAddressBook}
           onOrderSuccess={(order, photoWarning) => {
             setPhotoNotice(photoWarning ? { orderId: order.id, message: photoWarning } : null);
-            guestCart.clear();
+            if (!directBasket) guestCart.clear();
             navigateTo('/pedido/' + encodeURIComponent(order.id), true);
           }}
         />
@@ -1258,15 +1282,14 @@ export default function App() {
 
       {/* Product Detail Modal */}
       <ProductDetailModal
-        cartQuantities={cartQuantities}
         product={detailProduct}
         onClose={() => setDetailProduct(null)}
-        quantityInCart={detailProduct ? (cartQuantities[detailProduct.id] || 0) : 0}
-        onAddToCart={handleAddToCart}
-        onUpdateQuantity={handleUpdateQuantity}
+        catalogReady={!!cartCatalog && !catalogLoading && !catalogError}
+        onAddToCart={handleUpdateQuantity}
+        onBuyNow={handleBuyNow}
+        onConfirmAddress={openAddressBook}
         isFavorite={detailProduct ? !!favorites[detailProduct.id] : false}
         onToggleFavorite={handleToggleFavorite}
-        selectedStoreId={currentStore?.id || ''}
         isCompared={detailProduct ? compareProducts.some(p => p.id === detailProduct.id) : false}
         onToggleCompare={handleToggleCompare}
         isInWishlist={detailProduct ? wishlistProductIds.has(detailProduct.id) : false}
@@ -1358,7 +1381,7 @@ export default function App() {
         saveError={editingAddress ? addressBookMessage : undefined}
         onConfirmAddress={handleConfirmAddress}
         stores={stores}
-        cartItems={cartItems}
+        cartItems={deliveryItems}
         products={products}
       />
 

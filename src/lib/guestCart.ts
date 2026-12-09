@@ -14,6 +14,13 @@ export const productReference = (product: Product, quantity: number): CartRefere
   ...(product.variantId ? { variantId: product.variantId } : {}), quantity,
 });
 
+export function readCartReference(value: unknown): CartReference | null {
+  if (!value || typeof value !== 'object') return null;
+  const { productId, variantId, quantity } = value as Partial<CartReference>;
+  if (!validId(productId) || (variantId !== undefined && !validId(variantId)) || !validQuantity(quantity)) return null;
+  return { productId, ...(variantId ? { variantId } : {}), quantity };
+}
+
 export function readGuestCart(storage?: CartStorage): Snapshot {
   if (!storage) return { references: [], warning: storageWarning };
   try {
@@ -24,11 +31,9 @@ export function readGuestCart(storage?: CartStorage): Snapshot {
     const entries = new Map<string, CartReference>();
     let invalid = false;
     for (const item of data.items) {
-      if (!item || !validId(item.productId) || (item.variantId !== undefined && !validId(item.variantId)) || !validQuantity(item.quantity)) {
-        invalid = true; continue;
-      }
       // Whitelist identifiers and quantity. Never restore browser-supplied commercial data.
-      const ref: CartReference = { productId: item.productId, ...(item.variantId ? { variantId: item.variantId } : {}), quantity: item.quantity };
+      const ref = readCartReference(item);
+      if (!ref) { invalid = true; continue; }
       const key = cartReferenceKey(ref), previous = entries.get(key);
       if (previous) { invalid = true; ref.quantity = Math.max(previous.quantity, ref.quantity); }
       entries.set(key, ref);
@@ -82,7 +87,12 @@ export class GuestCartStore {
   setQuantity(ref: CartReference, quantity: number) {
     if (quantity !== 0 && !validQuantity(quantity)) return;
     const key = cartReferenceKey(ref);
-    this.commit(this.snapshot.references.flatMap(item => cartReferenceKey(item) !== key ? [item] : quantity === 0 ? [] : [{ ...item, quantity }]));
+    const references = this.snapshot.references;
+    if (!references.some(item => cartReferenceKey(item) === key)) {
+      if (quantity > 0) this.commit([...references, { ...ref, quantity }]);
+      return;
+    }
+    this.commit(references.flatMap(item => cartReferenceKey(item) !== key ? [item] : quantity === 0 ? [] : [{ ...item, quantity }]));
   }
   clear = () => this.commit([]);
 }

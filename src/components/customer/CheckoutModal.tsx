@@ -25,6 +25,7 @@ interface CheckoutModalProps {
   isOpen: boolean;
   demoCashReview?: boolean;
   asPage?: boolean;
+  directPurchase?: boolean;
   onClose: () => void;
   cartItems: CartItem[];
   cartBlockReason?: string;
@@ -44,7 +45,7 @@ interface CheckoutModalProps {
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
-  isOpen, asPage = false, demoCashReview = false,
+  isOpen, asPage = false, demoCashReview = false, directPurchase = false,
   onClose,
   cartItems,
   cartBlockReason, onRefreshCatalog,
@@ -269,7 +270,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       : 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto'}>
       {asPage && <button type="button" onClick={onClose} disabled={isSubmitting}
         className="mb-3 inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-bold text-red-700 focus-visible:outline-2 focus-visible:outline-red-700">
-        <ArrowLeft className="size-4" aria-hidden="true" /> Volver al carrito
+        <ArrowLeft className="size-4" aria-hidden="true" /> {directPurchase ? 'Volver al catálogo' : 'Volver al carrito'}
       </button>}
       <div className={asPage ? 'rounded-3xl border border-slate-200 bg-white shadow-sm'
         : 'bg-white rounded-3xl max-w-xl min-[669px]:max-w-4xl w-full max-h-[94vh] overflow-y-auto shadow-2xl animate-in zoom-in-95 border border-slate-100'}>
@@ -673,6 +674,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </>}
           {/* Breakdown and Submit */}
           <div className="bg-slate-50 p-4 rounded-2xl space-y-2 border border-slate-100 text-xs text-slate-600">
+            {directPurchase && cartItems.length > 0 && (
+              <ul aria-label="Productos del pedido" className="space-y-2 border-b border-slate-200 pb-2">
+                {cartItems.map(({product, quantity}) => (
+                  <li key={product.id} className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900">{product.name}</p>
+                      <p>{quantity} × {product.presentation}</p>
+                    </div>
+                    <span className="shrink-0 font-bold text-slate-900">{formatCOP(product.price * quantity)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="flex justify-between">
               <span>Subtotal:</span>
               <span className="font-bold text-slate-900">{formatCOP(subtotal)}</span>

@@ -7,7 +7,7 @@ import {CartActionGate, validateCartAddition} from '../../lib/catalogPurchase';
 
 type Feedback={productId:string;variantId?:string;text:string;error:boolean};
 type PresentationRequest = Omit<QuoteRequest,'destination'> & {destination: Omit<QuoteRequest['destination'],'coordinates'> & {coordinates?:QuoteRequest['destination']['coordinates']}};
-type Context = {choices:Record<string,string>; select:(product:string,id:string)=>void; request:PresentationRequest; quantities:Record<string,number>; quote:(request:QuoteRequest)=>Promise<DeliveryQuote>; storeId?:string; busyId?:string; feedback?:Feedback; add:(product:Product,commit:(product:Product)=>void)=>Promise<void>};
+type Context = {choices:Record<string,string>; select:(product:string,id:string)=>void; request:PresentationRequest; quantities:Record<string,number>; quote:(request:QuoteRequest)=>Promise<DeliveryQuote>; storeId?:string; busyId?:string; feedback?:Feedback; add:(product:Product,commit:(product:Product)=>void,quantity?:number)=>Promise<void>};
 const PresentationContext=createContext<Context | null>(null);
 
 export function PresentationProvider({request, quantities, children, deliveryQuote}: {request:PresentationRequest; quantities:Record<string,number>; children:React.ReactNode; deliveryQuote?:DeliveryQuote | null}) {
@@ -27,7 +27,7 @@ export function PresentationProvider({request, quantities, children, deliveryQuo
     cache.current.set(key,{until:now+15000,promise});
     return promise;
   },[]);
-  const add=async(product:Product,commit:(product:Product)=>void)=>{
+  const add=async(product:Product,commit:(product:Product)=>void,quantity?:number)=>{
     await gate.current.run(async()=>{
       setBusyId(product.id);setFeedback(undefined);
       const before=JSON.stringify(live.current), snapshot=live.current.request;
@@ -36,7 +36,7 @@ export function PresentationProvider({request, quantities, children, deliveryQuo
         if (!snapshot.destination.address.trim() || !snapshot.destination.coordinates) throw new Error('Ingresa y confirma tu dirección antes de agregar.');
         const confirmedRequest: QuoteRequest = {...snapshot,destination:{...snapshot.destination,coordinates:snapshot.destination.coordinates}};
         // This write-facing check bypasses the display cache. Stock is still revalidated at checkout.
-        await validateCartAddition({product,request:confirmedRequest,quote:api.getDeliveryQuote,isCurrent:()=>JSON.stringify(live.current)===before,commit});
+        await validateCartAddition({product,request:confirmedRequest,quote:api.getDeliveryQuote,isCurrent:()=>JSON.stringify(live.current)===before,commit,quantity});
         cache.current.clear();
         setFeedback({productId,variantId:product.variantId,text:`Agregado al carrito: ${product.presentation}`,error:false});
       } catch(error) {
@@ -49,17 +49,22 @@ export function PresentationProvider({request, quantities, children, deliveryQuo
   return <PresentationContext.Provider value={{choices,select:(p,id)=>{setChoices(old=>({...old,[p]:id}));setFeedback(undefined);},request,quantities,quote,storeId:confirmed ? deliveryQuote?.assignedStoreId : undefined,busyId,feedback,add}}>{children}</PresentationContext.Provider>;
 }
 
-export function usePresentation(product:Product) {
+export function usePresentation(product:Product, detail?: {draft?: {productId:string; quantity:number}}) {
   const ctx=useContext(PresentationContext);
   if(!ctx) throw new Error('PresentationProvider is required');
   const selectorRef=useRef<HTMLFieldSetElement>(null);
   const [visible,setVisible]=useState(false);
   const selected=selectedPresentation(product,ctx.choices[product.id]);
+  const quantity=selected ? ctx.quantities[selected.id] || 0 : 0;
+  const desiredQuantity=selected && detail
+    ? (detail.draft?.productId===selected.id ? detail.draft.quantity : Math.max(1,quantity))
+    : undefined;
   const [result,setResult]=useState<{key:string;quote:DeliveryQuote|null}>();
   const [revision,retry]=useState(0);
   const hasDestination=!!ctx.request.destination.address.trim() && Number.isFinite(ctx.request.destination.coordinates?.lat) && Number.isFinite(ctx.request.destination.coordinates?.lng);
-  const request:QuoteRequest | null=ctx.request.destination.coordinates ? {...ctx.request,destination:{...ctx.request.destination,coordinates:ctx.request.destination.coordinates},items:selected ? prospectiveItems(ctx.request.items || [],selected) : []} : null;
+  const request:QuoteRequest | null=ctx.request.destination.coordinates ? {...ctx.request,destination:{...ctx.request.destination,coordinates:ctx.request.destination.coordinates},items:selected ? prospectiveItems(ctx.request.items || [],selected,desiredQuantity) : []} : null;
   const key=JSON.stringify(request);
+  const quoteVisible=!!detail || visible;
   useEffect(()=>{
     const el=selectorRef.current;
     if(!el) return;
@@ -68,7 +73,7 @@ export function usePresentation(product:Product) {
     observer.observe(el);return()=>observer.disconnect();
   },[product.id]);
   useEffect(()=>{
-    if(!request || !selected || !hasSalePrice(selected) || !hasDestination || !visible) return;
+    if(!request || !selected || !hasSalePrice(selected) || !hasDestination || !quoteVisible) return;
     let cancelled=false;
     setResult(undefined);
     ctx.quote(request).then(quote=>{if(!cancelled)setResult({key,quote});}).catch(()=>{if(!cancelled)setResult({key,quote:null});});
@@ -77,9 +82,9 @@ export function usePresentation(product:Product) {
     const refresh=()=>{if(document.visibilityState==='visible')retry(v=>v+1);};
     document.addEventListener('visibilitychange',refresh);
     return()=>{cancelled=true;clearTimeout(timer);document.removeEventListener('visibilitychange',refresh);};
-  },[key,selected?.commerceRevision,visible,hasDestination,revision,ctx.quote]);
+  },[key,selected?.commerceRevision,quoteVisible,hasDestination,revision,ctx.quote]);
   const current=result?.key===key ? result : undefined;
   const availability=presentationAvailability(selected,current?.quote || null,!current,hasDestination);
   const focusSelector=()=>{selectorRef.current?.scrollIntoView({block:'nearest',behavior:'smooth'});selectorRef.current?.querySelector<HTMLInputElement>('input:checked, input')?.focus();};
-  return {selected,selectedId:selected?.variantId,select:(id:string)=>ctx.select(product.id,id),selectorRef,focusSelector,availability,quantity:selected ? ctx.quantities[selected.id] || 0 : 0,retry:()=>retry(v=>v+1),storeId:current?.quote?.assignedStoreId || ctx.storeId,busy:!!ctx.busyId,adding:!!selected && ctx.busyId===selected.id,feedback:ctx.feedback?.productId===product.id && ctx.feedback.variantId===selected?.variantId ? ctx.feedback : undefined,add:async(commit:(product:Product)=>void)=>{if(!selected){focusSelector();return;}await ctx.add(selected,commit);retry(v=>v+1);}};
+  return {selected,selectedId:selected?.variantId,select:(id:string)=>ctx.select(product.id,id),selectorRef,focusSelector,availability,quantity,desiredQuantity,hasDestination,retry:()=>retry(v=>v+1),storeId:current?.quote?.assignedStoreId || ctx.storeId,busy:!!ctx.busyId,adding:!!selected && ctx.busyId===selected.id,feedback:ctx.feedback?.productId===product.id && ctx.feedback.variantId===selected?.variantId ? ctx.feedback : undefined,add:async(commit:(product:Product)=>void)=>{if(!selected){focusSelector();return;}await ctx.add(selected,commit,desiredQuantity);retry(v=>v+1);}};
 }
