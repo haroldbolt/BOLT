@@ -37,6 +37,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   if (!isOpen) return null;
 
   const hasPrescriptionItems=cartItems.some(i=>i.product.requiresPrescription);
+  const unitCount = pendingCount ?? (cartItems.reduce((count, item) => count + item.quantity, 0) + unavailableItems.reduce((count, item) => count + item.quantity, 0));
   const subtotal = cartItems.reduce((acc, item) => acc + (item.product.price * item.quantity), 0);
   const totalWeightKg = deliveryQuote?.transportPlan?.feasible ? deliveryQuote.totalWeightKg : null;
   const ready=hasConfirmedDeliveryQuote(deliveryQuote);
@@ -55,7 +56,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             <ShoppingBag className="w-5 h-5 text-red-600" />
             <h3 className="font-extrabold text-slate-900 text-base">Mi Carrito Bolt Pets</h3>
             <span className="text-xs bg-red-100 text-red-700 font-bold px-2 py-0.5 rounded-full">
-              {pendingCount ?? (cartItems.reduce((a, b) => a + b.quantity, 0) + unavailableItems.reduce((a, b) => a + b.quantity, 0))} items
+              {unitCount} {unitCount === 1 ? 'unidad' : 'unidades'}
             </span>
           </div>
           <button

@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { createThreeStoreCashFixture, testStores } from './threeStoreCashFixture.ts';
+import { fixtureProduct } from './transportFixtures.ts';
+
+const require = createRequire(import.meta.url);
+const { chromium, devices, webkit } = require(process.env.BOLT_BROWSER_MODULE || 'playwright-core');
+const webkitExecutable = process.env.BOLT_TEST_WEBKIT;
+const store = testStores.find(({id}) => id === 'HUB_SUBA');
+const product = { ...fixtureProduct('RDI-CATALOGO', 500), name: 'Alimento variado RDI', price: 25_000, bodegaIds: [store.id] };
+const variant = (name, weight, price, stock) => ({
+  varianteId: `RDI-CATALOGO-${weight}`, sku: `RDI-CATALOGO-${weight}`, nombre: name, price,
+  foto: `/uploads/catalog/prueba-rdi-${weight}.png`, bodegaIds: [store.id],
+  stockByStore: { [store.id]: stock }, reservedStockByStore: {}, transport: { ...product.transport, weightGrams: weight },
+});
+const small = variant('500 g', 500, 25_000, 3);
+const large = variant('1 kg', 1000, 41_000, 2);
+product.presentaciones = [small, large];
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+const app = await createThreeStoreCashFixture({ ownFleetOnly: true, catalogProducts: [product] });
+let browser;
+
+try {
+  await app.start(true);
+  await app.registerFleet(await app.login());
+  browser = await (webkitExecutable ? webkit : chromium).launch({
+    executablePath: webkitExecutable || process.env.BOLT_TEST_CHROME || undefined,
+  });
+  const context = await browser.newContext({ ...devices['iPhone 13'], locale: 'es-CO',
+    timezoneId: 'America/Bogota', serviceWorkers: 'block', reducedMotion: 'reduce' });
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== app.origin) return route.abort();
+    if ([small.foto, large.foto].includes(url.pathname)) return route.fulfill({ contentType: 'image/png', body: pixel });
+    return route.continue();
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  await page.goto(app.origin);
+  await page.evaluate(destination => {
+    localStorage.setItem('bolt_pets_tour_completed', 'true');
+    localStorage.setItem('bolt_pets_guest_addresses_v1', JSON.stringify({ version: 1, addresses: [], current: destination }));
+  }, store.destination);
+  await page.reload();
+  await page.getByRole('searchbox', {name: 'Buscar producto o marca'}).fill(product.name);
+
+  const card = page.getByRole('article', {name: product.name});
+  const cart = page.getByRole('button', {name: /Ver carrito/});
+  const select = option => card.getByText(option.nombre, {exact: true}).click();
+  const add = option => card.getByRole('button', {name: `Agregar ${product.name}, ${option.nombre}`, exact: true});
+  const plus = option => card.getByRole('button', {name: `Agregar una unidad de ${option.nombre}`, exact: true});
+  const count = quantity => card.getByText(`${quantity} ${quantity === 1 ? 'unidad' : 'unidades'}`, {exact: true});
+
+  await select(small);
+  await card.getByText(/\$\s*25\.000/).waitFor();
+  assert.equal(await card.getByRole('img', {name: `${product.name} · 500 g`}).getAttribute('src'), small.foto);
+  await add(small).click();
+  await count(1).waitFor();
+  await page.getByRole('button', {name: /1 presentación Ver carrito/}).waitFor();
+  await card.getByText('Disponible para Turbo', {exact: true}).waitFor();
+  await plus(small).evaluate(button => {
+    button.click();
+    button.click();
+  });
+  await count(2).waitFor();
+  await page.getByRole('button', {name: /1 presentación Ver carrito.*50\.000/}).waitFor();
+
+  await select(large);
+  await card.getByText(/\$\s*41\.000/).waitFor();
+  assert.equal(await card.getByRole('img', {name: `${product.name} · 1 kg`}).getAttribute('src'), large.foto);
+  await add(large).click();
+  await count(1).waitFor();
+  await page.getByRole('button', {name: /2 presentaciones Ver carrito/}).waitFor();
+  await plus(large).click();
+  await count(2).waitFor();
+  await card.getByText(/Inventario insuficiente/i).waitFor();
+  assert.equal(await plus(large).isDisabled(), true);
+
+  await select(small);
+  await count(2).waitFor();
+  await card.getByRole('button', {name: 'Quitar una unidad de 500 g', exact: true}).click();
+  await card.getByRole('button', {name: 'Quitar 500 g del carrito', exact: true}).click();
+  await page.getByRole('button', {name: /1 presentación Ver carrito/}).waitFor();
+  await add(small).click();
+  await cart.getByText(/\$\s*107\.000/).waitFor();
+  await cart.click();
+  const drawer = page.getByRole('dialog', {name: 'Mi carrito'});
+  await drawer.getByText('3 unidades', {exact: true}).waitFor();
+  await drawer.getByText(/Cantidad: 1/).waitFor();
+  await drawer.getByText(/Cantidad: 2/).waitFor();
+  await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
+  await page.waitForURL('**/checkout');
+  const cash = page.getByRole('radio', {name: 'Pagas en efectivo al recibir'});
+  await cash.waitFor();
+  assert.equal(await cash.isChecked(), true);
+  await page.getByText('Subtotal:', {exact: true}).locator('..').getByText(/\$\s*107\.000/).waitFor();
+  await page.getByLabel('Nombre completo', {exact: true}).fill('Cliente de revisión');
+  await page.getByLabel('Teléfono móvil', {exact: true}).fill('3000000000');
+  await page.getByLabel('Correo electrónico', {exact: true}).fill('catalogo@rdi.invalid');
+  const posted = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/orders');
+  await page.getByRole('button', {name: 'Confirmar pedido', exact: true}).click();
+  const response = await posted;
+  const order = await response.json();
+  assert.ok(response.ok(), order.error || String(response.status()));
+  assert.deepEqual(Object.fromEntries(order.items.map(item => [item.sku, item.quantity])), {[small.sku]: 1, [large.sku]: 2});
+  assert.equal(order.payment.method, 'CASH_ON_DELIVERY');
+  console.log(`PASS ${webkitExecutable ? 'WebKit' : 'Chromium'} móvil: presentaciones independientes, límite de stock y checkout en efectivo`);
+} finally {
+  try { await browser?.close(); } finally { await app.dispose(); }
+}
