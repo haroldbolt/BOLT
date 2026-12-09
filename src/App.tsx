@@ -318,18 +318,32 @@ export default function App() {
   const customerAddressDetails = addressBook.current?.details || '';
   const customerCoordinates = addressBook.current?.coordinates;
   const customerTerritory = useMemo(()=>({municipality:addressBook.current?.municipality,locality:addressBook.current?.locality,neighborhood:addressBook.current?.neighborhood}),[addressBook.current?.municipality,addressBook.current?.locality,addressBook.current?.neighborhood]);
-  const [quoteState,setQuoteState]=useState<{quote:DeliveryQuote;revision:number;items:CartItem[]}|null>(null);
-  const deliveryQuote=quoteState?.revision===addressBook.selectionRevision && quoteState.items===deliveryItems ? quoteState.quote : null;
-  const setDeliveryQuote=useCallback((quote:DeliveryQuote|null)=>setQuoteState(quote?{quote,revision:addressBook.selectionRevision,items:deliveryItems}:null),[addressBook.selectionRevision,deliveryItems]);
+  // Selecting the same address again or changing the address book also refreshes coverage.
+  const destination = useMemo(() => customerAddress.trim() && customerCoordinates
+    ? {address:customerAddress, details:customerAddressDetails, coordinates:customerCoordinates, ...customerTerritory}
+    : null, [customerAddress, customerAddressDetails, customerCoordinates, customerTerritory, addressBook.selectionRevision, addressStore]);
+  const [coverageState, setCoverageState] = useState<{destination: NonNullable<typeof destination>; quote: DeliveryQuote | null}>();
+  const activeCoverage = coverageState?.destination === destination ? coverageState : undefined;
+  const addressCoverage = activeCoverage?.quote ?? null;
+  const coverageFailed = activeCoverage?.quote === null;
+  const [quoteState,setQuoteState]=useState<{quote:DeliveryQuote;destination:typeof destination;items:CartItem[]}|null>(null);
+  const deliveryQuote=quoteState?.destination===destination && quoteState.items===deliveryItems ? quoteState.quote : null;
+  const setDeliveryQuote=useCallback((quote:DeliveryQuote|null)=>setQuoteState(quote?{quote,destination,items:deliveryItems}:null),[destination,deliveryItems]);
   const currentStore=deliveryQuote ? stores.find(s=>s.id===deliveryQuote.assignedStoreId) || null : null;
   const [isAddressBookOpen,setIsAddressBookOpen]=useState(false);
   const [addressBookMessage,setAddressBookMessage]=useState('');
   const [addressDraft,setAddressDraft]=useState<AddressDestination|null>(null);
   const [editingAddress,setEditingAddress]=useState<SavedAddress|null>(null);
   const deliveryRequest=useRef(0);
-  const announcedAddress=useRef(-1);
+  const announcedAddress=useRef<typeof destination>(null);
   const [selectedDeliveryMode, setSelectedDeliveryMode] = useState<DeliveryMode>('TURBO');
   const [selectedScheduledWindow, setSelectedScheduledWindow] = useState<ScheduledDeliveryWindow | null>(null);
+  const canScheduleBasket = !!deliveryQuote?.availableModes.scheduled;
+  const headerScheduledWindow = canScheduleBasket && selectedScheduledWindow &&
+    deliveryQuote?.scheduledSlots.some(slot => slot.slotId === selectedScheduledWindow.slotId &&
+      slot.date === selectedScheduledWindow.date && !slot.cutoffPassed && slot.availableCapacity > 0)
+    ? selectedScheduledWindow : null;
+  const canChooseSchedule = !checkoutPage && canScheduleBasket && deliveryQuote?.effectiveMode === 'PROGRAMADO';
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
   const [initialLocationAttempt, setInitialLocationAttempt] = useState<DeviceLocationAttempt | null>(null);
   const [isScheduledModalOpen, setIsScheduledModalOpen] = useState(false);
@@ -453,13 +467,30 @@ export default function App() {
   // This also handles restoration and changes made in another tab, without touching the cart.
   useEffect(()=>{invalidateDestination()},[addressBook.selectionRevision]);
 
+  const shoppingPage = currentPath === '/' || checkoutPage;
+  useEffect(() => {
+    if (!shoppingPage || !destination) return;
+    let cancelled = false;
+    api.getAddressCoverage(destination).then(quote => {
+      if (cancelled) return;
+      setCoverageState({destination, quote});
+      if (announcedAddress.current !== destination) {
+        announcedAddress.current = destination;
+        setCoverageAlert(quote.eligibilityStatus === 'OUT_OF_COVERAGE');
+      }
+    }).catch(() => {
+      if (!cancelled) setCoverageState({destination, quote: null});
+    });
+    return () => { cancelled = true; };
+  }, [destination, shoppingPage]);
+
   useEffect(() => {
     let cancelled = false;
     const seq=++deliveryRequest.current, revision=addressBook.selectionRevision;
     setDeliveryQuote(null);
-    if (!customerAddress.trim() || !customerCoordinates || catalogLoading || catalogError || unavailableDeliveryItems.length) return;
+    if (!destination || catalogLoading || catalogError || unavailableDeliveryItems.length) return;
     api.getDeliveryQuote({
-      destination: {address:customerAddress,details:customerAddressDetails,coordinates:customerCoordinates,...customerTerritory},
+      destination,
       items:deliveryItems.map(i=>({productId:i.product.id,quantity:i.quantity})),
       requestedMode:selectedDeliveryMode,
       scheduledWindow:selectedDeliveryMode==='PROGRAMADO'?selectedScheduledWindow || undefined:undefined,
@@ -467,15 +498,11 @@ export default function App() {
       if(cancelled || seq!==deliveryRequest.current || revision!==addressStore.getSnapshot().selectionRevision) return;
       setDeliveryQuote(q);
       if(selectedScheduledWindow && !q.scheduledSlots.some(s=>s.slotId===selectedScheduledWindow.slotId && s.date===selectedScheduledWindow.date && !s.cutoffPassed && s.availableCapacity>0)) setSelectedScheduledWindow(null);
-      if(announcedAddress.current!==revision) {
-        announcedAddress.current=revision;
-        setCoverageAlert(q.eligibilityStatus==='OUT_OF_COVERAGE');
-      }
     }).catch(()=>{
       if(!cancelled && seq===deliveryRequest.current) setAddressBookMessage('No se pudo validar esta dirección. Vuelve a seleccionarla para reintentar.');
     });
     return ()=>{cancelled=true};
-  },[customerAddress,customerAddressDetails,customerCoordinates,customerTerritory,addressBook.selectionRevision,stores,products,deliveryItems,selectedDeliveryMode,selectedScheduledWindow,catalogLoading,catalogError,unavailableDeliveryItems,setDeliveryQuote]);
+  },[destination,addressBook.selectionRevision,addressStore,stores,products,deliveryItems,selectedDeliveryMode,selectedScheduledWindow,catalogLoading,catalogError,unavailableDeliveryItems,setDeliveryQuote]);
 
   const openAddressBook = () => {setAddressBookMessage('');setIsAddressBookOpen(true)};
   const editDeliveryAddress = (saved?:SavedAddress, useCurrentLocation=false) => {
@@ -733,7 +760,7 @@ export default function App() {
       {/* Header */}
       <Header
         customerIdentity={customerSession.user}
-        currentStore={currentStore}
+        currentStore={stores.find(store => store.id === addressCoverage?.assignedStoreId) || null}
         allStores={stores}
         onSelectStore={openAddressBook}
         selectedCategory={selectedCategory}
@@ -760,15 +787,17 @@ export default function App() {
         totalOrdersCount={orders.length}
         customerAddress={customerAddress}
         customerAddressDetails={customerAddressDetails}
-        deliveryQuote={deliveryQuote}
+        addressCoverage={addressCoverage}
+        coverageFailed={coverageFailed}
+        showTravelEstimate={cartReferences.length === 0 || !!deliveryQuote?.availableModes.turbo || !!deliveryQuote?.availableModes.turboDividido}
+        turboTravelSeconds={(cartReferences.length ? deliveryQuote : addressCoverage)?.etaComponents?.roadTravelSeconds}
         onOpenAddressModal={openAddressBook}
         onOpenSavedAddresses={openAddressBook}
         savedAddressCount={addressBook.addresses.length}
         activeAddressName={addressBook.addresses.find(a=>a.id===addressBook.current?.savedId)?.name}
-        canSaveAddress={!!addressBook.current && !addressBook.current.savedId && !!deliveryQuote && deliveryQuote.eligibilityStatus!=='ADDRESS_NEEDS_CONFIRMATION'}
-        selectedDeliveryMode={selectedDeliveryMode}
-        selectedScheduledWindow={selectedScheduledWindow}
-        onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+        canSaveAddress={!!addressBook.current && !addressBook.current.savedId && !!addressCoverage && addressCoverage.eligibilityStatus!=='ADDRESS_NEEDS_CONFIRMATION'}
+        selectedScheduledWindow={headerScheduledWindow}
+        onOpenScheduledModal={canScheduleBasket ? () => setIsScheduledModalOpen(true) : undefined}
         onOpenTour={handleRestartTour}
         onOpenWishlist={() => {
           setCurrentTab('deseos');
@@ -1354,7 +1383,8 @@ export default function App() {
       )}
 
       <SavedAddressesModal accountSaved={!!customerSession.user} isOpen={isAddressBookOpen} onClose={()=>setIsAddressBookOpen(false)}
-        addresses={addressBook.addresses} current={addressBook.current} quote={deliveryQuote}
+        addresses={addressBook.addresses} current={addressBook.current} quote={addressCoverage}
+        coverageFailed={coverageFailed} canChooseSchedule={canChooseSchedule}
         warning={addressBook.warning} message={addressBookMessage}
         onAdd={()=>editDeliveryAddress()} onEdit={editDeliveryAddress}
         onUseCurrentLocation={()=>editDeliveryAddress(undefined,true)}
@@ -1362,7 +1392,7 @@ export default function App() {
         onRemove={id=>{const active=addressStore.remove(id);if(active){invalidateDestination();setAddressBookMessage('Eliminaste la dirección en uso. Selecciona otra antes de confirmar el pedido.')}else setAddressBookMessage('Dirección eliminada.')}}
         onDefault={id=>{addressStore.setDefault(id);setAddressBookMessage('Dirección predeterminada actualizada. La dirección de esta compra se conserva hasta que elijas otra.')}}
         onSave={(name,isDefault)=>{const result=addressStore.saveCurrent(name,isDefault);setAddressBookMessage(result.message);return result.ok}}
-        onContinue={()=>{setIsAddressBookOpen(false);if(!checkoutPage && deliveryQuote?.territoryInfo?.isCovered && deliveryQuote.effectiveMode==='PROGRAMADO')setIsScheduledModalOpen(true)}}
+        onContinue={()=>{setIsAddressBookOpen(false);if(canChooseSchedule)setIsScheduledModalOpen(true)}}
       />
 
       {/* Address Confirmation & Coverage Modal */}
@@ -1381,8 +1411,6 @@ export default function App() {
         saveError={editingAddress ? addressBookMessage : undefined}
         onConfirmAddress={handleConfirmAddress}
         stores={stores}
-        cartItems={deliveryItems}
-        products={products}
       />
 
       {/* Scheduled Delivery Date and Slot Selection Modal */}
@@ -1417,7 +1445,7 @@ export default function App() {
 
       {/* Push Notification Real-Time Toast Banner */}
       <PushNotificationBanner
-        notice={coverageAlert && deliveryQuote?.eligibilityStatus==='OUT_OF_COVERAGE' ? {...COVERAGE_NOTICE,onDismiss:()=>setCoverageAlert(false),onAction:()=>{setCoverageAlert(false);openAddressBook()}} : undefined}
+        notice={coverageAlert && addressCoverage?.eligibilityStatus==='OUT_OF_COVERAGE' ? {...COVERAGE_NOTICE,onDismiss:()=>setCoverageAlert(false),onAction:()=>{setCoverageAlert(false);openAddressBook()}} : undefined}
         onNavigateToOrder={(orderId) => navigateTo(`/pedido/${orderId}`)}
       />
 

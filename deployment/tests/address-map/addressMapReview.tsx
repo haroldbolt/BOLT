@@ -64,7 +64,7 @@ function loadStreetTiles(){
 async function reset(saved=false, waitFor: 'form' | 'map' | 'tiles' = 'tiles'){
   quoteRequests=[]; reverseCalls=forwardCalls=gpsCalls=gpsError=0; unexpected=[];
   interceptReverse=async f=>resolved(f);interceptForward=async()=>candidates(chapinero,suba);
-  flushSync(()=>root.render(<React.StrictMode><AddressConfirmationModal key={++mount} isOpen onClose={()=>{}} currentAddress={saved?cedritos.address:''} currentDetails={saved?'Recepción':''} currentCoordinates={saved?cedritos.coordinates:undefined} currentTerritory={saved?cedritos:undefined} onConfirmAddress={()=>true} stores={INITIAL_STORES} cartItems={[]}/></React.StrictMode>));
+  flushSync(()=>root.render(<React.StrictMode><AddressConfirmationModal key={++mount} isOpen onClose={()=>{}} currentAddress={saved?cedritos.address:''} currentDetails={saved?'Recepción':''} currentCoordinates={saved?cedritos.coordinates:undefined} currentTerritory={saved?cedritos:undefined} onConfirmAddress={()=>true} stores={INITIAL_STORES}/></React.StrictMode>));
   await eventually(()=>street(),'No se montó el formulario');
   if(waitFor==='form')return;
   el('[data-address-map-frame]')?.scrollIntoView({block:'center'});
