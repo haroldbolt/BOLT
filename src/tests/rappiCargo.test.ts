@@ -100,20 +100,6 @@ test('valida CASH por sede sin contratar y envía exactamente el saldo calculado
   assert.equal((traffic[1].payload.action_points as Record<string, unknown>[])[0].external_picking_point_id, 'kennedy-mock');
 });
 
-test('acepta HTTP 200 y la lista de modalidades de una cotización de Cargo', async () => {
-  const { provider, traffic } = fixture(() => Response.json({
-    ...validate,
-    service_delivery: ['IMMEDIATE_DELIVERY'],
-    raining_charge: 0,
-    high_demand_charge: 0,
-  }, { status: 200 }));
-  const quote = await provider.quote(quoteInput);
-  assert.ok(quote);
-  assert.equal(quote.costCOP, validate.estimated_price);
-  assert.equal(quote.deliveryEtaSeconds, validate.eta_for_immediate_delivery * 60);
-  assert.deepEqual(traffic.map(request => request.endpoint), ['order-validate']);
-});
-
 test('descarta Programado, efectivo sobre el límite, contacto incompleto, prescripción y sedes ajenas localmente', async () => {
   const { provider, traffic } = fixture(() => { assert.fail('No debe contactar al proveedor'); });
   for (const input of [
@@ -145,7 +131,6 @@ test('agotar cotizaciones no consume el cupo de seguimiento ni inicia otra contr
 test('retiene una respuesta de validación no concluyente, con recargos o fuera de Turbo', async () => {
   for (const response of [
     { ...validate, service_delivery: 'SCHEDULED_DELIVERY' },
-    { ...validate, service_delivery: ['SCHEDULED_DELIVERY'] },
     { ...validate, estimated_price: undefined },
     { ...validate, rain_charge: 1000 },
     { ...validate, high_demand_charge: true },

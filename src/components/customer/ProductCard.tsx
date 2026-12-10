@@ -4,7 +4,7 @@ import {PresentationSelector} from './PresentationSelector';
 import {usePresentation} from './PresentationContext';
 import {hasSalePrice} from '../../lib/presentationSelection';
 import {validOffer} from '../../lib/catalogPurchase';
-import {DELIVERY_DATA_UNAVAILABLE,REVIEW_MESSAGE} from '../../lib/checkoutReadiness';
+import {REVIEW_MESSAGE} from '../../lib/checkoutReadiness';
 import { Heart, ShoppingCart, LoaderCircle, Minus, Plus, Scale, Bookmark, ShieldCheck, Trash2 } from 'lucide-react';
 import { Product } from '../../types';
 import { formatCOP } from '../../lib/formatters';
@@ -136,7 +136,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           </div>
         </div>
         <PresentationSelector product={product} selectedId={selectedId} onSelect={select} selectorRef={selectorRef} storeId={presentation.storeId} disabled={presentation.busy} />
-        {availability.message !== REVIEW_MESSAGE && availability.message !== DELIVERY_DATA_UNAVAILABLE && (
+        {availability.message !== REVIEW_MESSAGE && (
           <p className={`mt-2 text-[11px] font-semibold ${availability.canAdd ? 'text-emerald-700' : 'text-slate-600'}`}>{availability.message}</p>
         )}
         {availability.available !== undefined && availability.canAdd && availability.available<=2 && <p className="text-[10px] text-amber-700">¡Últimas {availability.available} unidades!</p>}

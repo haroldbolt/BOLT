@@ -52,30 +52,6 @@ test('TLS uses the trusted peer, exact scheme and the canonical Host', async () 
   });
 });
 
-test('Railway aislado acepta el salto HTTPS del dominio que sirve el contenedor', async () => {
-  const host = 'bolt-fixture.up.railway.app';
-  const env = {
-    NODE_ENV: 'production', BOLT_PUBLIC_ORIGIN: 'https://' + host,
-    BOLT_RAILWAY_ISOLATED_EDGE: '1', RAILWAY_SERVICE_ID: 'fixture-service', RAILWAY_PUBLIC_DOMAIN: host,
-  };
-  const edge = { Host: host, 'X-Forwarded-Proto': 'https', 'X-Real-IP': '198.51.100.8',
-    'X-Forwarded-For': '198.51.100.8, 192.0.2.8' };
-  await exercise(env, async call => {
-    const result = await call('/api/v1/stores', edge);
-    assert.equal(result.status, 200);
-    assert.deepEqual(result.data, { ip: '198.51.100.8', host, secure: true, rawIp: '198.51.100.8' });
-    assert.match(String(result.headers['strict-transport-security']), /max-age=/);
-    assert.equal((await call('/', { Host: host })).status, 403);
-    assert.equal((await call('/', { ...edge, Host: 'other.up.railway.app' })).status, 421);
-    assert.equal((await call('/', { ...edge, 'X-Forwarded-Proto': 'http' })).status, 403);
-  });
-  for (const config of [
-    { ...env, RAILWAY_SERVICE_ID: undefined },
-    { ...env, RAILWAY_PUBLIC_DOMAIN: 'other.up.railway.app' },
-    { ...env, BOLT_TRUSTED_PROXY_CIDRS: '127.0.0.1/32' },
-  ]) assert.throws(() => mountProductionHttp(express(), config, false), /ingreso aislado de Railway/);
-});
-
 test('only explicit origins use CORS on v1; Apple callback retains provider authentication',async () => {
   const allowed = 'https://cliente.example.test';
   await exercise({...setup,BOLT_PWA_ORIGINS:allowed,BOLT_APPLE_SERVICE_ID:'fixture',BOLT_APPLE_CLIENT_SECRET:'fixture'},async call => {

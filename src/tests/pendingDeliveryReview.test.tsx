@@ -14,7 +14,7 @@ import {getCheckoutPreviewOrder} from '../lib/checkoutPreview';
 import {fixtureProduct,fixtureConfig,fixtureDrivers} from './transportFixtures';
 import {INITIAL_STORES} from '../data/seedData';
 import {evaluateDeliveryQuote} from '../lib/deliveryService';
-import {DELIVERY_DATA_UNAVAILABLE,REVIEW_MESSAGE} from '../lib/checkoutReadiness';
+import {REVIEW_MESSAGE} from '../lib/checkoutReadiness';
 import {pendingDeliveryOrder} from '../lib/pendingDeliveryOrder';
 const product=fixtureProduct('REVIEW-15KG',15000);delete product.transport;
 const destination={address:'Calle 3 #78-20, Kennedy',coordinates:{lat:4.6365,lng:-74.1448},municipality:'Bogotá',locality:'Kennedy'};
@@ -22,13 +22,12 @@ const quote=evaluateDeliveryQuote({destination,items:[{productId:product.id,quan
 assert.equal(quote.reasonCode,'TRANSPORT_DATA_PENDING');assert.equal(quote.transportPlan?.feasible,false);quote.reviewRequestToken='isolated-receipt-token';quote.message=REVIEW_MESSAGE;
 const props={cartItems:[{product,quantity:2}],currentStore:INITIAL_STORES[0],isOpen:true,onClose:()=>{},deliveryQuote:quote};
 const cart=render(<CartDrawer {...props} onUpdateQuantity={()=>{}} onClearCart={()=>{}} onProceedToCheckout={()=>{}}/>);
-assert.ok(cart.includes(DELIVERY_DATA_UNAVAILABLE));assert.ok(!cart.includes(REVIEW_MESSAGE));assert.equal(cart.split('¡GRATIS!').length-1,1,'Only service is free; transport remains unconfirmed');assert.match(cart,/>Continuar con el pedido</);assert.ok(!/<button[^>]* disabled=""[^>]*>[^]*?Continuar con el pedido/.test(cart));
+assert.equal(cart.split(REVIEW_MESSAGE).length-1,1);assert.ok(!cart.includes('Faltan peso'));assert.equal(cart.split('¡GRATIS!').length-1,1,'Only service is free; transport remains unconfirmed');assert.match(cart,/>Continuar con el pedido</);assert.ok(!/<button[^>]* disabled=""[^>]*>[^]*?Continuar con el pedido/.test(cart));
 const checkout=render(<CheckoutModal {...props} customerAddress={destination.address} customerCoordinates={destination.coordinates} onOrderSuccess={()=>{}}/>);
-assert.ok(checkout.includes(DELIVERY_DATA_UNAVAILABLE));assert.doesNotMatch(checkout,/Enviar solicitud sin cobro|~25/);assert.match(checkout,/name="paymentMethod"/);assert.equal(checkout.split('¡GRATIS!').length-1,1,'Only service is free');
-assert.match(checkout,/<button type="submit" disabled=""[^>]*><span>Confirmar pedido<\/span>/);
+assert.equal(checkout.split(REVIEW_MESSAGE).length-1,1);assert.match(checkout,/Enviar solicitud sin cobro/);assert.doesNotMatch(checkout,/name="paymentMethod"/);assert.ok(!checkout.includes('Faltan peso'));assert.ok(!checkout.includes('~25'));assert.equal(checkout.split('¡GRATIS!').length-1,1,'Only service is free');
 const checkoutPage=render(<CheckoutModal {...props} asPage customerAddress={destination.address} customerCoordinates={destination.coordinates} onOrderSuccess={()=>{}}/>);
 assert.match(checkoutPage,/<main[^>]*aria-labelledby="checkout-heading"/);
-assert.match(checkoutPage,/<button type="submit" disabled=""[^>]*><span>Confirmar pedido<\/span>/);
+assert.match(checkoutPage,/>Solicitar pedido</);
 assert.match(checkoutPage,/Total estimado.*Pagas en efectivo al recibir.*Próximamente podrás pagar en línea con Wompi/);
 assert.doesNotMatch(checkoutPage,/Enviar solicitud sin cobro|~\d+ min|value="WOMPI_/);
 const receipt=pendingDeliveryOrder({items:[{productId:product.id,quantity:2,price:product.price,name:product.name,presentation:product.presentation,sku:product.sku,brand:product.brand,image:product.image,weightKg:15,requiresPrescription:false}],customer:{name:'Fixture',phone:'0000000000',email:'fixture@example.invalid',isGuest:true},address:{...destination,details:'',porteriaPolicy:'DEJAR_EN_PORTERIA'},store:INITIAL_STORES[0],creationRequestId:'fixture',creationRequestFingerprint:'fixture'});
@@ -36,7 +35,7 @@ assert.equal(receipt.fulfillmentStatus,'PENDIENTE_CONFIRMACION');assert.equal(re
 const html=render(<PendingDeliveryReceipt order={receipt} onBack={()=>{}} onRefresh={()=>{}} onCancel={()=>{}} cancelling={false} error={null}/>);assert.ok(!html.includes(receipt.secretDeliveryCode));assert.match(html,/Solicitud recibida/);assert.ok(!html.includes('0 kg'));
 assert.match(html,/Pendiente de confirmación/);
 assert.ok(html.includes(destination.address));
-console.log('PASS checkout is accessible and waits for a valid quote; historical receipts remain private.');
+console.log('PASS pending review UI: one notice, continue enabled, request without payment/ETA, private receipt without PIN or invented capacity.');
 
 const actions={onTrack:()=>{},onContinue:()=>{}};
 const pendingSummary=render(<OrderConfirmation order={receipt} {...actions}/>);

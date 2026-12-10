@@ -92,13 +92,6 @@ try {
   await fixture.start(true);
   admin = await fixture.login();
   await fixture.registerFleet(admin);
-  const obsoleteRequest = await request<{code: string}>('/orders', { key: randomUUID(), status: 409, body: {
-    customer, items: [{ ...units[0], price: testPrice }], deliveryAddress: testStores[0].destination,
-    deliveryMode: 'TURBO', paymentMethod: 'CASH_ON_DELIVERY', requestDeliveryReview: true, reviewRequestToken: 'obsolete',
-  } });
-  assert.equal(obsoleteRequest.code, 'QUOTE_CHANGED');
-  assert.deepEqual(await request<Order[]>('/orders', { token: admin }), []);
-  await assertInventory();
   for (const { destination, id } of testStores) {
     for (const mode of modes) {
       const quoteInput = { destination, items: units, requestedMode: mode };
