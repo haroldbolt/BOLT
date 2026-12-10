@@ -1,6 +1,6 @@
 # Publicación de BOLT para Álamos, Kennedy y Suba
 
-Usa un solo servicio HTTPS para Cliente, Admin, Despachos y Conductor. Los tres módulos operativos comparten permisos y pedidos con Cliente a través del mismo backend. Cada sede conserva sus existencias, reservas, conductores y despachos.
+La instalación original usa un servicio HTTPS para Cliente, Admin, Despachos y Conductor. Las tres apps instalables también se pueden alojar en [servicios propios de Railway](#tres-apps-en-railway). Cada sede conserva sus existencias, reservas, conductores y despachos en el backend compartido.
 
 | Ajuste del servicio en Railway | Valor |
 | --- | --- |
@@ -28,6 +28,23 @@ Configura el arranque en los ajustes del servicio nuevo de Railway. El `railway.
 2. Ejecuta `node deployment/check-pilot.mjs https://<origen-operativo>`. Solo usa GET. Comprueba las tres sedes, rutas, manifiesto y archivos de instalación, protección de las API operativas y aislamiento de la simulación. Tras autorizar el recaudo y abrir el checkout, agrega `--checkout-abierto` para comprobar ese estado mediante GET.
 3. Abre el mismo origen en iPhone o Android. En Safari usa **Compartir → Añadir a pantalla de inicio**. En Chrome para Android, usa **Instalar aplicación** si está disponible. Admin abre en `/admin/nuevo/`, Despachos en `/admin/nuevo/?view=dispatch` y Conductor en `/conductor`.
 
+## Tres apps en Railway
+
+Crea tres servicios web en el mismo entorno que el backend compartido. En cada uno usa la ruta de configuración `/railway.pwa.json` y un dominio HTTPS propio. Railway entrega HTTPS y cada servicio web conecta con el backend por la red privada del proyecto.
+
+| Variable del servicio web | Valor |
+| --- | --- |
+| `BOLT_PANEL` | `cliente`, `admin` o `conductor`, según el servicio. Se usa durante la compilación y el arranque. |
+| `BOLT_PANEL_ORIGIN` | Origen HTTPS exacto del panel. Al omitirlo se usa `RAILWAY_PUBLIC_DOMAIN`. |
+| `BOLT_INTERNAL_API_ORIGIN` | Origen HTTP privado del backend con su puerto, por ejemplo `http://bolt-api.railway.internal:8080`. |
+| `VITE_GOOGLE_MAPS_API_KEY` y los IDs de mapa | Configuración pública de los mapas web de ese entorno. |
+
+En el backend habilita `BOLT_FIRST_PARTY_SESSIONS=1` y configura `BOLT_PUBLIC_ORIGIN`, `BOLT_STAFF_ORIGIN` y `BOLT_DRIVER_ORIGIN` con los dominios exactos de Cliente, Admin y Conductor. `BOLT_TRUSTED_PROXY_CIDRS` debe identificar los proxies autorizados en la red privada. Si se habilita el registro con Google, `BOLT_CUSTOMER_ORIGIN` y el callback registrado en Google deben usar el origen de Cliente. Los volúmenes y credenciales de Cargo, Google y correo se configuran en el backend.
+
+Cliente consulta los pedidos de su sesión. Admin consulta los pedidos de las sedes que tiene permitidas. Conductor usa las asignaciones de su cuenta de flota BOLT. Cargo entrega sus eventos al backend mediante el webhook autenticado `/api/v1/webhooks/rappi-cargo`, disponible a través del origen de Cliente. Si se cambia el dominio que recibe ese webhook, comprueba el destino en Cargo durante el cambio de servicio. Las apps consultan el mismo estado de pedido después de cada evento.
+
+Antes de cambiar los enlaces operativos, valida los tres dominios en un entorno aislado con pedidos ficticios. Comprueba el inicio de sesión, el mismo código de compra en Cliente y Admin, el aislamiento entre sedes y las asignaciones de Conductor. `node --test deployment/pwa-railway.test.mjs` verifica el filtrado y reenvío de rutas con un backend local.
+
 ## Apertura del checkout real
 
 Para operar exclusivamente con flota propia, configura `BOLT_PILOT_OWN_FLEET_ONLY=1`. Cuando las sedes tengan inventario, vehículos y conductores habilitados para recaudar, abre el checkout con `BOLT_PILOT_CHECKOUT_ENABLED=1`. BOLT comprueba la capacidad propia, los horarios y las existencias al cotizar y confirmar. Este modo omite el adaptador de Rappi y funciona sin su credencial. Para cerrar la recepción de pedidos, desactiva `BOLT_PILOT_CHECKOUT_ENABLED`. Antes de cambiar de un modo con Cargo a flota propia, concilia y cierra los despachos externos que sigan activos.
@@ -36,7 +53,7 @@ En Álamos, Kennedy y Suba, al confirmar una compra con existencias suficientes 
 
 Cuando se confirma que el repartidor recibió físicamente los productos, la entrega pasa a **En camino**. En Turbo, los 35 minutos de esa entrega se cuentan desde esa recogida. Si una compra sale en dos despachos, el primero puede estar en camino mientras el segundo sigue esperando en la sede. En Programado se sigue mostrando la franja reservada.
 
-En el modo con respaldo de Cargo (el predeterminado) el checkout conserva el carrito y responde con `RAPPI_CASH_UNCONFIRMED` mientras esté pendiente el recaudo. Para las dos PWAs, el backend autoriza solo los orígenes HTTPS exactos en `BOLT_PWA_ORIGINS` y ambos paquetes usan el mismo `VITE_BOLT_API_ORIGIN`. Las sesiones administrativas y de conductor conservan sus permisos. El frontend separado admite compras de invitado y seguimiento privado. El checkout del piloto muestra únicamente **Efectivo contra entrega**.
+En el modo con respaldo de Cargo (el predeterminado) el checkout conserva el carrito y responde con `RAPPI_CASH_UNCONFIRMED` mientras esté pendiente el recaudo. El checkout del piloto muestra únicamente **Efectivo contra entrega**.
 
 Confirma con Rappi Cargo la habilitación de efectivo de Agrocentro, credenciales de producción, puntos de recogida de las tres sedes, límites y liquidación. Conecta el adaptador de producción al mismo sistema de cotización y despachos. `POST /v3/order-validate` con `payment_method: "CASH"` valida sin solicitar un envío. La validación de envío y la liquidación bancaria se comprueban por separado. [API oficial de Rappi Cargo](https://cargo-docs.dev.rappi.com/api/)
 

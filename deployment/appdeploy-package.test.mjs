@@ -13,8 +13,12 @@ const destination = path.join(sandbox, 'apps');
 const apiOrigin = 'https://api.package-bolt.invalid';
 const directPages = {
   cliente: ['/cuenta', '/eliminar-cuenta', '/recuperar-seguimiento', '/legal/terminos', '/legal/privacidad', '/legal/eliminacion'],
-  admin: ['/admin/nuevo', '/conductor'],
+  admin: ['/admin/nuevo'],
+  conductor: ['/conductor'],
 };
+const entries = { cliente: 'index-', admin: 'boltAdmin-', conductor: 'boltDriver-' };
+const names = { cliente: 'BOLT Cliente', admin: 'BOLT Admin', conductor: 'BOLT Conductor' };
+const icons = [];
 try {
   execFileSync(process.execPath, ['deployment/appdeploy-package.mjs', destination], {
     cwd: root, env: { ...process.env, VITE_BOLT_API_ORIGIN: apiOrigin }, stdio: 'pipe',
@@ -51,8 +55,11 @@ try {
     assertPublicBuild(dist, process.env);
     const read = name => fs.readFileSync(path.join(dist, name), 'utf8');
     const manifest = JSON.parse(read('manifest.webmanifest'));
-    assert.equal(manifest.name, role === 'admin' ? 'BOLT Admin' : 'BOLT Cliente');
+    assert.equal(manifest.name, names[role]);
+    assert.equal(manifest.id, '/bolt-' + role);
     assert.equal(manifest.start_url, '/');
+    assert.equal(manifest.display, 'standalone');
+    icons.push(fs.readFileSync(path.join(dist, 'resources/bolt-192.png')).toString('base64'));
     for (const icon of manifest.icons) {
       const png = fs.readFileSync(path.join(dist, icon.src));
       assert.equal(png.readUInt32BE(16) + 'x' + png.readUInt32BE(20), icon.sizes);
@@ -61,6 +68,7 @@ try {
     for (const route of ['/', ...pages]) {
       const html = read(route === '/' ? 'index.html' : route + '/index.html');
       assert.ok(html.includes('src="/bootstrap.js"'));
+      assert.ok(html.includes('<title>' + names[role] + '</title>'));
       if (role === 'cliente') {
         assert.match(html, /data-bolt-surface="cliente"/);
         assert.match(html, /class="bolt-loading__logo"/);
@@ -70,6 +78,7 @@ try {
           'Cliente debe cargar el logotipo de BOLT antes de iniciar el paquete.');
       } else {
         assert.doesNotMatch(html, /data-bolt-surface="cliente"|class="bolt-loading__logo"/);
+        assert.match(html, /noindex,nofollow/);
       }
       const alternatives = route === '/' ? ['/'] : [route, route + '/', route + '/index.html'];
       for (const pathname of alternatives) {
@@ -81,10 +90,9 @@ try {
           history: { replaceState(_state, _title, value) { canonical = value; } },
           loadBundle(entry) { module = entry; return Promise.resolve(); },
         });
-        const entryName = role === 'cliente' || route.startsWith('/conductor') ? 'index-' : 'boltAdmin-';
-        assert.ok(module.startsWith('/assets/' + entryName), module);
+        assert.ok(module.startsWith('/assets/' + entries[role]), module);
         assert.ok(fs.existsSync(path.join(dist, module)));
-        if (pathname !== route && route !== '/admin/nuevo') assert.equal(canonical, route + '?keep=1#keep');
+        if (pathname !== route) assert.equal(canonical, route + '?keep=1#keep');
       }
     }
     const browserCode = descriptor.files.filter(entry => entry.filename.startsWith('public/assets/'))
@@ -97,11 +105,23 @@ try {
     const published = read(largest.filename.replace(/^public\//, ''));
     assert.ok(published.length < largest.content.length * 0.9, 'La PWA publicada debe servir los módulos minificados.');
     assert.ok(browserCode.includes(apiOrigin));
-    assert.ok(browserCode.includes('https://cultivacenter.com/cdn/shop/files/agro-logo-acana-oficial.svg'));
-    assert.ok(browserCode.includes('/resources/bolt-logo.jpg'));
+    for (const [otherRole, otherPages] of Object.entries(directPages)) {
+      if (otherRole === role) continue;
+      assert.ok(!modules.some(module => module.filename.startsWith('public/assets/' + entries[otherRole])));
+      for (const route of otherPages) assert.ok(!fs.existsSync(path.join(dist, route, 'index.html')));
+    }
+    if (role === 'cliente') {
+      assert.ok(browserCode.includes('https://cultivacenter.com/cdn/shop/files/agro-logo-acana-oficial.svg'));
+      assert.ok(browserCode.includes('/resources/bolt-logo.jpg'));
+      assert.ok(read('delivery-push-worker.js').includes('/resources/bolt-192.png'));
+    }
+    if (role !== 'conductor') assert.ok(!browserCode.includes('Ingresar como conductor'));
+    else assert.ok(browserCode.includes('Ingresar como conductor'));
+    if (role !== 'cliente') assert.ok(!fs.existsSync(path.join(dist, 'delivery-push-worker.js')));
     assert.ok(!browserCode.includes('/assets/aistudio/Bolt_Pets_logo_original__1__ce47c0d5.jpg'));
   }
-  console.log('PASS paquetes PWA, API compartida, 8 rutas estáticas y acceso independiente de Conductor; sin solicitudes de red ni pedidos.');
+  assert.equal(new Set(icons).size, 3);
+  console.log('PASS tres paquetes PWA, API compartida, ocho rutas estáticas y código de entrada independiente; sin solicitudes de red ni pedidos.');
 } finally {
   fs.rmSync(sandbox, { recursive: true, force: true });
 }
