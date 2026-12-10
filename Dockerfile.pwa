@@ -1,0 +1,31 @@
+FROM oven/bun:1.4.4 AS installer
+WORKDIR /opt/bolt
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+
+FROM node:22.22.0-bookworm-slim AS build
+WORKDIR /opt/bolt
+COPY --from=installer /opt/bolt/node_modules ./node_modules
+COPY . .
+ARG BOLT_PANEL
+ARG VITE_GOOGLE_MAPS_API_KEY
+ARG VITE_GOOGLE_MAPS_TRACKING_MAP_ID
+ARG VITE_GOOGLE_MAPS_ADDRESS_MAP_ID
+RUN VITE_BOLT_FIRST_PARTY_SESSIONS=1 VITE_BOLT_API_ORIGIN=https://bolt-api.invalid \
+    node deployment/appdeploy-package.mjs /tmp/bolt-panels \
+    && cd "/tmp/bolt-panels/${BOLT_PANEL}" \
+    && ln -s /opt/bolt/node_modules node_modules \
+    && npm run build \
+    && mv dist /opt/bolt/panel-dist
+
+FROM node:22.22.0-bookworm-slim
+WORKDIR /opt/bolt
+ARG BOLT_PANEL
+ENV NODE_ENV=production PORT=8080 BOLT_PANEL=${BOLT_PANEL}
+COPY --from=installer /opt/bolt/node_modules ./node_modules
+COPY --from=build /opt/bolt/panel-dist ./panel-dist
+COPY deployment/pwa-railway.mjs ./deployment/pwa-railway.mjs
+COPY src/lib/panelSessionRoutes.mjs ./src/lib/panelSessionRoutes.mjs
+USER node
+EXPOSE 8080
+CMD ["node", "deployment/pwa-railway.mjs"]

@@ -186,7 +186,7 @@ function Task({
     </article>
   );
 }
-export function DriverPanel() {
+export function DriverPanel({ standalone = false }: { standalone?: boolean } = {}) {
   const [session, setSession] = useState(() => !!driverSession.get()),
     [checking, setChecking] = useState(firstPartySessions),
     [checkError, setCheckError] = useState(""),
@@ -285,12 +285,12 @@ export function DriverPanel() {
   const profile = q.data?.profile;
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {simulation && <SimulationBanner />}
+      {simulation && <SimulationBanner showCenterLink={!standalone} />}
       <header className="bg-slate-900 text-white p-5 flex justify-between items-center gap-3">
         <div>
-          <a href="/" className="text-xs text-slate-300">
+          {standalone ? <span className="text-xs text-slate-300">BOLT Pets</span> : <a href="/" className="text-xs text-slate-300">
             BOLT Pets
-          </a>
+          </a>}
           <h1 className="text-2xl font-black">BOLT Conductor</h1>
         </div>
         {session && (

@@ -50,6 +50,7 @@ type InventoryEditor =
 
 const orderTitles: Record<OrderTab, string> = { orders: 'Todos los pedidos', turbo: 'Pedidos Turbo', scheduled: 'Envíos programados' };
 const defaultOrderFilters: OrderFilters = { search: '', status: 'all' };
+const isStandaloneAdmin = () => document.documentElement.dataset.boltSurface === 'admin' || isBoltSplitDeployment();
 
 function landingFromUrl(): AdminLanding {
   const params = new URLSearchParams(window.location.search);
@@ -221,8 +222,8 @@ export function BoltAdminApp() {
       </form>}
       {error && <p className="ba-error" role="alert"><CircleAlert size={16} />{error}</p>}
       {((!setupState && error && !hasDemoProfiles(session)) || setupState === 'recovery-required') && <button className="ba-btn ba-btn-secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Volver a comprobar</button>}
-      {session?.demoNavigation?.recovery && <a className="ba-text-link" href="/demo/recuperacion-coordinacion">Recuperar acceso a Coordinación</a>}
-      {!isBoltSplitDeployment() && <a className="ba-text-link" href={session?.demoNavigation ? '/__demo' : '/'}>
+      {!isStandaloneAdmin() && session?.demoNavigation?.recovery && <a className="ba-text-link" href="/demo/recuperacion-coordinacion">Recuperar acceso a Coordinación</a>}
+      {!isStandaloneAdmin() && <a className="ba-text-link" href={session?.demoNavigation ? '/__demo' : '/'}>
         <ArrowLeft size={15} /> {session?.demoNavigation ? 'Inicio de la demo' : 'BOLT Cliente'}
       </a>}
     </div>
@@ -492,7 +493,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
           </button>;
         })}
       </nav>
-      {!isBoltSplitDeployment() && <div className="ba-sidebar-foot"><a href={session.demoNavigation ? '/__demo' : '/'}>
+      {!isStandaloneAdmin() && <div className="ba-sidebar-foot"><a href={session.demoNavigation ? '/__demo' : '/'}>
         <ArrowLeft size={16} /> {session.demoNavigation ? 'Inicio de la demo' : 'BOLT Cliente'}
       </a></div>}
     </aside>
@@ -525,11 +526,11 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
           <section className="ba-hero">
             <div><span className="ba-hero-site"><Store size={15} />{store?.name || 'Sin sede asignada'}</span>
               <h1>Operación de la sede</h1><p>Consulta los pedidos por atender y el inventario disponible.</p></div>
-            {isDemo && storeId === 'HUB_SUBA' ? <a className="ba-btn ba-btn-primary" href={demoCheckoutPath} target="_blank" rel="noopener">Probar pedido en BOLT Cliente <ArrowUpRight size={16} /></a>
+            {isDemo && storeId === 'HUB_SUBA' && !isStandaloneAdmin() ? <a className="ba-btn ba-btn-primary" href={demoCheckoutPath} target="_blank" rel="noopener">Probar pedido en BOLT Cliente <ArrowUpRight size={16} /></a>
               : store && <button type="button" className="ba-btn ba-btn-hero" onClick={() => openAllOrders()}>Ver pedidos <ArrowUpRight size={16} /></button>}
           </section>
           {isDemo && <p className="ba-demo-note"><FlaskConical size={16} /> Esta demo usa pedidos e inventario de prueba. No genera cobros.</p>}
-          {session.demoNavigation && actor.role === 'COORDINACION' && <a className="ba-btn ba-btn-secondary" href="/__demo/herramientas">
+          {!isStandaloneAdmin() && session.demoNavigation && actor.role === 'COORDINACION' && <a className="ba-btn ba-btn-secondary" href="/__demo/herramientas">
             <FlaskConical size={16} aria-hidden="true" /> Herramientas de prueba
           </a>}
           <div className="ba-metrics">
@@ -898,7 +899,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
 }
 
 function trackingPathFor(order: AdminOrder) {
-  if (!api.hasOrderAccess(order.id)) return undefined;
+  if (isStandaloneAdmin() || !api.hasOrderAccess(order.id)) return undefined;
   const base = order.demoCustomerCheckout || order.demoCashCheckout ? '/pedido/' : '/simulacion/cliente/';
   return base + encodeURIComponent(order.id);
 }

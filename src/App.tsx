@@ -9,8 +9,6 @@ import {FAVORITES_KEY} from './customer/data';
 import {beginDeviceLocation, type DeviceLocationAttempt} from './lib/deviceLocation';
 import {deleteEntrancePhoto,cleanAbandonedEntrancePhotos} from './lib/entrancePhotos';
 import {TrackingRecovery} from './components/customer/TrackingRecovery';
-import {DriverPanel} from './components/dispatch/DriverPanel';
-import {DispatchSimulation} from './components/dispatch/DispatchSimulation';
 import {SimulationBanner} from './components/dispatch/DispatchUi';
 import { useGuestAddresses } from './components/customer/useGuestAddresses';
 import { SavedAddressesModal } from './components/customer/SavedAddressesModal';
@@ -741,12 +739,12 @@ export default function App() {
   // RENDER: ORDER TRACKING PAGE (/pedido/:orderId)
   // -------------------------------------------------------------
   if(currentPath==='/recuperar-seguimiento')return <TrackingRecovery/>;
-  if(currentPath==='/conductor')return <DriverPanel/>;
-  if(currentPath==='/simulacion')return <DispatchSimulation/>;
-  if (currentPath === '/demo/pedido-suba') {
-    return <DemoCustomerCheckout onOrderSuccess={order => navigateTo('/pedido/' + encodeURIComponent(order.id))} />;
+  if (import.meta.env.VITE_BOLT_STANDALONE_CLIENT !== '1') {
+    if (currentPath === '/demo/pedido-suba') {
+      return <DemoCustomerCheckout onOrderSuccess={order => navigateTo('/pedido/' + encodeURIComponent(order.id))} />;
+    }
+    if(currentPath.startsWith('/simulacion/cliente/'))return <><SimulationBanner showCenterLink={false}/><OrderTracking key={currentPath} orderId={currentPath.split('/')[3]} guestOnly onBack={()=>window.location.assign('/')}/><PushNotificationBanner onNavigateToOrder={id=>window.location.assign("/simulacion/cliente/"+id)}/></>;
   }
-  if(currentPath.startsWith('/simulacion/cliente/'))return <><SimulationBanner showCenterLink={false}/><OrderTracking key={currentPath} orderId={currentPath.split('/')[3]} guestOnly onBack={()=>window.location.assign('/')}/><PushNotificationBanner onNavigateToOrder={id=>window.location.assign("/simulacion/cliente/"+id)}/></>;
 
   if (orderRoute) {
     const orderId = orderRoute[1];
