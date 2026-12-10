@@ -2,6 +2,7 @@ node_modules
 dist
 server.js
 .git
+.agents
 .bolt-private
 .bolt-storage
 .env*
