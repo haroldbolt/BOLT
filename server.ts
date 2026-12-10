@@ -2,7 +2,7 @@ import { customerOrderDetail, customerOrderHistory, staffOrderDetail, staffShipm
 import { OrderUpdates } from './src/lib/orderUpdates';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { authorizeGuestOrder, guestSessionId, checkoutVerifier, checkoutProofRequired, mountCheckoutAttempt, sameCheckoutAttempt } from './src/lib/checkoutAttempt';
-import {DELIVERY_DATA_UNAVAILABLE} from './src/lib/checkoutReadiness';
+import {REVIEW_MESSAGE} from './src/lib/checkoutReadiness';
 import {pendingDeliveryOrder} from './src/lib/pendingDeliveryOrder';
 import { acceptsDemoOrigin } from './src/lib/demoOrigin';
 import { pilotScope } from './src/lib/pilotScope';
@@ -106,9 +106,6 @@ let drivers: DriverProfile[] = ordersRepository.getAllDrivers();
 
 
 const isDispatchSimulation=simulationEnabled();
-const demoOrigin = process.env.BOLT_DEMO_PUBLIC_ORIGIN;
-// Local simulations retain the ability to create fixtures for the historical review flow.
-const allowLegacyDeliveryReview = isDispatchSimulation && (!demoOrigin || /^http:\/\/127\.0\.0\.1:\d+$/.test(demoOrigin));
 if (isDispatchSimulation && (process.env.BOLT_ADMIN_INSTALLATION_ID || process.env.BOLT_ADMIN_CONTROL_DIR || process.env.BOLT_ADMIN_CLOSED_RECEIPT)) {
   throw Error('Usa una instalación administrativa independiente de la simulación.');
 }
@@ -226,12 +223,7 @@ function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderLis
     destination:{address:request.destination.address,coordinates:request.destination.coordinates,locality:request.destination.locality,municipality:request.destination.municipality},mode:quote.recommendedMode,slot:request.scheduledWindow ? {date:request.scheduledWindow.date,slotId:request.scheduledWindow.slotId}:null,
     charges:quote.charges,shipments:quote.transportPlan.shipments,items:(request.items||[]).map((i:any)=>[i.productId,i.quantity,catalog.find(p=>p.id===i.productId)?.price]).sort(),
   })).digest('hex');
-  if (quote.reasonCode === 'TRANSPORT_DATA_PENDING') {
-    quote.message = DELIVERY_DATA_UNAVAILABLE;
-    if (allowLegacyDeliveryReview && quote.inventoryValidated && quote.assignedStoreId && quote.territoryInfo?.isCovered) {
-      quote.reviewRequestToken = crypto.createHash('sha256').update(JSON.stringify({kind:'PENDING_REVIEW_ONLY',destination:{address:request.destination.address,coordinates:request.destination.coordinates,locality:request.destination.locality,municipality:request.destination.municipality},storeId:quote.assignedStoreId,mode:request.requestedMode,items:(request.items||[]).map((i:any)=>[i.productId,i.quantity,catalog.find(p=>p.id===i.productId)?.price]).sort()})).digest('hex');
-    }
-  }
+  if(quote.reasonCode==='TRANSPORT_DATA_PENDING' && quote.inventoryValidated && quote.assignedStoreId && quote.territoryInfo?.isCovered) {quote.message=REVIEW_MESSAGE;quote.reviewRequestToken=crypto.createHash('sha256').update(JSON.stringify({kind:'PENDING_REVIEW_ONLY',destination:{address:request.destination.address,coordinates:request.destination.coordinates,locality:request.destination.locality,municipality:request.destination.municipality},storeId:quote.assignedStoreId,mode:request.requestedMode,items:(request.items||[]).map((i:any)=>[i.productId,i.quantity,catalog.find(p=>p.id===i.productId)?.price]).sort()})).digest('hex');}
   return quote;
 }
 export async function startServer(customerOverride?: Parameters<typeof mountCustomerAccounts>[2], photoRecognizer?: ProductPhotoRecognizer) {
@@ -809,9 +801,6 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       if (isDispatchSimulation && submittedItems.some(item => item?.productId === cashDemoSku)) return res.status(400).json({error:'Usa la prueba de efectivo de las tres sedes.'});
       if (cashBasket === 'mixed') return res.status(400).json({code:'DEMO_BASKET_MIXED', error:'Prueba esta presentación en un carrito independiente.'});
       if (cashBasket === 'review' && req.body.requestDeliveryReview === true) return res.status(409).json({code:'DEMO_QUOTE_REQUIRED', error:'Selecciona una modalidad disponible y confirma su cotización de prueba.'});
-      if (!allowLegacyDeliveryReview && !reviewingOrder && req.body.requestDeliveryReview === true) {
-        return res.status(409).json({code:'QUOTE_CHANGED', error:'Actualiza la disponibilidad y confirma tu pedido desde el checkout.'});
-      }
       const canonicalItems=new Map<string,any>();
       for(const item of submittedItems) {
         if (!item || typeof item !== 'object') return res.status(400).json({error:'Variante o cantidad inválida'});

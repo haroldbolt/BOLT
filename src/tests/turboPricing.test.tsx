@@ -59,6 +59,6 @@ const blockedCart = render(<CartDrawer {...blockedProps} onUpdateQuantity={()=>{
 const blockedCheckout = render(<CheckoutModal {...blockedProps} selectedMode="TURBO" customerAddress={destination.address} customerCoordinates={destination.coordinates} onOrderSuccess={()=>{}}/>);
 assert.ok(blockedCart.includes(blockedCashQuote.message));
 assert.ok(blockedCheckout.includes(blockedCashQuote.message));
-assert.doesNotMatch(blockedCart,/<button[^>]+disabled=""[^>]*><span>Continuar con el pedido<\/span>/);
-assert.match(blockedCheckout,/<button type="submit" disabled=""[^>]*><span>Confirmar pedido<\/span>/);
+assert.match(blockedCart,/<button[^>]+disabled=""[^>]*><span>Continuar con el pedido<\/span>/);
+assert.match(blockedCheckout,/<button type="submit" disabled=""[^>]*><span>Entrega pendiente de validar<\/span>/);
 console.log('PASS missing verified cash collection keeps the cart and blocks checkout with the server message.');

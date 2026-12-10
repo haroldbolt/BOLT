@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { DELIVERY_DATA_UNAVAILABLE } from '../lib/checkoutReadiness.ts';
+import { REVIEW_MESSAGE } from '../lib/checkoutReadiness.ts';
 import { createThreeStoreCashFixture, testStores } from './threeStoreCashFixture.ts';
 import { fixtureProduct } from './transportFixtures.ts';
 import destinations from './coverage-address-fixtures.json' with {type: 'json'};
@@ -100,10 +100,9 @@ try {
   await cart.click();
   await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
   await page.waitForURL('**/checkout');
-  const confirmDelivery = page.getByRole('button', {name: 'Confirmar pedido', exact: true});
-  await confirmDelivery.waitFor();
-  assert.equal(await confirmDelivery.isEnabled(), false);
-  assert.equal(await page.getByRole('button', {name: 'Solicitar pedido', exact: true}).count(), 0);
+  const requestDelivery = page.getByRole('button', {name: 'Solicitar pedido', exact: true});
+  await requestDelivery.waitFor();
+  assert.equal(await requestDelivery.isEnabled(), true);
   await page.getByRole('button', {name: 'Volver al carrito'}).click();
   await drawer.getByRole('button', {name: 'Cerrar carrito'}).click();
   await pendingCard.getByRole('button', {name: 'Quitar una unidad de 3 kg', exact: true}).click();
@@ -127,13 +126,13 @@ try {
     const quote = await response.json();
     quotedReview = true;
     await route.fulfill({ response, json: { ...quote, reasonCode: 'TRANSPORT_DATA_PENDING', inventoryValidated: true,
-      transportPlan: undefined, message: DELIVERY_DATA_UNAVAILABLE } });
+      transportPlan: undefined, reviewRequestToken: 'catalog-fixture-review', message: REVIEW_MESSAGE } });
   };
   await page.route(quoteUrl, reviewQuote);
   await select(small);
   await add(small).click({ trial: true });
   assert.equal(quotedReview, true);
-  assert.equal(await card.getByText(DELIVERY_DATA_UNAVAILABLE, {exact: true}).count(), 0);
+  assert.equal(await card.getByText(REVIEW_MESSAGE, {exact: true}).count(), 0);
   await page.unroute(quoteUrl, reviewQuote);
   await card.getByText(/\$\s*25\.000/).waitFor();
   assert.equal(await card.getByRole('img', {name: `${product.name} · 500 g`}).getAttribute('src'), small.foto);
