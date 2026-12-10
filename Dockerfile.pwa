@@ -24,8 +24,8 @@ ARG BOLT_PANEL
 ENV NODE_ENV=production PORT=8080 BOLT_PANEL=${BOLT_PANEL}
 COPY --from=installer /opt/bolt/node_modules ./node_modules
 COPY --from=build /opt/bolt/panel-dist ./panel-dist
-COPY deployment/pwa-railway.mjs ./deployment/pwa-railway.mjs
-COPY src/lib/panelSessionRoutes.mjs ./src/lib/panelSessionRoutes.mjs
+COPY --chmod=0644 deployment/pwa-railway.mjs ./deployment/pwa-railway.mjs
+COPY --chmod=0644 src/lib/panelSessionRoutes.mjs ./src/lib/panelSessionRoutes.mjs
 USER node
 EXPOSE 8080
 CMD ["node", "deployment/pwa-railway.mjs"]
