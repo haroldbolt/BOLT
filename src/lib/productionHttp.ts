@@ -80,10 +80,7 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
     if (production) {
       const healthProbe = (req.method === 'GET' || req.method === 'HEAD') && req.path === '/api/v1/health';
       const peerTrusted = trusted(req.socket.remoteAddress || '', 0);
-      const edgeHeaders = !railwayEdge || (req.get('X-Forwarded-Host')?.toLowerCase() === host &&
-        isIP(req.get('X-Forwarded-For') ?? '') !== 0);
-      const tls = Boolean((req.socket as TLSSocket).encrypted) ||
-        (peerTrusted && req.get('X-Forwarded-Proto') === 'https' && edgeHeaders);
+      const tls = Boolean((req.socket as TLSSocket).encrypted) || (peerTrusted && req.get('X-Forwarded-Proto') === 'https');
       const correctHost = Boolean(requestUrl);
       if (tls && correctHost) res.set('Strict-Transport-Security', 'max-age=31536000');
       if (healthProbe && !(tls && correctHost)) return next();
@@ -94,7 +91,8 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
       if (origin && !tls) return res.status(403).json({ code: 'HTTPS_REQUIRED', error: 'Esta operación requiere una conexión HTTPS.' });
       // Consumers such as the auth SDK can read raw forwarding headers. Present only
       // the client that Express resolved from the configured proxy chain.
-      const client = req.ip;
+      const railwayClient = railwayEdge ? req.get('X-Real-IP') : undefined;
+      const client = railwayClient && isIP(railwayClient) ? railwayClient : req.ip;
       for (const name of Object.keys(req.headers)) {
         if (name === 'forwarded' || name.startsWith('x-forwarded-') ||
             ['cf-connecting-ip', 'x-real-ip', 'true-client-ip', 'x-client-ip'].includes(name)) delete req.headers[name];
