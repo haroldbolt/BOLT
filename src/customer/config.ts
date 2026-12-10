@@ -1,10 +1,11 @@
-import { LEGAL_VERSION } from "./legal";
+import { demoCustomerLegal, type CustomerLegalEdition, type LegalDocument } from "./legal";
 
 export interface CustomerConfig {
   origin: string;
   secret: string;
   databaseURL?: string;
   legalApproved: boolean;
+  legal?: CustomerLegalEdition;
   resend?: { apiKey: string; from: string };
   smtp?: {
     host: string;
@@ -17,6 +18,34 @@ export interface CustomerConfig {
   google?: { clientId: string; clientSecret: string };
   apple?: { clientId: string; clientSecret: string };
 }
+
+function legalDocument(value: unknown): LegalDocument | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const doc = value as Partial<LegalDocument>;
+  if (typeof doc.title !== "string" || !doc.title.trim() ||
+      !Array.isArray(doc.sections) || !doc.sections.length ||
+      !doc.sections.every(section => section && typeof section.title === "string" && section.title.trim() &&
+        typeof section.text === "string" && section.text.trim())) return undefined;
+  return { title: doc.title, sections: doc.sections.map(({ title, text }) => ({ title, text })) };
+}
+
+function readOperationalLegal(raw: string | undefined): CustomerLegalEdition | undefined {
+  if (!raw?.trim()) return undefined;
+  try {
+    const edition = JSON.parse(raw) as Partial<CustomerLegalEdition>;
+    const { version, documents } = edition;
+    const terminos = legalDocument(documents?.terminos);
+    const privacidad = legalDocument(documents?.privacidad);
+    const eliminacion = legalDocument(documents?.eliminacion);
+    if (typeof version === "string" && /^[a-z0-9][a-z0-9._-]{0,79}$/i.test(version) &&
+        version !== demoCustomerLegal.version && terminos && privacidad && eliminacion)
+      return { version, documents: { terminos, privacidad, eliminacion } };
+  } catch {
+    // The service diagnostics never print the environment variable.
+  }
+  throw Error("BOLT_CUSTOMER_LEGAL_DOCUMENTS must contain a production version and three legal documents");
+}
+
 export function readCustomerConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): CustomerConfig | null {
@@ -53,11 +82,16 @@ export function readCustomerConfig(
     ? { apiKey: env.BOLT_RESEND_API_KEY, from: env.BOLT_CUSTOMER_MAIL_FROM }
     : undefined;
   if (smtp && resend) throw Error("Choose only one customer mail transport");
+  const demo = env.BOLT_DEMO_CUSTOMER_ACCOUNTS === "1" && !env.BOLT_PILOT_STORE_IDS && !env.BOLT_PILOT_STORE_ID;
+  const legal = demo
+    ? demoCustomerLegal
+    : readOperationalLegal(env.BOLT_CUSTOMER_LEGAL_DOCUMENTS);
   return {
     origin: url.origin,
     secret: env.BOLT_CUSTOMER_SECRET,
     databaseURL: env.BOLT_CUSTOMER_DATABASE_URL,
-    legalApproved: env.BOLT_DEMO_CUSTOMER_ACCOUNTS === "1" && env.BOLT_LEGAL_APPROVED_VERSION === LEGAL_VERSION,
+    legal,
+    legalApproved: !!legal && env.BOLT_LEGAL_APPROVED_VERSION === legal.version,
     smtp,
     resend,
     google:

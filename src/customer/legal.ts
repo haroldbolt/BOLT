@@ -11,10 +11,9 @@ export const BUSINESS = {
   approver: "Harold Herra",
 };
 export type LegalKind = "terminos" | "privacidad" | "eliminacion";
-export const legalDocuments: Record<
-  LegalKind,
-  { title: string; sections: { title: string; text: string }[] }
-> = {
+export type LegalDocument = { title: string; sections: { title: string; text: string }[] };
+export type CustomerLegalEdition = { version: string; documents: Record<LegalKind, LegalDocument> };
+export const legalDocuments: CustomerLegalEdition["documents"] = {
   terminos: {
     title: "Términos y condiciones de uso",
     sections: [
@@ -135,3 +134,4 @@ export const legalDocuments: Record<
     ],
   },
 };
+export const demoCustomerLegal: CustomerLegalEdition = { version: LEGAL_VERSION, documents: legalDocuments };

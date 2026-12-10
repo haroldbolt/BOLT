@@ -43,6 +43,14 @@ function throughGateway(input: string | URL | Request, init?: RequestInit): Prom
 }
 const config = {
   ...fixtureConfig(origin),
+  ...(hosted ? {} : { legal: {
+    version: "operacion-fixture-1",
+    documents: {
+      terminos: { title: "Términos de prueba", sections: [{ title: "Prueba", text: "Términos de Operación" }] },
+      privacidad: { title: "Privacidad de prueba", sections: [{ title: "Prueba", text: "Privacidad de Operación" }] },
+      eliminacion: { title: "Eliminación de prueba", sections: [{ title: "Prueba", text: "Eliminación de Operación" }] },
+    },
+  } }),
   google: { clientId: "ISOLATED-GOOGLE", clientSecret: "ISOLATED-SECRET" },
   apple: { clientId: "ISOLATED-APPLE", clientSecret: "ISOLATED-SECRET" },
 };
@@ -142,7 +150,7 @@ async function request(
   };
 }
 const consent = {
-  version: LEGAL_VERSION,
+  version: config.legal?.version ?? LEGAL_VERSION,
   terms: true,
   privacy: true,
   marketing: false,
@@ -174,6 +182,15 @@ try {
     assert.equal(login.status,303);
   }
   assert.equal((await begin(true, null)).status, 400);
+  const { data: publicConfig } = await request("/api/customer/config");
+  const { data: terms } = await request("/api/customer/legal/terminos");
+  assert.equal(publicConfig.legalVersion, consent.version);
+  assert.equal(terms.version, consent.version);
+  assert.equal(terms.hash, publicConfig.legalHashes.terminos);
+  if (!hosted) {
+    assert.equal(terms.sections[0].text, "Términos de Operación");
+    assert.equal((await begin(true, { ...consent, version: LEGAL_VERSION })).status, 400);
+  }
   const nativeInput = { provider:"google", idToken:{ token:"fixture-browser-input" } };
   assert.equal((await request('/api/customer-auth/sign-in/social', nativeInput)).status,400);
   assert.deepEqual(await identityTotals(),{users:0,accounts:0,sessions:0});
@@ -203,8 +220,11 @@ try {
   assert.equal(me.user.name, "Nombre Google fixture");
   const googleUser = me.user.id;
   const googleProfile = await db.selectFrom('customer_user').select('legalReceipt').where('id','=',googleUser).executeTakeFirstOrThrow();
-  assert.equal(JSON.parse(googleProfile.legalReceipt).version,LEGAL_VERSION);
-  assert.equal(JSON.parse(googleProfile.legalReceipt).marketing,false);
+  const receipt = JSON.parse(googleProfile.legalReceipt);
+  assert.equal(receipt.version, consent.version);
+  assert.equal(receipt.documents.terminos, terms.hash);
+  assert.equal(receipt.documents.privacidad, publicConfig.legalHashes.privacidad);
+  assert.equal(receipt.marketing,false);
   const googleIdentity = await db.selectFrom('customer_account').select(['providerId','accountId']).where('userId','=',googleUser).executeTakeFirstOrThrow();
   assert.deepEqual(googleIdentity,{providerId:'google', accountId:subject});
   console.log(

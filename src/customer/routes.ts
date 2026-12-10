@@ -3,7 +3,7 @@ import express from "express";
 import crypto from "node:crypto";
 import { sql } from "kysely";
 import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
-import { createCustomerAuth, legalHashes } from "./auth";
+import { createCustomerAuth, customerLegalHashes } from "./auth";
 import { readCustomerConfig, customerEmailConfigured, type CustomerConfig } from "./config";
 import {
   acquireOrderLink, readHistoricalOrderLinks,
@@ -14,7 +14,7 @@ import {
   type CustomerDB,
 } from "./database";
 import { customerMailer } from "./mail";
-import { legalDocuments, LEGAL_VERSION } from "./legal";
+import { demoCustomerLegal, type LegalKind } from "./legal";
 import { sanitizeCustomerData, mergeGuestData } from "./data";
 import type { Order } from "../types";
 export interface OrderIdentityBridge {
@@ -31,6 +31,9 @@ export async function mountCustomerAccounts(
   reportMailFailure = () => console.error("[Customer] mail worker unavailable"),
 ) {
   const config = override?.config || readCustomerConfig();
+  const legal = config?.legal ?? demoCustomerLegal;
+  const legalHashes = customerLegalHashes(legal);
+  const legalStatus = !override && config?.legalApproved ? "approved" : "draft";
   const db =
     override?.db ||
     (config ? connectCustomerDatabase(config.databaseURL!) : null);
@@ -78,24 +81,19 @@ export async function mountCustomerAccounts(
       email: !!instance && customerEmailConfigured(config),
       google: !!instance && customerEmailConfigured(config) && !!config?.google,
       apple: !!instance && customerEmailConfigured(config) && !!config?.apple,
-      legalVersion: LEGAL_VERSION,
+      legalVersion: legal.version,
       legalHashes,
-      legalStatus: !override && config?.legalApproved ? "approved" : "draft",
+      legalStatus,
       notice: instance
         ? ""
-        : "Estamos preparando el registro. Puedes explorar y comprar como invitado.",
+        : "Estamos preparando el registro. Puedes explorar el catálogo como invitado.",
     }),
   );
   app.get("/api/customer/legal/:kind", (req, res) => {
-    const doc = legalDocuments[req.params.kind as keyof typeof legalDocuments];
-    return doc
-      ? res.json({
-          version: LEGAL_VERSION,
-          hash: legalHashes[req.params.kind],
-          status: config?.legalApproved ? "approved" : "draft",
-          ...doc,
-        })
-      : res.status(404).json({ error: "Documento no encontrado" });
+    const kind = req.params.kind as LegalKind;
+    if (!Object.hasOwn(legal.documents, kind)) return res.status(404).json({ error: "Documento no encontrado" });
+    const { title, sections } = legal.documents[kind];
+    return res.json({ title, sections, version: legal.version, hash: legalHashes[kind], status: legalStatus });
   });
   if (instance) app.all("/api/customer-auth/*", toNodeHandler(instance.auth));
   else
@@ -283,7 +281,7 @@ export async function mountCustomerAccounts(
         await sql`select pg_advisory_xact_lock(hashtext(${`marketing:${session.user.id}`}))`.execute(tx);
         await tx.insertInto("customer_audit").values({
           id: crypto.randomUUID(), subject_hash: subject, event: "MARKETING_CHANGED",
-          evidence: JSON.stringify({ enabled: req.body.enabled, version: LEGAL_VERSION }),
+          evidence: JSON.stringify({ enabled: req.body.enabled, version: legal.version }),
           created_at: sql`greatest(clock_timestamp(), coalesce((select max(created_at) from customer_audit where subject_hash=${subject} and event='MARKETING_CHANGED'), '-infinity'::timestamptz) + interval '1 microsecond')`,
         }).execute();
       });

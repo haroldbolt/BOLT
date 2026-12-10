@@ -17,6 +17,7 @@ import {
   legalDocuments,
   LEGAL_VERSION,
   TURBO_TERMS_SECTION,
+  type LegalDocument,
   type LegalKind,
 } from "./legal";
 import { TURBO_PICKUP_MINUTES } from "../lib/customerTrackingTiming";
@@ -59,18 +60,42 @@ function Frame({ children, showBack = true }: { children: React.ReactNode; showB
   );
 }
 export function LegalPage({ kind }: { kind: LegalKind }) {
-  const doc = legalDocuments[kind];
   const { config } = useCustomer();
+  const version = config?.legalVersion ?? LEGAL_VERSION;
+  const remote = version !== LEGAL_VERSION;
+  const [loaded, setLoaded] = useState<{ kind: LegalKind; version: string; doc: LegalDocument | null }>();
+  const result = loaded?.kind === kind && loaded.version === version ? loaded : undefined;
+  const doc = remote ? result?.doc : legalDocuments[kind];
+
   useEffect(() => {
-    if (kind === "terminos" && window.location.hash === `#${TURBO_TERMS_SECTION}`) {
+    if (!remote) return;
+    let active = true;
+    void customerRequest(`/api/customer/legal/${kind}`).then(data => {
+      if (data.version !== version) throw Error("Legal version changed");
+      if (active) setLoaded({ kind, version, doc: data });
+    }).catch(() => {
+      if (active) setLoaded({ kind, version, doc: null });
+    });
+    return () => { active = false; };
+  }, [kind, remote, version]);
+
+  useEffect(() => {
+    if (doc && kind === "terminos" && window.location.hash === `#${TURBO_TERMS_SECTION}`) {
       document.getElementById(TURBO_TERMS_SECTION)?.scrollIntoView();
     }
-  }, [kind]);
+  }, [doc, kind]);
+
+  if (!doc) return (
+    <Frame>
+      <p role="status">{result ? "No pudimos cargar el documento vigente. Vuelve a cargar la página." : "Cargando el documento vigente…"}</p>
+    </Frame>
+  );
+
   return (
     <Frame>
       <h1 className="text-3xl font-black">{doc.title}</h1>
       <p className="text-xs text-slate-500 mt-3">
-        {BUSINESS.brand} · Versión {LEGAL_VERSION}
+        {BUSINESS.brand} · Versión {version}
       </p>
       {config?.legalStatus !== "approved" && (
         <p
@@ -81,8 +106,8 @@ export function LegalPage({ kind }: { kind: LegalKind }) {
           no habilita registros reales.
         </p>
       )}
-      <div className="space-y-6 mt-6">
-        {kind === "terminos" && <section id={TURBO_TERMS_SECTION} className="scroll-mt-4 rounded-2xl bg-slate-50 p-4">
+      <div id={remote && kind === "terminos" ? TURBO_TERMS_SECTION : undefined} className="space-y-6 mt-6">
+        {kind === "terminos" && !remote && <section id={TURBO_TERMS_SECTION} className="scroll-mt-4 rounded-2xl bg-slate-50 p-4">
           <h2 className="mb-2 text-lg font-bold">Tiempos de entrega Turbo en la demo</h2>
           <p className="text-sm leading-7 text-slate-700">
             Los minutos que ves en el catálogo estiman el trayecto desde la sede asignada hasta tu dirección.
@@ -202,7 +227,7 @@ export function AccountPage({ inline }: { inline?: InlineAccess } = {}) {
     ? "Tu cuenta fue eliminada. Los registros sujetos a retención se conservan según la política."
     : params.has("verificado") ? "Correo verificado. Ya puedes iniciar sesión." : "");
   const [failure, setFailure] = useState(() => authorizationNotice(params));
-  const [accepted, setAccepted] = useState(false);
+  const [acceptedVersion, setAcceptedVersion] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -249,13 +274,14 @@ export function AccountPage({ inline }: { inline?: InlineAccess } = {}) {
 
   const registering = mode === "register";
   const canRegister = config?.registrationEnabled === true;
+  const accepted = !!config?.legalVersion && acceptedVersion === config.legalVersion;
   const registrationBlocked = registering && (!canRegister || !accepted);
   const providers = registering || mode === "login"
     ? (["google", "apple"] as const).filter(provider => config?.[provider])
     : [];
   const applePending = mode === "login" && config?.configured && !config.apple;
   const googleRegistration = registering && config?.google;
-  const consent = { version: LEGAL_VERSION, terms: accepted, privacy: accepted, marketing: false };
+  const consent = { version: config?.legalVersion, terms: accepted, privacy: accepted, marketing: false };
   const accountURL = accountAccessURL({}, returnToCheckout);
   const social = (provider: AccountProvider) => action(async () => {
     const errorCallbackURL = inline
@@ -384,7 +410,7 @@ export function AccountPage({ inline }: { inline?: InlineAccess } = {}) {
       {failure && <p role="alert" className="my-4 rounded-xl bg-red-50 p-4 text-sm text-red-800">{failure}</p>}
       {!customer.loading && !config?.configured && (
         <p role="status" className="my-4 rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
-          El acceso a cuentas está en preparación. Puedes seguir comprando como invitado.
+          El acceso a cuentas está en preparación. Puedes explorar el catálogo como invitado.
         </p>
       )}
       {registering && config?.configured && !canRegister && (
@@ -392,7 +418,8 @@ export function AccountPage({ inline }: { inline?: InlineAccess } = {}) {
           El registro de cuentas nuevas sigue en preparación. Si ya tienes cuenta, puedes iniciar sesión.
         </p>
       )}
-      {registering && <Consent accepted={accepted} disabled={busy || !canRegister} onChange={setAccepted} />}
+      {registering && <Consent accepted={accepted} disabled={busy || !canRegister}
+        onChange={checked => setAcceptedVersion(checked ? config?.legalVersion ?? null : null)} />}
       {googleRegistration ? (
         <>
           <div className="mt-4">{providerButton("google")}</div>

@@ -14,16 +14,16 @@ import { symmetricDecrypt } from "better-auth/crypto";
 import { customerEmailConfigured, type CustomerConfig } from "./config";
 import { googleUserInfo } from "./googleIdentity";
 import type { CustomerDB } from "./database";
-import { LEGAL_VERSION, legalDocuments } from "./legal";
-export const legalHashes = Object.fromEntries(
-  Object.entries(legalDocuments).map(([key, value]) => [
+import { demoCustomerLegal, type CustomerLegalEdition } from "./legal";
+export const customerLegalHashes = (legal: CustomerLegalEdition) => Object.fromEntries(
+  Object.entries(legal.documents).map(([key, value]) => [
     key,
     crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex"),
   ]),
 );
-export function acceptLegal(input: any) {
+function acceptLegal(input: any, version: string, hashes: ReturnType<typeof customerLegalHashes>) {
   if (
-    input?.version !== LEGAL_VERSION ||
+    input?.version !== version ||
     input?.terms !== true ||
     input?.privacy !== true
   )
@@ -33,10 +33,10 @@ export function acceptLegal(input: any) {
         "Acepta los términos y autoriza el tratamiento de datos de la versión vigente.",
     });
   return {
-    version: LEGAL_VERSION,
+    version,
     documents: {
-      terminos: legalHashes.terminos,
-      privacidad: legalHashes.privacidad,
+      terminos: hashes.terminos,
+      privacidad: hashes.privacidad,
     },
     acceptedAt: new Date().toISOString(),
     terms: true,
@@ -58,6 +58,9 @@ export function createCustomerAuth(
   revokeApple?: (token: string) => Promise<void>,
   reportMailFailure?: () => void,
 ) {
+  const legal = config.legal ?? demoCustomerLegal;
+  const hashes = customerLegalHashes(legal);
+  const recordConsent = (input: unknown) => acceptLegal(input, legal.version, hashes);
   const deliver = (mail: CustomerMail) =>
     queueAfterTransactionHook(() => sendMail(mail));
   const hashSubject = (id: string) =>
@@ -326,7 +329,7 @@ export function createCustomerAuth(
               message:
                 "El registro estará disponible tras aprobar los documentos legales.",
             });
-          const receipt = acceptLegal(
+          const receipt = recordConsent(
             ctx.body?.legalConsent || ctx.body?.additionalData?.legalConsent,
           );
           if (ctx.path === "/sign-in/social")
@@ -362,9 +365,11 @@ export function createCustomerAuth(
               });
             const receipt =
               ctx?.path === "/sign-up/email"
-                ? acceptLegal(ctx.body?.legalConsent)
-                : (await getOAuthState())?.serverContext?.boltLegalReceipt;
-            if (!receipt || (receipt as any).version !== LEGAL_VERSION)
+                ? recordConsent(ctx.body?.legalConsent)
+                : (await getOAuthState())?.serverContext?.boltLegalReceipt as ReturnType<typeof recordConsent> | undefined;
+            if (receipt?.version !== legal.version ||
+                receipt.documents?.terminos !== hashes.terminos ||
+                receipt.documents?.privacidad !== hashes.privacidad)
               throw new APIError("BAD_REQUEST", {
                 code: "LEGAL_CONSENT_REQUIRED",
                 message:

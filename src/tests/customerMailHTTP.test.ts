@@ -13,6 +13,18 @@ assert.equal(config.legalApproved,false);
 assert.equal(readCustomerConfig({...fixtureEnv, BOLT_LEGAL_APPROVED_VERSION:LEGAL_VERSION})?.legalApproved, false);
 assert.equal(readCustomerConfig({...fixtureEnv, BOLT_DEMO_CUSTOMER_ACCOUNTS:'1', BOLT_LEGAL_APPROVED_VERSION:'2026-11-27-draft-2'})?.legalApproved, false);
 assert.equal(readCustomerConfig({...fixtureEnv, BOLT_DEMO_CUSTOMER_ACCOUNTS:'1', BOLT_LEGAL_APPROVED_VERSION:LEGAL_VERSION})?.legalApproved, true);
+assert.equal(readCustomerConfig({...fixtureEnv, BOLT_PILOT_STORE_IDS:'HUB_SUBA',
+  BOLT_DEMO_CUSTOMER_ACCOUNTS:'1', BOLT_LEGAL_APPROVED_VERSION:LEGAL_VERSION})?.legalApproved, false);
+const document = {title:'Documento ficticio',sections:[{title:'Prueba',text:'Contenido de prueba'}]};
+const edition = {version:'operacion-fixture-1',documents:{terminos:document,privacidad:document,eliminacion:document}};
+const operational = {...fixtureEnv,BOLT_CUSTOMER_LEGAL_DOCUMENTS:JSON.stringify(edition)};
+assert.equal(readCustomerConfig(operational)?.legalApproved,false);
+assert.equal(readCustomerConfig({...operational,BOLT_LEGAL_APPROVED_VERSION:LEGAL_VERSION})?.legalApproved,false);
+const approved = readCustomerConfig({...operational,BOLT_LEGAL_APPROVED_VERSION:edition.version});
+assert.equal(approved?.legalApproved,true);
+assert.deepEqual(approved?.legal,edition);
+assert.throws(()=>readCustomerConfig({...operational,BOLT_CUSTOMER_LEGAL_DOCUMENTS:'{}'}),
+  /BOLT_CUSTOMER_LEGAL_DOCUMENTS/);
 assert.equal(config.smtp,undefined);
 assert.equal(customerEmailConfigured(null),false);
 const db=fixtureDatabase();
