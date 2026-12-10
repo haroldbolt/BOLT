@@ -1,4 +1,4 @@
-import {canRequestDeliveryReview,hasConfirmedDeliveryQuote,visibleDeliveryCharges} from '../../lib/checkoutReadiness';
+import {hasConfirmedDeliveryQuote,visibleDeliveryCharges} from '../../lib/checkoutReadiness';
 import {ProductImage} from '../common/ProductImage';
 import { DeliveryPlanSummary } from './DeliveryPlanSummary';
 import type { DeliveryQuote } from '../../lib/deliveryService';
@@ -41,7 +41,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const subtotal = cartItems.reduce((acc, item) => acc + (item.product.price * item.quantity), 0);
   const totalWeightKg = deliveryQuote?.transportPlan?.feasible ? deliveryQuote.totalWeightKg : null;
   const ready=hasConfirmedDeliveryQuote(deliveryQuote);
-  const review=canRequestDeliveryReview(deliveryQuote);
   const visibleCharges = visibleDeliveryCharges(deliveryQuote,subtotal);
   const shipping = visibleCharges?.shipping;
   const serviceFee = visibleCharges?.serviceFee;
@@ -176,14 +175,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 <span>{totalWeightKg.toLocaleString('es-CO')} kg</span>
               </div>}
               <div className="border-t border-slate-200 pt-1.5 flex justify-between text-sm font-black text-slate-900">
-                <span>{review?'Total estimado:':'Total a pagar:'}</span>
+                <span>{ready?'Total a pagar:':'Total estimado:'}</span>
                 <span className="text-red-600 text-base">{total===undefined?'Por confirmar':formatCOP(total)}</span>
               </div>
             </div>
 
             <button
               onClick={onProceedToCheckout}
-              disabled={!!blockReason || (!ready && !review)}
+              disabled={!!blockReason}
               className="w-full bg-red-600 hover:bg-red-700 disabled:bg-slate-300 active:scale-98 text-white font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-500/30 transition"
             >
               <span>Continuar con el pedido</span>

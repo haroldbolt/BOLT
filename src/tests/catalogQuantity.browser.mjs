@@ -100,9 +100,10 @@ try {
   await cart.click();
   await drawer.getByRole('button', {name: 'Continuar con el pedido'}).click();
   await page.waitForURL('**/checkout');
-  const requestDelivery = page.getByRole('button', {name: 'Solicitar pedido', exact: true});
-  await requestDelivery.waitFor();
-  assert.equal(await requestDelivery.isEnabled(), true);
+  const confirmDelivery = page.getByRole('button', {name: 'Confirmar pedido', exact: true});
+  await confirmDelivery.waitFor();
+  assert.equal(await confirmDelivery.isEnabled(), false);
+  assert.equal(await page.getByRole('button', {name: 'Solicitar pedido', exact: true}).count(), 0);
   await page.getByRole('button', {name: 'Volver al carrito'}).click();
   await drawer.getByRole('button', {name: 'Cerrar carrito'}).click();
   await pendingCard.getByRole('button', {name: 'Quitar una unidad de 3 kg', exact: true}).click();

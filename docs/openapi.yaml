@@ -366,8 +366,8 @@ components:
       required: [items, customer, deliveryAddress, paymentMethod]
       properties:
         confirmationToken: { type: string, description: Token de la cotización vigente para confirmar la compra. }
-        requestDeliveryReview: { type: boolean, description: Solicita la revisión ofrecida por la cotización. }
-        reviewRequestToken: { type: string, description: Token de la cotización requerido al solicitar revisión. }
+        requestDeliveryReview: { type: boolean, description: Disponible solo en la simulación local del flujo histórico. }
+        reviewRequestToken: { type: string, description: Token de revisión de la simulación local. }
         deliveryMode: { type: string, enum: [TURBO, TURBO_DIVIDIDO, PROGRAMADO] }
         scheduledWindow: { type: object, description: Franja vigente ofrecida por la cotización para una confirmación programada. }
         items:
