@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { REVIEW_MESSAGE } from '../lib/checkoutReadiness.ts';
+import { DELIVERY_DATA_UNAVAILABLE } from '../lib/checkoutReadiness.ts';
 import { createThreeStoreCashFixture, testStores } from './threeStoreCashFixture.ts';
 import { fixtureProduct } from './transportFixtures.ts';
 import destinations from './coverage-address-fixtures.json' with {type: 'json'};
@@ -127,13 +127,13 @@ try {
     const quote = await response.json();
     quotedReview = true;
     await route.fulfill({ response, json: { ...quote, reasonCode: 'TRANSPORT_DATA_PENDING', inventoryValidated: true,
-      transportPlan: undefined, reviewRequestToken: 'catalog-fixture-review', message: REVIEW_MESSAGE } });
+      transportPlan: undefined, message: DELIVERY_DATA_UNAVAILABLE } });
   };
   await page.route(quoteUrl, reviewQuote);
   await select(small);
   await add(small).click({ trial: true });
   assert.equal(quotedReview, true);
-  assert.equal(await card.getByText(REVIEW_MESSAGE, {exact: true}).count(), 0);
+  assert.equal(await card.getByText(DELIVERY_DATA_UNAVAILABLE, {exact: true}).count(), 0);
   await page.unroute(quoteUrl, reviewQuote);
   await card.getByText(/\$\s*25\.000/).waitFor();
   assert.equal(await card.getByRole('img', {name: `${product.name} · 500 g`}).getAttribute('src'), small.foto);
