@@ -119,12 +119,12 @@ try {
  await call('/admin/catalog/transport','PUT',{productId:p.id,transport:measured,previous:null});
  await call('/admin/simulation/fleet','POST',{count:2});
  let proposal=await call(endpoint+'quote','POST',{deliveryMode:'PROGRAMADO'});assert.ok(proposal.confirmationToken,JSON.stringify(proposal));assert.equal(proposal.transportPlan.shipments.length,2);
- const slot=proposal.transportWindow;assert.ok(slot);
+ const slot=proposal.scheduledSlots.filter((window:any)=>!window.cutoffPassed && window.availableCapacity>0).at(-1);assert.ok(slot);
  proposal=await call(endpoint+'quote','POST',{deliveryMode:'PROGRAMADO',scheduledWindow:slot});
  const confirmation={confirmationToken:proposal.confirmationToken,deliveryMode:'PROGRAMADO',scheduledWindow:slot,customerAccepted:true,customerAgreementReference:'SIMULACIÓN: cliente de prueba acepta total y franja'};
  await call(endpoint+'confirm','POST',{...confirmation,confirmationToken:'stale'},admin,409);
- const confirmed=await call(endpoint+'confirm','POST',confirmation,admin,201);assert.equal(confirmed.id,created.id);assert.equal(confirmed.purchaseCode,created.purchaseCode);assert.equal(confirmed.createdAt,created.createdAt);assert.equal(confirmed.fulfillmentStatus,'EN_ALISTAMIENTO');assert.equal(confirmed.childShipments.length,2);assert.equal(confirmed.payment.status,'PENDIENTE');assert.equal(confirmed.childShipments.reduce((a:number,s:any)=>a+s.items.reduce((n:number,i:any)=>n+i.quantity,0),0),3);
- assert.ok(confirmed.childShipments.every((s:any)=>s.fulfillmentStatus==='EN_ALISTAMIENTO' && s.timestamps.prepStartedAt && !s.timestamps.prepCompletedAt));
+ const confirmed=await call(endpoint+'confirm','POST',confirmation,admin,201);assert.equal(confirmed.id,created.id);assert.equal(confirmed.purchaseCode,created.purchaseCode);assert.equal(confirmed.createdAt,created.createdAt);assert.equal(confirmed.fulfillmentStatus,'CONFIRMADO');assert.equal(confirmed.childShipments.length,2);assert.equal(confirmed.payment.status,'PENDIENTE');assert.equal(confirmed.childShipments.reduce((a:number,s:any)=>a+s.items.reduce((n:number,i:any)=>n+i.quantity,0),0),3);
+ assert.ok(confirmed.childShipments.every((s:any)=>s.fulfillmentStatus==='CONFIRMADO' && !s.timestamps.prepStartedAt && !s.timestamps.prepCompletedAt));
  assert.equal((await current()).reservedStockByStore.HUB_SUBA,3);assert.equal((await current()).stockByStore.HUB_SUBA,p.stockByStore.HUB_SUBA);
  assert.equal((await call(endpoint+'confirm','POST',confirmation)).id,created.id);assert.equal((await call('/orders')).length,2);assert.equal((await call('/admin/dispatch')).orders[0].dispatches.length,2);
  assert.equal((await call('/orders/'+created.id,'GET',undefined,'')).id,created.id);
