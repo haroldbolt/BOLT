@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import type { DispatchProvider, ProviderShipmentContext } from '../lib/dispatchProviders';
 import { RappiCargoProvider, type RappiCargoSite } from '../lib/rappiCargoProvider';
 import { configureRappiCargo } from '../lib/rappiCargoConfig';
+import { planTransport } from '../lib/transportPlanner';
+import { fixtureConfig, fixtureProduct } from './transportFixtures';
 
 const storeIds = ['HUB_SUBA', 'HUB_ALAMOS', 'HUB_KENNEDY'];
 const now = Date.UTC(2026, 10, 17, 15);
@@ -80,6 +82,28 @@ test('respeta la activación por convenio y exige un punto y capacidad de cada s
   }
 });
 
+test('limita cada despacho de Cargo a 50 kg con embalaje y exige dos ruedas', () => {
+  const env = { BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_PILOT_CARGO_ONLY: '1', BOLT_RAPPI_CARGO_USER_TOKEN: token };
+  const settings = { ...productionSettings, sites: {
+    ...productionSettings.sites,
+    HUB_SUBA: { ...productionSettings.sites.HUB_SUBA, maxLoadGrams: 55_000 },
+  } };
+  const cargo = configureRappiCargo({ ...env, BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(settings) }, storeIds)!;
+  assert.equal(cargo.provider.vehicleFor('HUB_SUBA', 'TURBO', 1)?.maxLoadGrams, 50_000);
+  assert.equal(cargo.provider.vehicleFor('HUB_ALAMOS', 'TURBO', 1)?.maxLoadGrams, 30_000);
+  const context = { config: fixtureConfig(), drivers: [], orders: [], cargoVehicles: cargo.vehicles };
+  for (const mode of ['TURBO', 'PROGRAMADO'] as const) {
+    for (const grossWeight of [49_999, 50_000, 50_001]) {
+      const product = fixtureProduct('fixture-boundary', grossWeight - 600);
+      const plan = planTransport([{ productId: product.id, quantity: 1 }], [product], 'HUB_SUBA', mode, context, 'test-slot');
+      assert.equal(plan.feasible, grossWeight <= 50_000);
+      assert.equal(plan.shipments[0]?.grossWeightGrams, grossWeight <= 50_000 ? grossWeight : undefined);
+    }
+  }
+  const carSettings = { ...settings, sites: { ...settings.sites, HUB_SUBA: { ...settings.sites.HUB_SUBA, vehicleType: 'CAR' } } };
+  assert.throws(() => configureRappiCargo({ ...env, BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(carSettings) }, storeIds), /aprobación de efectivo/);
+});
+
 test('valida CASH por sede sin contratar y envía exactamente el saldo calculado por BOLT', async () => {
   const { provider, traffic } = fixture(() => Response.json(validate, { status: 201 }));
   const quote = await provider.quote(quoteInput);
@@ -98,6 +122,20 @@ test('valida CASH por sede sin contratar y envía exactamente el saldo calculado
   const alternate = await provider.quote({ ...quoteInput, storeId: 'HUB_KENNEDY' });
   assert.ok(alternate);
   assert.equal((traffic[1].payload.action_points as Record<string, unknown>[])[0].external_picking_point_id, 'kennedy-mock');
+});
+
+test('acepta HTTP 200 y la lista de modalidades de una cotización de Cargo', async () => {
+  const { provider, traffic } = fixture(() => Response.json({
+    ...validate,
+    service_delivery: ['IMMEDIATE_DELIVERY'],
+    raining_charge: 0,
+    high_demand_charge: 0,
+  }, { status: 200 }));
+  const quote = await provider.quote(quoteInput);
+  assert.ok(quote);
+  assert.equal(quote.costCOP, validate.estimated_price);
+  assert.equal(quote.deliveryEtaSeconds, validate.eta_for_immediate_delivery * 60);
+  assert.deepEqual(traffic.map(request => request.endpoint), ['order-validate']);
 });
 
 test('descarta Programado, efectivo sobre el límite, contacto incompleto, prescripción y sedes ajenas localmente', async () => {
@@ -131,6 +169,7 @@ test('agotar cotizaciones no consume el cupo de seguimiento ni inicia otra contr
 test('retiene una respuesta de validación no concluyente, con recargos o fuera de Turbo', async () => {
   for (const response of [
     { ...validate, service_delivery: 'SCHEDULED_DELIVERY' },
+    { ...validate, service_delivery: ['SCHEDULED_DELIVERY'] },
     { ...validate, estimated_price: undefined },
     { ...validate, rain_charge: 1000 },
     { ...validate, high_demand_charge: true },

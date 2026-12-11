@@ -4,6 +4,7 @@ type Json = Record<string, unknown>;
 const isJson = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value);
 const positiveInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const CARGO_MAX_LOAD_GRAMS = 50_000;
 
 function parseSite(storeId: string, raw: unknown, cargoOnly: boolean): RappiCargoSite {
   if (!isJson(raw)) throw Error('Sede sin configuración.');
@@ -11,9 +12,10 @@ function parseSite(storeId: string, raw: unknown, cargoOnly: boolean): RappiCarg
   const pointValid = typeof pickingPointId === 'string'
     ? pickingPointId.trim().length > 0 && pickingPointId.trim() === pickingPointId
     : positiveInteger(pickingPointId);
-  if (!pointValid || (vehicleType !== 'BIKE' && vehicleType !== 'CAR') ||
+  if (!pointValid || vehicleType !== 'BIKE' ||
       !positiveInteger(maxLoadGrams) || !positiveInteger(maxVolumeCm3) ||
-      typeof packagingGrams !== 'number' || !Number.isSafeInteger(packagingGrams) || packagingGrams < 0 || packagingGrams >= maxLoadGrams ||
+      typeof packagingGrams !== 'number' || !Number.isSafeInteger(packagingGrams) || packagingGrams < 0 ||
+      packagingGrams >= Math.min(maxLoadGrams, CARGO_MAX_LOAD_GRAMS) ||
       !Array.isArray(cargoDimensionsCm) || cargoDimensionsCm.length !== 3 ||
       cargoDimensionsCm.some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= 0) ||
       maxVolumeCm3 > cargoDimensionsCm.reduce((volume, dimension) => volume * dimension, 1)) {
@@ -28,7 +30,7 @@ function parseSite(storeId: string, raw: unknown, cargoOnly: boolean): RappiCarg
       driverId: 'rappi-cargo-' + storeId,
       storeIds: [storeId],
       modes: cargoOnly ? ['TURBO', 'PROGRAMADO'] : ['TURBO'],
-      maxLoadGrams,
+      maxLoadGrams: Math.min(maxLoadGrams, CARGO_MAX_LOAD_GRAMS),
       maxVolumeCm3,
       packagingGrams,
       cargoDimensionsCm: [length, width, height],

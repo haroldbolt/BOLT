@@ -12,7 +12,14 @@ export type TransportContext = {
 type Item = { productId: string; quantity: number };
 type Unit = { product: Product; data: TransportAttributes; eligible: boolean };
 export type PlannedDispatch = TransportLoad & { items: Item[] };
-export type TransportPlan = { feasible: boolean; reasonCode: string; message: string; shipments: PlannedDispatch[]; missingProductIds: string[] };
+export type TransportPlan = {
+  feasible: boolean;
+  reasonCode: string;
+  message: string;
+  shipments: PlannedDispatch[];
+  missingProductIds: string[];
+  requiresCourierAssignment?: true;
+};
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const integer = (v: unknown, zero=false) => Number.isSafeInteger(v) && Number(v) >= (zero ? 0 : 1);
 export function validDimensions(v: unknown): v is [number,number,number] { return Array.isArray(v) && v.length===3 && v.every(n=>positive(n) && n<=10000); }
@@ -83,19 +90,23 @@ function load(units: Unit[], v: TransportVehicle, storeId: string): TransportLoa
     grossWeightGrams:productWeightGrams+v.packagingGrams+units.reduce((a,u)=>a+u.data.packagingGrams,0),
     volumeCm3:units.reduce((a,u)=>a+u.data.dimensionsCm.reduce((x,y)=>x*y,1),0),lightMarginUsedGrams:0,vehicle:v};
 }
-function fits(units: Unit[], v: TransportVehicle, storeId: string, c: TransportConfig, mode: string) {
+function fits(units: Unit[], v: TransportVehicle, storeId: string, c: TransportConfig, mode: string, cargo: boolean) {
   const l=load(units,v,storeId);
-  return (mode==='PROGRAMADO' || l.nonEligibleWeightGrams<=c.baseLimitGrams && l.productWeightGrams<=c.baseLimitGrams+c.lightMarginGrams)
+  const policyFits = cargo ? l.grossWeightGrams <= c.baseLimitGrams :
+    mode === 'PROGRAMADO' || l.nonEligibleWeightGrams <= c.baseLimitGrams && l.productWeightGrams <= c.baseLimitGrams + c.lightMarginGrams;
+  return policyFits
     && l.grossWeightGrams<=v.maxLoadGrams && l.volumeCm3<=v.maxVolumeCm3 && boxesFit(units,v);
 }
 export function planTransport(items: Item[], catalog: Product[], storeId: string, mode: 'TURBO'|'PROGRAMADO', context: TransportContext, slot?: string): TransportPlan {
   const fail=(reasonCode:string,message:string,missingProductIds:string[]=[]):TransportPlan=>({feasible:false,reasonCode,message,shipments:[],missingProductIds});
+  const cargo = context.cargoVehicles !== undefined;
+  const maxDispatches = Math.min(context.config.maxDispatches ?? Infinity, cargo && mode === 'TURBO' ? 2 : Infinity);
   const units: Unit[]=[]; const missing:string[]=[];
   for(const i of items) {
     if(!integer(i.quantity) || i.quantity>1000 || units.length+i.quantity>1000) return fail('INVALID_QUANTITY','Cantidad inválida o compra superior al máximo de planificación (1.000 unidades).');
     const p=catalog.find(p=>p.id===i.productId);
     if(!p || !validateTransportAttributes(p.transport)) {missing.push(i.productId);continue;}
-    for(let n=0;n<i.quantity;n++) units.push({product:p,data:p.transport,eligible:isLight(p,p.transport,context.config)});
+    for(let n=0;n<i.quantity;n++) units.push({product:p,data:p.transport,eligible:!cargo && isLight(p,p.transport,context.config)});
   }
   if(missing.length) return fail('TRANSPORT_DATA_PENDING','Faltan peso, embalaje o dimensiones verificadas de una presentación. Conservamos tu carrito; consulta la sede antes de confirmar.',missing);
   if(!units.length) return fail('EMPTY_BASKET','Agrega productos para calcular las entregas.');
@@ -108,11 +119,19 @@ export function planTransport(items: Item[], catalog: Product[], storeId: string
   }
   units.sort((a,b)=>Number(a.eligible)-Number(b.eligible) || Number(b.data.bulky)-Number(a.data.bulky) || b.data.weightGrams-a.data.weightGrams || b.data.dimensionsCm.reduce((x,y)=>x*y,1)-a.data.dimensionsCm.reduce((x,y)=>x*y,1) || a.product.id.localeCompare(b.product.id));
   const bins:{vehicle:TransportVehicle;units:Unit[]}[]=[];
+  const fitsHere = (load: Unit[], vehicle: TransportVehicle) => fits(load, vehicle, storeId, context.config, mode, cargo);
   for(const unit of units) {
-    let bin=bins.find(b=>fits([...b.units,unit],b.vehicle,storeId,context.config,mode));
+    let bin=bins.find(b=>fitsHere([...b.units,unit],b.vehicle));
     if(!bin) {
-      const vehicle=fleet.find(v=>!bins.some(b=>b.vehicle.driverId===v.driverId) && fits([unit],v,storeId,context.config,mode));
-      if(!vehicle || context.config.maxDispatches!==null && bins.length>=context.config.maxDispatches) return fail(fleet.some(v=>fits([unit],v,storeId,context.config,mode))?'INSUFFICIENT_VEHICLES':'UNIT_EXCEEDS_CAPACITY',fleet.some(v=>fits([unit],v,storeId,context.config,mode))?'No hay suficientes vehículos para transportar todas las unidades. Revisa la alternativa programada.':'Una unidad completa excede la capacidad o el espacio disponible. Revisa un vehículo programado adecuado.');
+      // This template describes parcel capacity. Cargo assigns a courier separately for each booking.
+      const vehicle = fleet.find(v => (cargo || !bins.some(b => b.vehicle.driverId === v.driverId)) && fitsHere([unit], v));
+      if (!vehicle || bins.length >= maxDispatches) {
+        return fleet.some(v => fitsHere([unit], v))
+          ? fail('INSUFFICIENT_VEHICLES', 'No hay suficientes vehículos para transportar todas las unidades. Revisa la alternativa programada.')
+          : fail('UNIT_EXCEEDS_CAPACITY', cargo
+            ? `${unit.product.name} · ${unit.product.presentation} excede la capacidad de una entrega. Ajusta esta presentación para continuar.`
+            : 'Una unidad completa excede la capacidad o el espacio disponible. Revisa un vehículo programado adecuado.');
+      }
       bin={vehicle,units:[]}; bins.push(bin);
     }
     bin.units.push(unit);
@@ -122,5 +141,5 @@ export function planTransport(items: Item[], catalog: Product[], storeId: string
     b.units.forEach(u=>quantities.set(u.product.id,(quantities.get(u.product.id)||0)+1));
     return {...l,lightMarginUsedGrams:mode==='TURBO'?Math.max(0,l.productWeightGrams-context.config.baseLimitGrams):0,items:[...quantities].map(([productId,quantity])=>({productId,quantity}))};
   });
-  return {feasible:true,reasonCode:'CAPACITY_VERIFIED',message:`Tu compra se organizará en ${shipments.length} ${shipments.length===1?'entrega':'entregas'} para transportar correctamente tus productos.`,shipments,missingProductIds:[]};
+  return {feasible:true,reasonCode:'CAPACITY_VERIFIED',message:`Tu compra se organizará en ${shipments.length} ${shipments.length===1?'entrega':'entregas'} para transportar correctamente tus productos.`,shipments,missingProductIds:[], ...(cargo && { requiresCourierAssignment: true })};
 }

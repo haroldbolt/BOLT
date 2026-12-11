@@ -26,7 +26,9 @@ Para Álamos, Kennedy y Suba se necesita el ID de recogida autorizado, su corres
 | `externalBudgetCOP` | Presupuesto de transporte externo en COP para la compra |
 | `sites` | Configuración independiente de `HUB_ALAMOS`, `HUB_KENNEDY` y `HUB_SUBA` |
 
-Cada entrada de `sites` requiere `pickingPointId` (ID numérico de Cargo o identificador externo de cadena), `vehicleType` (`BIKE` o `CAR`), `maxLoadGrams`, `cargoDimensionsCm` (largo, ancho y alto), `maxVolumeCm3` y `packagingGrams`. Los tres puntos deben ser distintos. Las variables permanecen en el backend. Cliente y Admin acceden a la operación de BOLT mediante su API.
+Cada entrada de `sites` requiere `pickingPointId` (ID numérico de Cargo o identificador externo de cadena), `vehicleType: "BIKE"`, `maxLoadGrams`, `cargoDimensionsCm` (largo, ancho y alto), `maxVolumeCm3` y `packagingGrams`. Los tres puntos deben ser distintos. Las variables permanecen en el backend. Cliente y Admin acceden a la operación de BOLT mediante su API.
+
+El piloto exclusivo calcula el peso bruto por entrega con el menor límite entre el tope de BOLT, la capacidad verificada de la sede y 50 kg. Turbo admite hasta dos entregas. Programado necesita cupo para todas las entregas en la franja elegida. Cargo comprueba disponibilidad y tarifa cuando la bodega marca lista cada entrega. Cada solicitud tiene una referencia y un importe de recaudo propios.
 
 ### Límites de consultas a Cargo
 
