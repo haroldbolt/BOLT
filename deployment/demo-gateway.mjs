@@ -83,7 +83,7 @@ export function createDemoGateway({ origin, password, sessionKey, upstreamPort, 
       if (reviewPages.get(u.pathname) || (alertDrill && u.pathname === alertPagePath)) return u.pathname;
       const admin = adminEntry(u);
       if (admin) return admin;
-      if ([cashReviewPath, '/demo/efectivo-suba'].includes(u.pathname)) return u.pathname;
+      if ([cashReviewPath, '/demo/efectivo-suba', '/demo/turbo-dividido'].includes(u.pathname)) return u.pathname;
       if (firstPartySessions && ['/conductor', '/recuperar-seguimiento', coordinationToolsPath].includes(u.pathname)) return u.pathname;
       if (cargoTrackingPreview && u.pathname === cargoTrackingPath) return cargoTrackingPath;
       if (/^\/checkout\/?$/.test(u.pathname)) return '/checkout';

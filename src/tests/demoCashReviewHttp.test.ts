@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { Order, ScheduledDeliveryWindow } from '../types';
 import type { DeliveryQuote } from '../lib/deliveryService';
+import { CARGO_REVIEW_SKUS } from '../lib/demoCashReview';
 import { createThreeStoreCashFixture, testStores, testSku, testPrice, testStock } from './threeStoreCashFixture';
 
 const app = await createThreeStoreCashFixture({simulation: true});
@@ -75,5 +76,43 @@ try {
     assert.equal(order.dispatches[0].cashDue, 0);
     assert.equal(order.dispatches[0].external, undefined);
   }
+
+  const cargo = await request<{ productIds: string[] }>('/simulation/cash-review?scenario=cargo');
+  assert.deepEqual(cargo.productIds, CARGO_REVIEW_SKUS);
+  const [bag, snack] = CARGO_REVIEW_SKUS;
+  const bagCatalog = await request<{ id: string; price: number }[]>('/catalog?q=' + bag);
+  const snackCatalog = await request<{ id: string; price: number }[]>('/catalog?q=' + snack);
+  assert.equal(bagCatalog[0]?.id, bag);
+  assert.equal(snackCatalog[0]?.id, snack);
+  for (const { id, destination } of review.stores) {
+    for (const bags of [2, 3]) {
+      const cargoItems = [
+        { productId: bag, price: bagCatalog[0].price, quantity: bags },
+        { productId: snack, price: snackCatalog[0].price, quantity: 1 },
+      ];
+      const requestQuote = { items: cargoItems, destination, requestedMode: 'TURBO' };
+      let cargoQuote = await request<DeliveryQuote>('/delivery/quote', { body: requestQuote });
+      const mode = bags === 2 ? 'TURBO_DIVIDIDO' : 'PROGRAMADO';
+      assert.equal(cargoQuote.recommendedMode, mode, cargoQuote.message);
+      const slot = mode === 'PROGRAMADO' ? cargoQuote.scheduledSlots.find(candidate => candidate.availableCapacity >= bags && !candidate.cutoffPassed) : undefined;
+      if (mode === 'PROGRAMADO') {
+        assert.ok(slot);
+        cargoQuote = await request<DeliveryQuote>('/delivery/quote', { body: { ...requestQuote, requestedMode: mode, scheduledWindow: slot } });
+      }
+      assert.equal(cargoQuote.assignedStoreId, id);
+      assert.equal(cargoQuote.transportPlan?.requiresCourierAssignment, true);
+      assert.equal(cargoQuote.transportPlan.shipments.length, bags);
+      const order = await request<Order>('/orders', { key: randomUUID(), status: 201, body: {
+        items: cargoItems, deliveryAddress: destination, deliveryMode: mode, scheduledWindow: slot, paymentMethod: 'CASH_ON_DELIVERY',
+        confirmationToken: cargoQuote.confirmationToken,
+        customer: { name: 'Cliente ficticio', email: 'cliente@rdi.invalid', phone: '0000000000', isGuest: true },
+      } });
+      assert.equal(order.demoCustomerCheckout, true);
+      assert.equal(order.childShipments?.length, bags);
+      assert.ok(order.childShipments.every(shipment => shipment.cashToCollect === 0));
+      assert.equal(order.payment.cashToCollect, 0);
+    }
+  }
+  assert.deepEqual(app.cargoCalls(), []);
   app.verifyNoEgress();
 } finally { await app.dispose(); }

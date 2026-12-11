@@ -34,8 +34,8 @@ const cashReviewPath = path.replace(/\/$/, '');
 const cargoPreview = path === '/demo/seguimiento-cargo';
 const page = cargoPreview
   ? <Suspense fallback={<p role="status">Cargando seguimiento…</p>}><DemoCargoTracking /></Suspense>
-  : cashReviewPath === '/demo/efectivo' || cashReviewPath === '/demo/efectivo-suba'
-  ? <DemoCashReview startInSuba={cashReviewPath === '/demo/efectivo-suba'} />
+  : ['/demo/efectivo', '/demo/efectivo-suba', '/demo/turbo-dividido'].includes(cashReviewPath)
+  ? <DemoCashReview startInSuba={cashReviewPath === '/demo/efectivo-suba'} cargoSplit={cashReviewPath === '/demo/turbo-dividido'} />
   : path === CHECKOUT_PREVIEW_PATH
   ? <CheckoutPreview />
   : path === '/conductor' ? <DriverPanel />

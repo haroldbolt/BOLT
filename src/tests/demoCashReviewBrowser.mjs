@@ -100,6 +100,43 @@ async function check(browser, store, mode) {
   }
 }
 
+async function checkCargoSplit(browser, store) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    locale: 'es-CO', timezoneId: 'America/Bogota', serviceWorkers: 'block',
+  });
+  try {
+    await context.route('**/*', route =>
+      new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
+    await context.routeWebSocket('**/*', socket => socket.close());
+    const page = await context.newPage();
+    const path = app.origin + '/demo/turbo-dividido';
+    await page.goto(path);
+    await page.getByRole('button', { name: store.name, exact: true }).click();
+    await page.getByText('⚡ Turbo Dividido', { exact: true }).waitFor();
+    await page.getByLabel('Nombre completo', { exact: true }).fill('Cliente de prueba');
+    await page.getByLabel('Teléfono móvil', { exact: true }).fill('3000000000');
+    await page.getByLabel('Correo electrónico', { exact: true }).fill('checkout@rdi.invalid');
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/orders'),
+      page.getByRole('button', { name: 'Confirmar pedido', exact: true }).click(),
+    ]);
+    assert.equal(response.status(), 201);
+    const order = await response.json();
+    assert.equal(order.deliveryMode, 'TURBO_DIVIDIDO');
+    assert.equal(order.childShipments.length, 2);
+    assert.equal(order.payment.cashToCollect, 0);
+    await page.goto(path);
+    await page.getByRole('radio', { name: '3 bultos de 25 kg y un snack de 1 kg', exact: true }).check();
+    await page.getByRole('button', { name: store.name, exact: true }).click();
+    await page.getByText('Tu compra se dividirá en 3 entregas.', { exact: true }).waitFor();
+    await page.getByText('📅 Envío Programado', { exact: true }).waitFor();
+    console.log('PASS móvil Cargo: dos entregas confirmadas sin recaudo y tres entregas en Programado.');
+  } finally {
+    await context.close();
+  }
+}
+
 let browser;
 try {
   if (captures) await mkdir(captures, { recursive: true });
@@ -116,6 +153,7 @@ try {
     for (const mode of ['TURBO', 'PROGRAMADO']) codes.add(await check(browser, store, mode));
   }
   assert.equal(codes.size, 6);
+  await checkCargoSplit(browser, review.stores.find(store => store.id === 'HUB_SUBA'));
   app.verifyNoEgress();
 } finally {
   try { await browser?.close(); } finally { await app.dispose(); }

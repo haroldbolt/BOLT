@@ -32,7 +32,7 @@ import { boltAdminOrder, boltAdminPhotoPath, mountBoltAdmin } from './src/lib/bo
 import { activateBoltAdminDemoProduct, BOLT_ADMIN_DEMO_PRODUCT_ID, BOLT_ADMIN_DEMO_STORE_ID, boltCustomerDemoCheckout, boltCustomerDemoVehicle, isBoltCustomerDemoDriver, isBoltCustomerDemoOrder, boltAdminDemoProduct, boltAdminDemoReviewContext, boltGalleryDemoProduct, createBoltAdminDemoOrder, isBoltAdminDemoOrder } from './src/lib/boltAdminDemo';
 import { cashDemoDriverId, cashDemoSku, cashDemoVehicle, isDemoCashCheckoutOrder } from './src/lib/demoCashCheckout';
 import { isApprovedDemoTracking, projectApprovedDemoTracking } from './src/lib/demoTrackingApproval';
-import { CASH_REVIEW_SKU, cashReviewBasket, cashReviewContext, cashReviewProduct, cashReviewStores, isCashReviewOrder } from './src/lib/demoCashReview';
+import { CASH_REVIEW_SKU, CARGO_REVIEW_SKUS, cargoReviewContext, cargoReviewProducts, cashReviewBasket, cashReviewContext, cashReviewProduct, cashReviewStores, isCargoReviewBasket, isCashReviewOrder, isCashReviewSku } from './src/lib/demoCashReview';
 import { createCustomerDemoDispatch } from './src/lib/boltCustomerDemoDispatch';
 import { matchesCatalogCategory } from './src/lib/catalogCategories';
 import { withoutRedundantCatalogCards } from './src/lib/catalogDuplicates';
@@ -128,6 +128,7 @@ const pilotCheckoutHold = ownFleetOnly ? {
 if (isDispatchSimulation) {
   catalogRepository.registerBaselineProduct(boltAdminDemoProduct());
   catalogRepository.registerBaselineProduct(cashReviewProduct());
+  for (const product of cargoReviewProducts()) catalogRepository.registerBaselineProduct(product);
   const fixture = boltAdminDemoProduct();
   catalogRepository.registerBaselineProduct({
     ...fixture,
@@ -197,7 +198,8 @@ function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderLis
   const capacityOrders=isDispatchSimulation ? orderList.filter(order=>
     cashBasket === 'review' ? isCashReviewOrder(order) : !isCashReviewOrder(order) && isBoltAdminDemoOrder(order)===fixtureQuote) : orderList;
   const context={...transportContext(),orders:capacityOrders};
-  const scopedContext=cashBasket === 'review' ? cashReviewContext(activeStores(), context) :
+  const scopedContext=cashBasket === 'review'
+    ? (isCargoReviewBasket(request.items) ? cargoReviewContext(activeStores(), context) : cashReviewContext(activeStores(), context)) :
     isDispatchSimulation ? boltAdminDemoReviewContext(reviewingOrder,context) : context;
   const quote=evaluateDeliveryQuote(request,deliveryStores(),catalog,capacityOrders,scopedContext);
   const checkoutHold = cashBasket === 'mixed'
@@ -526,7 +528,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       return sendListing(res, saved);
     }
     let filtered = source.filter(p => !isDispatchSimulation || (p.id !== BOLT_ADMIN_DEMO_PRODUCT_ID && p.id !== cashDemoSku &&
-      (p.id !== CASH_REVIEW_SKU || q === CASH_REVIEW_SKU)));
+      (!isCashReviewSku(p.id) || q === p.id)));
 
     // La edición y consulta de productos retirados corresponde a /admin/catalog.
     filtered = filtered.filter(p => !p.status || p.status === 'ACTIVE');
@@ -614,8 +616,11 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         return res.status(500).json({ error: 'No se pudo crear el pedido de prueba.' });
       }
     };
-    app.get('/api/v1/simulation/cash-review', (_req, res) => {
-      res.set('Cache-Control', 'no-store').json({enabled: true, productId: CASH_REVIEW_SKU, variantId: CASH_REVIEW_SKU, stores: cashReviewStores(activeStores())});
+    app.get('/api/v1/simulation/cash-review', (req, res) => {
+      const stores = cashReviewStores(activeStores());
+      const catalog = req.query.scenario === 'cargo' ? { productIds: CARGO_REVIEW_SKUS } :
+        { productId: CASH_REVIEW_SKU, variantId: CASH_REVIEW_SKU };
+      res.set('Cache-Control', 'no-store').json({ enabled: true, stores, ...catalog });
     });
     app.get('/api/v1/simulation/customer-checkout', (_req, res) => {
       handleScenario(res, () => boltCustomerDemoCheckout(currentSalesProducts(), scenarioStore()));
