@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import type { DispatchProvider, ProviderShipmentContext } from '../lib/dispatchProviders';
 import { RappiCargoProvider, type RappiCargoSite } from '../lib/rappiCargoProvider';
 import { configureRappiCargo } from '../lib/rappiCargoConfig';
+import { planTransport } from '../lib/transportPlanner';
+import { fixtureConfig, fixtureProduct } from './transportFixtures';
 
 const storeIds = ['HUB_SUBA', 'HUB_ALAMOS', 'HUB_KENNEDY'];
 const now = Date.UTC(2026, 10, 17, 15);
@@ -78,6 +80,28 @@ test('respeta la activación por convenio y exige un punto y capacidad de cada s
   ]) {
     assert.throws(() => configureRappiCargo({ ...env, BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(settings) }, storeIds), /aprobación de efectivo/);
   }
+});
+
+test('limita cada despacho de Cargo a 50 kg con embalaje y exige dos ruedas', () => {
+  const env = { BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_PILOT_CARGO_ONLY: '1', BOLT_RAPPI_CARGO_USER_TOKEN: token };
+  const settings = { ...productionSettings, sites: {
+    ...productionSettings.sites,
+    HUB_SUBA: { ...productionSettings.sites.HUB_SUBA, maxLoadGrams: 55_000 },
+  } };
+  const cargo = configureRappiCargo({ ...env, BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(settings) }, storeIds)!;
+  assert.equal(cargo.provider.vehicleFor('HUB_SUBA', 'TURBO', 1)?.maxLoadGrams, 50_000);
+  assert.equal(cargo.provider.vehicleFor('HUB_ALAMOS', 'TURBO', 1)?.maxLoadGrams, 30_000);
+  const context = { config: fixtureConfig(), drivers: [], orders: [], cargoVehicles: cargo.vehicles };
+  for (const mode of ['TURBO', 'PROGRAMADO'] as const) {
+    for (const grossWeight of [49_999, 50_000, 50_001]) {
+      const product = fixtureProduct('fixture-boundary', grossWeight - 600);
+      const plan = planTransport([{ productId: product.id, quantity: 1 }], [product], 'HUB_SUBA', mode, context, 'test-slot');
+      assert.equal(plan.feasible, grossWeight <= 50_000);
+      assert.equal(plan.shipments[0]?.grossWeightGrams, grossWeight <= 50_000 ? grossWeight : undefined);
+    }
+  }
+  const carSettings = { ...settings, sites: { ...settings.sites, HUB_SUBA: { ...settings.sites.HUB_SUBA, vehicleType: 'CAR' } } };
+  assert.throws(() => configureRappiCargo({ ...env, BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(carSettings) }, storeIds), /aprobación de efectivo/);
 });
 
 test('valida CASH por sede sin contratar y envía exactamente el saldo calculado por BOLT', async () => {
