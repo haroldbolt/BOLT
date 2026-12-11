@@ -104,6 +104,21 @@ test('confirmation, preparation, ready and assignment do not start Turbo, nor do
   assert.equal(buildCustomerTracking({ ...fixture, order: legacy, run: { ...run, id: 'other' } }).timing.startedAt, null);
 });
 
+test('Kennedy starts Turbo at pickup and uses the trip duration saved for the address', () => {
+  const order = { ...fixtureOrder, kennedyCheckoutInvite: 'fixture', deliveryQuoteSnapshot: {
+    ...fixtureOrder.deliveryQuoteSnapshot!, afterPickupSeconds: 600,
+  } };
+  const pickup = run.pickedUpAt!;
+  const clock = buildCustomerTracking({ ...fixture, order });
+  assert.equal(clock.timing.startedAt, iso(pickup));
+  assert.equal(clock.timing.dueAt, iso(pickup + 600_000));
+  assert.equal(clock.estimatedMinutes, 10);
+  const withoutQuote = buildCustomerTracking({ ...fixture, order: { ...order, deliveryQuoteSnapshot: undefined } });
+  assert.equal(withoutQuote.timing.startedAt, iso(pickup));
+  assert.equal(withoutQuote.timing.dueAt, null);
+  assert.equal(withoutQuote.estimatedMinutes, undefined);
+});
+
 test('a legacy or pending order cannot borrow unverified start and countdown values', () => {
   const legacy = buildCustomerTracking({ ...fixture, telemetry: null, run: undefined, order: {
     ...fixtureOrder,

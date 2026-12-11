@@ -21,6 +21,7 @@ const destination = testStores.find(store => store.id === 'HUB_KENNEDY')!.destin
 try {
   await fixture.start(false);
   assert.equal((await call('/api/v1/health').then(r => r.json())).pilot.checkoutHold, 'RAPPI_CASH_UNCONFIRMED');
+  assert.deepEqual(await call('/api/v1/kennedy-checkout').then(r => r.json()), { available: true });
   const listing = (Cookie?: string) => call('/api/v1/catalog', Cookie ? { headers: { Cookie } } : undefined);
   const hasCabanos = (catalog: Product[]) => catalog.some(product => product.sku === kennedyCabanosSku);
   assert.equal(hasCabanos(await listing().then(r => r.json())), false);

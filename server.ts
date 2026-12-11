@@ -318,6 +318,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   app.use('/api', monitoring.middleware);
   mountProductionHttp(app, process.env, isDispatchSimulation);
   if (kennedyCheckout && rappiCargo) mountKennedyCheckout(app, kennedyCheckout);
+  app.get('/api/v1/kennedy-checkout', (req, res) => res.json({
+    available: !!kennedyCheckout && !!rappiCargo && req.secure && Date.now() < kennedyCheckout.expiresAt,
+  }));
 
   if(isDispatchSimulation)app.use((req,res,next)=>{if(!acceptsDemoOrigin({host:req.get('Host'),origin:req.get('Origin'),path:req.path,method:req.method,remoteAddress:req.socket.remoteAddress},PORT))return res.status(403).json({error:'Simulación disponible únicamente en su origen autorizado'});next()});
   mountApiRateLimit(app, {
