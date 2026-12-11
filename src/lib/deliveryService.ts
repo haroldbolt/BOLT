@@ -4,7 +4,7 @@ import { DEFAULT_TRANSPORT_CONFIG, type TransportContext, type TransportPlan } f
 import { WAREHOUSES } from '../data/warehouseConfig';
 import { validDestinationCoordinates } from './addressGeography';
 // Geographic and time eligibility; capacity uses the shared unit planner below.
-import { Store, Product, DeliveryMode, ScheduledDeliveryWindow, SCHEDULED_DELIVERY_CONFIG } from '../types';
+import { Store, Product, DeliveryMode, ScheduledDeliveryWindow, SCHEDULED_DELIVERY_CONFIG, type Order } from '../types';
 import {
   getCurrentBogotaTime,
   getAvailableScheduledWindows,
@@ -1176,7 +1176,18 @@ export function evaluateDeliveryQuote(req: QuoteRequest, stores: Store[] = BOGOT
   const store = stores.find(s => s.id === territory.assignedStoreId);
   const shortage = warehouseStockShortage(req.items ?? [], products, store?.id ?? '');
   const stockOK = !shortage;
-  quote.scheduledSlots = quote.scheduledSlots.map(slot=>({...slot, maxCapacity:service?.capacityPerWindow ?? slot.maxCapacity, availableCapacity: Math.max(0,(service?.capacityPerWindow ?? 10)-slotOrders.filter(o=>o.deliveryMode==='PROGRAMADO' && o.storeId===store?.id && o.status!=='CANCELADO' && o.fulfillmentStatus!=='CANCELADO' && o.scheduledWindow?.date===slot.date && (o.scheduledWindow.slotId===slot.slotId || o.scheduledWindow.startTime===slot.startTime)).length)}));
+  quote.scheduledSlots = quote.scheduledSlots.map(slot => {
+    const orders = slotOrders.filter(o => o.deliveryMode === 'PROGRAMADO' && o.storeId === store?.id &&
+      o.status !== 'CANCELADO' && o.fulfillmentStatus !== 'CANCELADO' && o.scheduledWindow?.date === slot.date &&
+      (o.scheduledWindow.slotId === slot.slotId || o.scheduledWindow.startTime === slot.startTime));
+    const usedCapacity = transport.cargoVehicles
+      ? orders.reduce((sum, order: Order) => sum + (order.childShipments?.length
+        ? order.childShipments.filter(shipment => shipment.fulfillmentStatus !== 'CANCELADO' || shipment.physicalReturnPending).length
+        : 1), 0)
+      : orders.length;
+    return { ...slot, maxCapacity: service?.capacityPerWindow ?? slot.maxCapacity,
+      availableCapacity: Math.max(0, (service?.capacityPerWindow ?? 10) - usedCapacity) };
+  });
   quote.scheduledSlots.forEach(slot=>{if(slot.availableCapacity<=0) slot.unavailableReason='CAPACITY'});
   if(service && serviceReady) quote.scheduledSlots=quote.scheduledSlots.filter(slot=>service.windowIds.includes(slot.windowId) && service.weekdays.includes(new Date(slot.date+'T12:00:00Z').getUTCDay()));
   quote.scheduledEligible = serviceReady && !!store?.isActive && (!store.enabledModes || store.enabledModes.includes('PROGRAMADO')) && stockOK;
