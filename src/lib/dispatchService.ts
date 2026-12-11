@@ -75,6 +75,7 @@ export interface DispatchDependencies {
   externalBudgetCOP?: number;
   ownFleetOnly?: boolean;
   cargoOnly?: boolean;
+  allowLiveProviderBooking?: (order: Order) => boolean;
   cargoPushTracking?: boolean;
   simulation?: boolean;
   holdDispatch?: (order: Order) => boolean;
@@ -660,9 +661,14 @@ export class DispatchService {
       isOnline: true,
       currentStatus: "DISPONIBLE",
     } as DriverProfile;
+    const catalog = this.deps.products();
+    const parcel = order.kennedyCheckoutParcel;
+    const products = parcel && order.items.length === 1
+      ? catalog.map(product => product.id === order.items[0].productId ? { ...product, transport: parcel } : product)
+      : catalog;
     const plan = planTransport(
       shipment.items,
-      this.deps.products(),
+      products,
       order.storeId,
       mode,
       {
@@ -784,7 +790,8 @@ export class DispatchService {
       const r = this.run(id),
         { order, shipment } = this.target(r);
       if (this.deps.simulation && this.deps.holdDispatch?.(order)) return;
-      const cargoScheduled = this.deps.cargoOnly && order.deliveryMode === "PROGRAMADO";
+      const cargoOnly = this.deps.cargoOnly || !!order.kennedyCheckoutInvite;
+      const cargoScheduled = cargoOnly && order.deliveryMode === "PROGRAMADO";
       const cargoWindow = cargoScheduled
         ? bookedDeliveryWindow(order, Date.parse(order.timestamps?.confirmedAt ?? order.createdAt))
         : null;
@@ -845,7 +852,7 @@ export class DispatchService {
         vehicle: TransportVehicle;
         estimate: PickupEstimate;
       }[] = [];
-      for (const a of this.deps.cargoOnly ? [] : Object.values(this.state.accounts)) {
+      for (const a of cargoOnly ? [] : Object.values(this.state.accounts)) {
         if (r.attempted.includes(a.driverId)) continue;
         const c = this.eligible(r, a.driverId);
         if (!c) continue;
@@ -895,8 +902,9 @@ export class DispatchService {
         if (
           !this.providerEnabled(p, p.simulation) ||
           (p.simulation && this.deps.simulationVehicle?.(order)) ||
-          (!p.simulation && (candidates.some(candidate => this.eligible(r, candidate.id)) ||
-            (order.deliveryMode === "PROGRAMADO" && !this.deps.cargoOnly) ||
+          (!p.simulation && ((this.deps.allowLiveProviderBooking && !this.deps.allowLiveProviderBooking(order)) ||
+            candidates.some(candidate => this.eligible(r, candidate.id)) ||
+            (order.deliveryMode === "PROGRAMADO" && !cargoOnly) ||
             shipment.items.some(item => item.requiresPrescription) ||
             !this.externalCostAllowed(r, 0, p))) ||
           !p.capabilities.quote ||
@@ -1002,7 +1010,7 @@ export class DispatchService {
           this.event("OFFER_CREATED", adminId, id, offer.id);
         });
       else {
-        const reason = this.deps.cargoOnly ? "CARGO_CAPACITY_UNAVAILABLE" : "NO_ELIGIBLE_CAPACITY";
+        const reason = cargoOnly ? "CARGO_CAPACITY_UNAVAILABLE" : "NO_ELIGIBLE_CAPACITY";
         if (r.reason === reason) return;
         this.repo.transaction(() => {
           r.reason = reason;

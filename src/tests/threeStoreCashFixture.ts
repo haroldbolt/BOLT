@@ -2,7 +2,7 @@ import { checkoutFetch } from './checkoutBrowserFixture.mjs';
 import { adminBootstrapFixture, establishFixtureAdmin } from './adminBootstrapFixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -34,6 +34,7 @@ type RequestOptions = { method?: string; body?: unknown; token?: string; key?: s
 export async function createThreeStoreCashFixture(options: {
   respondAsCargo?: boolean; cargoWebhookSecret?: string; webPush?: DeliveryPushConfig; simulation?: boolean;
   ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[];
+  kennedyCode?: string;
 } = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
@@ -41,6 +42,7 @@ export async function createThreeStoreCashFixture(options: {
   const port = (socket.address() as net.AddressInfo).port;
   await new Promise<void>(resolve => socket.close(() => resolve()));
   const origin = 'http://127.0.0.1:' + port;
+  const edge: Record<string, string> = options.kennedyCode ? { 'X-Forwarded-Proto': 'https' } : {};
   const runtime = fs.mkdtempSync(path.join(os.tmpdir(), options.simulation ? 'bolt-dispatch-simulation-rdi-' : 'bolt-rdi-checkout-'));
   const privateDir = path.join(runtime, '.bolt-private');
   const dataDir = path.join(privateDir, 'orders');
@@ -111,6 +113,17 @@ export async function createThreeStoreCashFixture(options: {
           BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify({ cashCollectionApproved: true,
             cashApprovalReference: 'FICTICIO-SOLO-PRUEBA-LOCAL', maxCashCOP: 200_000, externalBudgetCOP: 20_000, sites: fakeSites }),
         } : {}),
+        ...(options.kennedyCode && {
+          BOLT_PUBLIC_ORIGIN: origin.replace('http:', 'https:'), BOLT_TRUSTED_PROXY_CIDRS: '127.0.0.0/8',
+          BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: randomUUID(),
+          BOLT_KENNEDY_CHECKOUT: JSON.stringify({
+            inviteHash: createHash('sha256').update(options.kennedyCode).digest('hex'),
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sku: testSku,
+            parcel: fixtureProduct(testSku, 1000).transport,
+            cargoSettings: { cashCollectionApproved: true, cashApprovalReference: 'SIMULADO', maxCashCOP: 200_000,
+              externalBudgetCOP: 20_000, sites: { HUB_KENNEDY: { ...fakeSites.HUB_KENNEDY, pickingPointId: 16959, maxLoadGrams: 50_000 } } },
+          }),
+        }),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -120,7 +133,7 @@ export async function createThreeStoreCashFixture(options: {
       if (child.exitCode !== null || child.signalCode !== null) throw Error('Servidor local interrumpido. ' + startupLog);
       const healthy = await fetch(origin + '/api/v1/health', { signal: AbortSignal.timeout(500) }).then(r => r.ok, () => false);
       if (healthy) {
-        if (staffFixture) await establishFixtureAdmin(origin, adminCredentials.email, adminCredentials.password, staffFixture.env.BOLT_ADMIN_SETUP_TOKEN);
+        if (staffFixture) await establishFixtureAdmin(origin, adminCredentials.email, adminCredentials.password, staffFixture.env.BOLT_ADMIN_SETUP_TOKEN, edge);
         return;
       }
       await delay(80);
@@ -185,6 +198,6 @@ export async function createThreeStoreCashFixture(options: {
       }
     }
     fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts }));
-    return { origin, adminCredentials, start, stop, request, login, registerFleet, driverTokens, cargoCalls, pushCalls, setCargoStatus, verifyNoEgress, dispose };
+    return { origin, edge, adminCredentials, start, stop, request, login, registerFleet, driverTokens, cargoCalls, pushCalls, setCargoStatus, verifyNoEgress, dispose };
   } catch (error) { await dispose(); throw error; }
 }

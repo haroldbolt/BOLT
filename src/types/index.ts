@@ -357,6 +357,8 @@ export interface Order {
   warehouse?: WarehouseAssignmentEvent['store'];
   creationRequestId?: string;
   creationRequestFingerprint?: string;
+  kennedyCheckoutInvite?: string;
+  kennedyCheckoutParcel?: TransportAttributes;
   checkoutAttemptVerifier?: string;
   id: string;
   orderNumber: string;

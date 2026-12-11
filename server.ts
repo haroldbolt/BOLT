@@ -7,6 +7,7 @@ import {pendingDeliveryOrder} from './src/lib/pendingDeliveryOrder';
 import { acceptsDemoOrigin } from './src/lib/demoOrigin';
 import { pilotScope } from './src/lib/pilotScope';
 import { configureRappiCargo } from './src/lib/rappiCargoConfig';
+import { hasKennedyCheckout, kennedyCheckoutConfig, kennedyStoreId, mountKennedyCheckout } from './src/lib/kennedyCheckout';
 import { mountRappiCargoWebhook } from './src/lib/rappiCargoWebhook';
 import { deliveryPushConfig, DeliveryWebPush, mountDeliveryWebPush, sendDeliveryPush } from './src/lib/deliveryWebPush';
 import { providerShipment } from './src/lib/dispatchProviders';
@@ -160,7 +161,12 @@ function currentSalesProducts(): Product[] {
 }
 const transportRepository = new TransportRepository();
 const simulationProvider=isDispatchSimulation?new LocalSimulationProvider(()=>transportRepository.read().config.vehicles[0]):undefined;
-const rappiCargo = pilot && !ownFleetOnly && !isDispatchSimulation ? configureRappiCargo(process.env, pilot.storeIds) : undefined;
+const kennedyCheckout = pilot?.storeIds.includes(kennedyStoreId) && !isDispatchSimulation ? kennedyCheckoutConfig(process.env) : undefined;
+const rappiCargo = pilot && !ownFleetOnly && !isDispatchSimulation
+  ? kennedyCheckout
+    ? configureRappiCargo({ ...process.env, BOLT_PILOT_CARGO_ONLY: '1', BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(kennedyCheckout.cargoSettings) }, [kennedyStoreId])
+    : configureRappiCargo(process.env, pilot.storeIds)
+  : undefined;
 const webPushConfig = rappiCargo && deliveryPushConfig(process.env);
 const pilotCheckoutHeld = !!pilot && (process.env.BOLT_PILOT_CHECKOUT_ENABLED !== '1' || (!ownFleetOnly && !rappiCargo));
 const dispatchService = new DispatchService({
@@ -173,6 +179,8 @@ const dispatchService = new DispatchService({
   externalBudgetCOP: rappiCargo?.externalBudgetCOP,
   ownFleetOnly,
   cargoOnly,
+  ...(kennedyCheckout && { allowLiveProviderBooking: (order: Order) =>
+    order.storeId === kennedyStoreId && order.kennedyCheckoutInvite === kennedyCheckout.inviteHash }),
   cargoPushTracking: !!webPushConfig,
   holdDispatch: order => (isDispatchSimulation && isCashReviewOrder(order)) || (isBoltAdminDemoOrder(order) && !customerDemoDispatch?.isStarting(order.id)),
   simulationVehicle: order => isDemoCashCheckoutOrder(order) ? cashDemoVehicle : boltCustomerDemoVehicle(order),
@@ -181,28 +189,44 @@ const dispatchService = new DispatchService({
 const customerDemoDispatch = isDispatchSimulation
   ? createCustomerDemoDispatch(ordersRepository, dispatchService, () => stores)
   : undefined;
-function transportContext() {
+function transportContext(internalCheckout = false) {
   const config = transportRepository.read().config;
+  const useCargo = cargoOnly || internalCheckout;
   return {
     config: { ...config, externalProviders: [] },
-    drivers: cargoOnly ? [] : dispatchService.quoteDrivers(),
+    drivers: useCargo ? [] : dispatchService.quoteDrivers(),
     orders: ordersRepository.getAllOrders(),
-    cargoVehicles: cargoOnly ? rappiCargo?.vehicles ?? [] : undefined,
+    cargoVehicles: useCargo ? rappiCargo?.vehicles ?? [] : undefined,
   };
 }
-function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderList=ordersRepository.getAllOrders(), reviewingOrder?:Order) {
+function kennedyBasket(items: unknown, catalog: Product[]) {
+  if (!kennedyCheckout || !Array.isArray(items) || items.length !== 1 || items[0]?.quantity !== 1) return false;
+  return catalog.some(product => product.id === items[0].productId && product.sku === kennedyCheckout.sku);
+}
+
+function kennedyCatalog(catalog: Product[]) {
+  if (!kennedyCheckout) return catalog;
+  return catalog.map(product => product.sku === kennedyCheckout.sku ? { ...product, transport: kennedyCheckout.parcel } : product);
+}
+
+function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderList=ordersRepository.getAllOrders(), reviewingOrder?:Order, internalCheckout = false) {
   request={...request,destination:enrichDestination(request.destination)};
+  if (internalCheckout) catalog = kennedyCatalog(catalog);
   const fixtureQuote=isBoltAdminDemoOrder(reviewingOrder);
   const cashBasket = isDispatchSimulation ? cashReviewBasket(request.items) : undefined;
   const capacityOrders=isDispatchSimulation ? orderList.filter(order=>
     cashBasket === 'review' ? isCashReviewOrder(order) : !isCashReviewOrder(order) && isBoltAdminDemoOrder(order)===fixtureQuote) : orderList;
-  const context={...transportContext(),orders:capacityOrders};
+  const context={...transportContext(internalCheckout),orders:capacityOrders};
   const scopedContext=cashBasket === 'review' ? cashReviewContext(activeStores(), context) :
     isDispatchSimulation ? boltAdminDemoReviewContext(reviewingOrder,context) : context;
   const quote=evaluateDeliveryQuote(request,deliveryStores(),catalog,capacityOrders,scopedContext);
   const checkoutHold = cashBasket === 'mixed'
     ? {code:'DEMO_BASKET_MIXED',error:'Prueba esta presentación en un carrito independiente.'}
-    : pilotCheckoutHeld ? pilotCheckoutHold : undefined;
+    : internalCheckout
+      ? quote.assignedStoreId !== kennedyStoreId || (request.items?.length && !kennedyBasket(request.items, catalog))
+        ? { code: 'KENNEDY_PILOT_SCOPE', error: 'La prueba admite una unidad de la referencia acordada y una dirección atendida por Kennedy.' }
+        : undefined
+      : pilotCheckoutHeld ? pilotCheckoutHold : undefined;
   if (checkoutHold && quote.territoryInfo?.isCovered &&
       quote.eligibilityStatus !== 'OUT_OF_COVERAGE' && quote.eligibilityStatus !== 'ADDRESS_NEEDS_CONFIRMATION') {
     return {
@@ -283,6 +307,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   const PORT = parseInt(process.env.PORT || '3000', 10);
   app.use('/api', monitoring.middleware);
   mountProductionHttp(app, process.env, isDispatchSimulation);
+  if (kennedyCheckout && rappiCargo) mountKennedyCheckout(app, kennedyCheckout);
 
   if(isDispatchSimulation)app.use((req,res,next)=>{if(!acceptsDemoOrigin({host:req.get('Host'),origin:req.get('Origin'),path:req.path,method:req.method,remoteAddress:req.socket.remoteAddress},PORT))return res.status(403).json({error:'Simulación disponible únicamente en su origen autorizado'});next()});
   mountApiRateLimit(app, {
@@ -649,7 +674,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   // Authoritative Delivery Quote Endpoint
   app.post('/api/v1/delivery/quote', (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store');
-    const quote=quoteForPurchase(req.body);
+    const quote=quoteForPurchase(req.body, undefined, undefined, undefined, !!rappiCargo && hasKennedyCheckout(kennedyCheckout, req));
     return res.json({...quote,warehouse:describeWarehouse(stores.find(store=>store.id===quote.assignedStoreId))});
   });
 
@@ -752,6 +777,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   const createPurchase = async (req: Request, res: Response, review?:PurchaseReview) => {
     const reviewingOrder=review?.order;
     const purchaseCatalog=review?.catalog ?? currentSalesProducts();
+    const internalCheckout = !review && !!rappiCargo && hasKennedyCheckout(kennedyCheckout, req);
     try {
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         return res.status(400).json({ code: 'INVALID_ORDER', error: 'Envía los datos del pedido.' });
@@ -800,7 +826,10 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       }
 
       // Honor the configured pilot mode before reserving inventory or creating a purchase.
-      if (pilotCheckoutHeld) return res.status(503).json(pilotCheckoutHold);
+      if (pilotCheckoutHeld && !internalCheckout) return res.status(503).json(pilotCheckoutHold);
+      if (internalCheckout && !kennedyBasket(submittedItems, purchaseCatalog)) {
+        return res.status(400).json({ code: 'KENNEDY_PILOT_SCOPE', error: 'La prueba admite una unidad de la referencia acordada.' });
+      }
 
       if (!customer || !['name', 'phone', 'email'].every(field => typeof customer[field] === 'string' && customer[field].trim())) {
         return res.status(400).json({ error: 'Completa tus datos de contacto.' });
@@ -848,7 +877,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
           items: items.map((i: any) => ({ productId: i.productId, quantity: i.quantity })),
           requestedMode: requestedDeliveryMode,
           scheduledWindow,
-        },purchaseCatalog,ordersRepository.getAllOrders().filter(o=>o.id!==reviewingOrder?.id),reviewingOrder);
+        },purchaseCatalog,ordersRepository.getAllOrders().filter(o=>o.id!==reviewingOrder?.id),reviewingOrder,internalCheckout);
 
         if(req.body.requestDeliveryReview===true && !reviewingOrder) {
           if(!evaluatedQuote.reviewRequestToken || req.body.reviewRequestToken!==evaluatedQuote.reviewRequestToken) return res.status(409).json({code:'REVIEW_CHANGED',error:'Actualiza el carrito antes de enviar la solicitud.'});
@@ -911,6 +940,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       }
 
       if(!evaluatedQuote?.transportPlan?.feasible || !evaluatedQuote.basketValidated) return res.status(400).json({code:evaluatedQuote?.reasonCode || 'CAPACITY_PENDING',error:evaluatedQuote?.message || 'Capacidad pendiente de verificar.'});
+      if (internalCheckout && (assignedStoreId !== kennedyStoreId || evaluatedQuote.transportPlan.shipments.length !== 1)) {
+        return res.status(409).json({ code: 'KENNEDY_PILOT_SCOPE', error: 'La dirección y la carga deben corresponder a una sola entrega de Kennedy.' });
+      }
       if(!req.body.confirmationToken || req.body.confirmationToken!==evaluatedQuote.confirmationToken) return res.status(409).json({code:'QUOTE_CHANGED',error:'La distribución, disponibilidad o el costo cambió. Actualiza la cotización y confirma nuevamente.'});
       if(!Number.isSafeInteger(tip) || tip<0) return res.status(400).json({error:'Propina inválida.'});
       const assignedStore = stores.find(s => s.id === assignedStoreId);
@@ -1035,6 +1067,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         ...(verifier && {checkoutAttemptVerifier:verifier}),
         ...(accountId && {customerAccountId:accountId}),
         creationRequestId, creationRequestFingerprint,
+        ...(internalCheckout && { kennedyCheckoutInvite: kennedyCheckout!.inviteHash, kennedyCheckoutParcel: kennedyCheckout!.parcel }),
         transportConfirmation: evaluatedQuote.confirmationToken,
         transportLoad: !isSplitOrder ? evaluatedQuote.transportPlan.shipments[0] : undefined,
         id: newOrderId,
@@ -1104,7 +1137,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       };
 
       if(reviewingOrder && newOrder.storeId!==reviewingOrder.storeId)return res.status(409).json({error:'La revisión debe conservar la sede asignada.'});
-      if (cargoOnly) {
+      if (cargoOnly || internalCheckout) {
         const deliveries = newOrder.childShipments?.map(shipment => ({ shipment, cashCOP: shipment.cashToCollect })) ??
           [{ shipment: newOrder, cashCOP: cashToCollect }];
         if (deliveries.some(({ shipment, cashCOP }) => !rappiCargo?.provider.acceptsShipment({
@@ -1118,6 +1151,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
             error: 'Rappi Cargo no admite esta entrega. Revisa el nombre y apellido, el celular, el correo y los límites de recaudo y productos.',
           });
         }
+      }
+      if (internalCheckout && ordersRepository.getAllOrders().some(order => order.kennedyCheckoutInvite === kennedyCheckout!.inviteHash)) {
+        return res.status(409).json({ code: 'KENNEDY_PILOT_USED', error: 'La invitación ya registró un pedido. Puedes seguirlo desde Pedidos.' });
       }
       const createResult = review
         ? dispatchService.confirmPendingOrder(review.order.id,newOrder,review.actor.id,req.body.customerAgreementReference,review.actor)
