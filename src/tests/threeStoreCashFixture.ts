@@ -36,6 +36,7 @@ export async function createThreeStoreCashFixture(options: {
   respondAsCargo?: boolean; cargoWebhookSecret?: string; webPush?: DeliveryPushConfig; simulation?: boolean;
   ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[];
   kennedyCode?: string;
+  kennedyPrice?: number;
 } = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
@@ -119,7 +120,7 @@ export async function createThreeStoreCashFixture(options: {
           BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: randomUUID(),
           BOLT_KENNEDY_CHECKOUT: JSON.stringify({
             inviteHash: createHash('sha256').update(options.kennedyCode).digest('hex'),
-            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sku: kennedyCabanosSku, priceCOP: testPrice,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sku: kennedyCabanosSku, priceCOP: options.kennedyPrice ?? testPrice,
             parcel: fixtureProduct(testSku, 1000).transport,
             cargoSettings: { cashCollectionApproved: true, cashApprovalReference: 'SIMULADO', maxCashCOP: 200_000,
               externalBudgetCOP: 20_000, sites: { HUB_KENNEDY: { ...fakeSites.HUB_KENNEDY, pickingPointId: 16959, maxLoadGrams: 50_000 } } },

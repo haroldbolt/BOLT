@@ -214,7 +214,13 @@ function kennedyCatalog(catalog: Product[]) {
   if (!kennedyCheckout) return catalog;
   return catalog.map(product => product.sku === kennedyCheckout.sku ? {
     ...product, transport: kennedyCheckout.parcel,
-    ...(product.id === kennedyCabanos?.id && { status: 'ACTIVE', rating: 0, reviewsCount: 0 }),
+    ...(cabanosDraft && product.id === kennedyCabanos?.id && {
+      price: cabanosDraft.price,
+      presentation: cabanosDraft.presentation,
+      status: 'ACTIVE',
+      rating: 0,
+      reviewsCount: 0,
+    }),
   } : product);
 }
 
@@ -686,6 +692,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       });
     });
   } else {
+    app.get('/api/v1/simulation/cash-review', (_req, res) => res.set('Cache-Control', 'no-store').json({ enabled: false }));
     app.all('/api/v1/simulation/customer-checkout', (_req, res) => res.status(404).json({ error: 'Simulación no disponible.' }));
   }
 

@@ -7,7 +7,8 @@ import { kennedyCabanosSku } from '../lib/kennedyCheckout';
 import { createThreeStoreCashFixture, testPrice, testStores } from './threeStoreCashFixture';
 
 const code = randomBytes(32).toString('base64url');
-const fixture = await createThreeStoreCashFixture({ kennedyCode: code, respondAsCargo: true });
+const settings = { kennedyCode: code, respondAsCargo: true, kennedyPrice: testPrice + 1000 };
+const fixture = await createThreeStoreCashFixture(settings);
 const call = (path: string, options?: RequestInit) => {
   const headers = new Headers(options?.headers);
   for (const [name, value] of Object.entries(fixture.edge)) headers.set(name, value);
@@ -20,6 +21,7 @@ const destination = testStores.find(store => store.id === 'HUB_KENNEDY')!.destin
 
 try {
   await fixture.start(false);
+  assert.deepEqual(await call('/api/v1/simulation/cash-review').then(r => r.json()), { enabled: false });
   assert.equal((await call('/api/v1/health').then(r => r.json())).pilot.checkoutHold, 'RAPPI_CASH_UNCONFIRMED');
   assert.deepEqual(await call('/api/v1/kennedy-checkout').then(r => r.json()), { available: true });
   const listing = (Cookie?: string) => call('/api/v1/catalog', Cookie ? { headers: { Cookie } } : undefined);
@@ -33,6 +35,9 @@ try {
   assert.ok(cookie);
   assert.ok(cookie.includes('Secure') && cookie.includes('HttpOnly') && cookie.includes('SameSite=Strict'));
   const pilotCookie = cookie.split(';')[0];
+  await fixture.stop();
+  settings.kennedyPrice = testPrice;
+  await fixture.start(false);
   const privateListing = await listing(pilotCookie);
   assert.match(privateListing.headers.get('Cache-Control') ?? '', /private.*no-store/);
   const pack: Product = (await privateListing.json()).find((product: Product) => product.sku === kennedyCabanosSku);
