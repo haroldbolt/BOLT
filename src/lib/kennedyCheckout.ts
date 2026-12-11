@@ -2,8 +2,10 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Express, Request } from 'express';
 import { urlencoded } from 'express';
 import { validateTransportAttributes } from './transportPlanner';
+import type { Product } from '../types';
 
 export const kennedyStoreId = 'HUB_KENNEDY';
+export const kennedyCabanosSku = 'KEN-CABANOS-4U';
 const path = '/prueba-kennedy';
 const cookie = '__Host-bolt-kennedy';
 const hash = (code: string) => createHash('sha256').update(code).digest('hex');
@@ -12,18 +14,31 @@ export function kennedyCheckoutConfig(env: NodeJS.ProcessEnv) {
   const raw = env.BOLT_KENNEDY_CHECKOUT;
   if (!raw) return;
   if (env.BOLT_PILOT_CHECKOUT_ENABLED === '1') throw Error('La prueba de Kennedy requiere el checkout público cerrado.');
-  const { inviteHash, expiresAt, sku, parcel, cargoSettings } = JSON.parse(raw);
+  const { inviteHash, expiresAt, sku, parcel, cargoSettings, priceCOP } = JSON.parse(raw);
   if (typeof inviteHash !== 'string' || !/^[a-f0-9]{64}$/.test(inviteHash) ||
       typeof sku !== 'string' || !sku.trim() || typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt)) ||
       !validateTransportAttributes(parcel) || parcel.weightGrams + parcel.packagingGrams > 50_000 ||
+      (sku === kennedyCabanosSku && (!Number.isSafeInteger(priceCOP) || priceCOP <= 0)) ||
       cargoSettings?.sites?.[kennedyStoreId]?.pickingPointId !== 16959 || cargoSettings.sites[kennedyStoreId].vehicleType !== 'BIKE' ||
       cargoSettings.sites[kennedyStoreId].maxLoadGrams > 50_000) {
     throw Error('La invitación y la capacidad de Cargo de Kennedy deben estar configuradas.');
   }
-  return { inviteHash, expiresAt: Date.parse(expiresAt), sku, parcel, cargoSettings };
+  return { inviteHash, expiresAt: Date.parse(expiresAt), sku, parcel, cargoSettings, priceCOP };
 }
 
 type Config = NonNullable<ReturnType<typeof kennedyCheckoutConfig>>;
+
+export function kennedyCabanosProduct(config: Config | undefined): Product | undefined {
+  if (config?.sku !== kennedyCabanosSku) return;
+  return {
+    id: 'prod-cabanos-4-kennedy', sku: kennedyCabanosSku, name: 'Cabanos · 4 unidades', brand: 'Bolt Pets',
+    species: 'Otros', category: 'Snacks', requiresPrescription: false, storageCondition: 'TEMPERATURA_AMBIENTE',
+    temperatureColdChain: false, price: config.priceCOP, presentation: 'Paquete de 4 unidades',
+    weightKg: config.parcel.weightGrams / 1000, image: '', description: 'Paquete de cuatro cabanos para la prueba interna de Kennedy.',
+    stockByStore: { [kennedyStoreId]: 1 }, reservedStockByStore: {}, bodegaIds: [kennedyStoreId],
+    rating: 0, reviewsCount: 0, tags: ['cabanos'], status: 'ACTIVE', transport: config.parcel,
+  };
+}
 
 function validCode(config: Config, code: unknown) {
   return Date.now() < config.expiresAt && typeof code === 'string' && /^[A-Za-z0-9_-]{32,64}$/.test(code) &&

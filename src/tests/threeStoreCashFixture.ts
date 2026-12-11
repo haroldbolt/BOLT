@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WAREHOUSES } from '../data/warehouseConfig';
 import { FulfillmentStorage } from '../lib/fulfillmentStorage';
+import { kennedyCabanosSku } from '../lib/kennedyCheckout';
 import { newDispatchState } from '../types/dispatch';
 import type { Product } from '../types';
 import type { DeliveryPushConfig } from '../lib/deliveryWebPush';
@@ -118,7 +119,7 @@ export async function createThreeStoreCashFixture(options: {
           BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: randomUUID(),
           BOLT_KENNEDY_CHECKOUT: JSON.stringify({
             inviteHash: createHash('sha256').update(options.kennedyCode).digest('hex'),
-            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sku: testSku,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sku: kennedyCabanosSku, priceCOP: testPrice,
             parcel: fixtureProduct(testSku, 1000).transport,
             cargoSettings: { cashCollectionApproved: true, cashApprovalReference: 'SIMULADO', maxCashCOP: 200_000,
               externalBudgetCOP: 20_000, sites: { HUB_KENNEDY: { ...fakeSites.HUB_KENNEDY, pickingPointId: 16959, maxLoadGrams: 50_000 } } },

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DeliveryQuote } from '../lib/deliveryService';
-import type { Order } from '../types';
-import { createThreeStoreCashFixture, testPrice, testSku, testStores } from './threeStoreCashFixture';
+import type { Order, Product } from '../types';
+import { createThreeStoreCashFixture, testPrice, testStores } from './threeStoreCashFixture';
 
 const code = randomBytes(32).toString('base64url');
 const fixture = await createThreeStoreCashFixture({ kennedyCode: code, respondAsCargo: true });
@@ -16,12 +16,15 @@ const json = (path: string, body: unknown, headers = {}) => call('/api/v1' + pat
   method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers },
 });
 const destination = testStores.find(store => store.id === 'HUB_KENNEDY')!.destination;
-const items = [{ productId: testSku, quantity: 1, price: testPrice }];
+const items = [{ productId: 'prod-cabanos-4-kennedy', quantity: 1, price: testPrice }];
 const quoteInput = { destination, items, requestedMode: 'TURBO' };
 
 try {
   await fixture.start(false);
   assert.equal((await call('/api/v1/health').then(r => r.json())).pilot.checkoutHold, 'RAPPI_CASH_UNCONFIRMED');
+  const listing = (Cookie?: string) => call('/api/v1/catalog', Cookie ? { headers: { Cookie } } : undefined);
+  const hasCabanos = (catalog: Product[]) => catalog.some(product => product.id === items[0].productId);
+  assert.equal(hasCabanos(await listing().then(r => r.json())), false);
   const quote = (body: unknown, Cookie?: string) => json('/delivery/quote', body, Cookie ? { Cookie } : {}).then(r => r.json() as Promise<DeliveryQuote>);
   assert.equal((await quote(quoteInput)).reasonCode, 'RAPPI_CASH_UNCONFIRMED');
   const invite = await call('/prueba-kennedy', { method: 'POST', body: new URLSearchParams({ code }) });
@@ -30,6 +33,13 @@ try {
   assert.ok(cookie);
   assert.ok(cookie.includes('Secure') && cookie.includes('HttpOnly') && cookie.includes('SameSite=Strict'));
   const pilotCookie = cookie.split(';')[0];
+  const privateListing = await listing(pilotCookie);
+  assert.match(privateListing.headers.get('Cache-Control') ?? '', /private.*no-store/);
+  const pack: Product = (await privateListing.json()).find((product: Product) => product.id === items[0].productId);
+  assert.equal(pack.presentation, 'Paquete de 4 unidades');
+  assert.equal(pack.price, testPrice);
+  assert.equal(pack.stockByStore.HUB_KENNEDY, 1);
+  assert.equal(hasCabanos(await listing().then(r => r.json())), false);
   const wrongStore = testStores.find(store => store.id === 'HUB_SUBA')!.destination;
   assert.equal((await quote({ ...quoteInput, destination: wrongStore }, pilotCookie)).recommendedMode, null);
   assert.equal((await quote({ ...quoteInput, items: [{ ...items[0], quantity: 2 }] }, pilotCookie)).recommendedMode, null);
@@ -52,15 +62,16 @@ try {
   const order: Order = await created.json();
   assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal(order.payment.status, 'PENDIENTE');
+  assert.equal(order.items[0].quantity, 1);
   assert.equal(order.storeId, 'HUB_KENNEDY');
   assert.equal(order.kennedyCheckoutInvite, undefined);
   assert.equal((await submit(key, authorized)).status, 200);
   await fixture.stop();
   await fixture.start(false);
   const secondQuote = await quote(quoteInput, pilotCookie);
-  const second = await json('/orders', { ...purchase, confirmationToken: secondQuote.confirmationToken }, { 'Idempotency-Key': randomUUID(), Cookie: authorized });
-  assert.equal(second.status, 409);
-  assert.equal((await second.json()).code, 'KENNEDY_PILOT_USED');
+  assert.equal(secondQuote.recommendedMode, null);
+  const second = await submit(randomUUID(), authorized);
+  assert.ok([400, 409].includes(second.status));
   assert.deepEqual(fixture.cargoCalls(), []);
 
   const token = (await json('/auth/login', fixture.adminCredentials).then(r => r.json())).token;
