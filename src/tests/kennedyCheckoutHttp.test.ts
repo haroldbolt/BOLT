@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DeliveryQuote } from '../lib/deliveryService';
 import type { Order, Product } from '../types';
+import { kennedyCabanosSku } from '../lib/kennedyCheckout';
 import { createThreeStoreCashFixture, testPrice, testStores } from './threeStoreCashFixture';
 
 const code = randomBytes(32).toString('base64url');
@@ -16,17 +17,15 @@ const json = (path: string, body: unknown, headers = {}) => call('/api/v1' + pat
   method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers },
 });
 const destination = testStores.find(store => store.id === 'HUB_KENNEDY')!.destination;
-const items = [{ productId: 'prod-cabanos-4-kennedy', quantity: 1, price: testPrice }];
-const quoteInput = { destination, items, requestedMode: 'TURBO' };
 
 try {
   await fixture.start(false);
   assert.equal((await call('/api/v1/health').then(r => r.json())).pilot.checkoutHold, 'RAPPI_CASH_UNCONFIRMED');
   const listing = (Cookie?: string) => call('/api/v1/catalog', Cookie ? { headers: { Cookie } } : undefined);
-  const hasCabanos = (catalog: Product[]) => catalog.some(product => product.id === items[0].productId);
+  const hasCabanos = (catalog: Product[]) => catalog.some(product => product.sku === kennedyCabanosSku);
   assert.equal(hasCabanos(await listing().then(r => r.json())), false);
   const quote = (body: unknown, Cookie?: string) => json('/delivery/quote', body, Cookie ? { Cookie } : {}).then(r => r.json() as Promise<DeliveryQuote>);
-  assert.equal((await quote(quoteInput)).reasonCode, 'RAPPI_CASH_UNCONFIRMED');
+  assert.equal((await quote({ destination, requestedMode: 'TURBO' })).reasonCode, 'RAPPI_CASH_UNCONFIRMED');
   const invite = await call('/prueba-kennedy', { method: 'POST', body: new URLSearchParams({ code }) });
   assert.equal(invite.status, 303);
   const cookie = invite.headers.getSetCookie().find(value => value.startsWith('__Host-bolt-kennedy='));
@@ -35,11 +34,13 @@ try {
   const pilotCookie = cookie.split(';')[0];
   const privateListing = await listing(pilotCookie);
   assert.match(privateListing.headers.get('Cache-Control') ?? '', /private.*no-store/);
-  const pack: Product = (await privateListing.json()).find((product: Product) => product.id === items[0].productId);
+  const pack: Product = (await privateListing.json()).find((product: Product) => product.sku === kennedyCabanosSku);
   assert.equal(pack.presentation, 'Paquete de 4 unidades');
   assert.equal(pack.price, testPrice);
   assert.equal(pack.stockByStore.HUB_KENNEDY, 1);
   assert.equal(hasCabanos(await listing().then(r => r.json())), false);
+  const items = [{ productId: pack.id, quantity: 1, price: testPrice }];
+  const quoteInput = { destination, items, requestedMode: 'TURBO' };
   const wrongStore = testStores.find(store => store.id === 'HUB_SUBA')!.destination;
   assert.equal((await quote({ ...quoteInput, destination: wrongStore }, pilotCookie)).recommendedMode, null);
   assert.equal((await quote({ ...quoteInput, items: [{ ...items[0], quantity: 2 }] }, pilotCookie)).recommendedMode, null);
@@ -75,6 +76,18 @@ try {
   assert.deepEqual(fixture.cargoCalls(), []);
 
   const token = (await json('/auth/login', fixture.adminCredentials).then(r => r.json())).token;
+  const adminCatalog: Product[] = await call('/api/v1/admin/catalog?q=' + kennedyCabanosSku,
+    { headers: { Authorization: 'Bearer ' + token } }).then(r => r.json());
+  assert.equal(adminCatalog.length, 1);
+  assert.equal(adminCatalog[0].id, pack.id);
+  assert.equal(adminCatalog[0].status, 'INACTIVE');
+  const adminOrders = await call('/api/v1/bolt-admin/orders?storeId=HUB_KENNEDY',
+    { headers: { Authorization: 'Bearer ' + token } }).then(r => r.json());
+  assert.deepEqual(adminOrders.orders.map((entry: Order) => entry.id), [order.id]);
+  assert.ok(order.guestAccessToken);
+  const tracking = await call('/api/v1/orders/' + order.id + '/tracking',
+    { headers: { 'X-Order-Token': order.guestAccessToken } }).then(r => r.json());
+  assert.equal(tracking.status, 'EN_ALISTAMIENTO');
   const stage = await json('/bolt-admin/orders/' + order.id + '/ready-for-dispatch', {}, { Authorization: 'Bearer ' + token });
   assert.equal(stage.status, 200);
   for (let i = 0; i < 40 && !fixture.cargoCalls().some(call => call.operation === 'order-create'); i++) await delay(100);

@@ -7,7 +7,7 @@ import {pendingDeliveryOrder} from './src/lib/pendingDeliveryOrder';
 import { acceptsDemoOrigin } from './src/lib/demoOrigin';
 import { pilotScope } from './src/lib/pilotScope';
 import { configureRappiCargo } from './src/lib/rappiCargoConfig';
-import { hasKennedyCheckout, kennedyCabanosProduct, kennedyCheckoutConfig, kennedyStoreId, mountKennedyCheckout } from './src/lib/kennedyCheckout';
+import { hasKennedyCheckout, kennedyCabanosProduct, kennedyCabanosSku, kennedyCheckoutConfig, kennedyStoreId, mountKennedyCheckout } from './src/lib/kennedyCheckout';
 import { mountRappiCargoWebhook } from './src/lib/rappiCargoWebhook';
 import { deliveryPushConfig, DeliveryWebPush, mountDeliveryWebPush, sendDeliveryPush } from './src/lib/deliveryWebPush';
 import { providerShipment } from './src/lib/dispatchProviders';
@@ -167,8 +167,12 @@ const rappiCargo = pilot && !ownFleetOnly && !isDispatchSimulation
     ? configureRappiCargo({ ...process.env, BOLT_PILOT_CARGO_ONLY: '1', BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(kennedyCheckout.cargoSettings) }, [kennedyStoreId])
     : configureRappiCargo(process.env, pilot.storeIds)
   : undefined;
-const kennedyCabanos = rappiCargo && kennedyCabanosProduct(kennedyCheckout);
-if (kennedyCabanos) catalogRepository.registerBaselineProduct(kennedyCabanos);
+const cabanosDraft = rappiCargo && kennedyCabanosProduct(kennedyCheckout);
+if (cabanosDraft && !catalogRepository.getProductById(kennedyCabanosSku)) {
+  const result = catalogRepository.createProduct(cabanosDraft, { email: '', name: 'Prueba interna Kennedy' });
+  if (!result.success) throw Error('No se pudo registrar la referencia interna de Kennedy.');
+}
+const kennedyCabanos = cabanosDraft && catalogRepository.getProductById(kennedyCabanosSku);
 const webPushConfig = rappiCargo && deliveryPushConfig(process.env);
 const pilotCheckoutHeld = !!pilot && (process.env.BOLT_PILOT_CHECKOUT_ENABLED !== '1' || (!ownFleetOnly && !rappiCargo));
 const dispatchService = new DispatchService({
@@ -208,13 +212,16 @@ function kennedyBasket(items: unknown, catalog: Product[]) {
 
 function kennedyCatalog(catalog: Product[]) {
   if (!kennedyCheckout) return catalog;
-  return catalog.map(product => product.sku === kennedyCheckout.sku ? { ...product, transport: kennedyCheckout.parcel } : product);
+  return catalog.map(product => product.sku === kennedyCheckout.sku ? {
+    ...product, transport: kennedyCheckout.parcel,
+    ...(product.id === kennedyCabanos?.id && { status: 'ACTIVE', rating: 0, reviewsCount: 0 }),
+  } : product);
 }
 
 function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderList=ordersRepository.getAllOrders(), reviewingOrder?:Order, internalCheckout = false) {
   request={...request,destination:enrichDestination(request.destination)};
   if (internalCheckout) catalog = kennedyCatalog(catalog);
-  else if (kennedyCabanos) catalog = catalog.filter(product => product.id !== kennedyCabanos.id);
+  else catalog = catalog.filter(product => product.sku !== kennedyCabanosSku);
   const fixtureQuote=isBoltAdminDemoOrder(reviewingOrder);
   const cashBasket = isDispatchSimulation ? cashReviewBasket(request.items) : undefined;
   const capacityOrders=isDispatchSimulation ? orderList.filter(order=>
@@ -340,7 +347,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     present:order=>customerOrderHistory(order,stores.find(store=>store.id===order.storeId)),
   },customerOverride, () => monitoring.workerFailure('customer_mail'));
   mountProductPhotoSearch(app, {catalog:()=>withoutRedundantCatalogCards(catalogOperations.getProducts().filter(p=>
-    p.id !== kennedyCabanos?.id && (!p.status || p.status === 'ACTIVE'))), recognizer:photoRecognizer});
+    p.sku !== kennedyCabanosSku && (!p.status || p.status === 'ACTIVE'))), recognizer:photoRecognizer});
   const cargoWebhookSecret = process.env.BOLT_RAPPI_CARGO_WEBHOOK_SECRET;
   if (rappiCargo && cargoWebhookSecret) mountRappiCargoWebhook(app, dispatchService, cargoWebhookSecret);
   const parseJson = express.json({ limit: '15mb' });
@@ -558,7 +565,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     }
     let filtered = source.filter(p => !isDispatchSimulation || (p.id !== BOLT_ADMIN_DEMO_PRODUCT_ID && p.id !== cashDemoSku &&
       (p.id !== CASH_REVIEW_SKU || q === CASH_REVIEW_SKU)));
-    if (kennedyCabanos && !invited) filtered = filtered.filter(p => p.id !== kennedyCabanos.id);
+    filtered = invited ? kennedyCatalog(filtered) : filtered.filter(p => p.sku !== kennedyCabanosSku);
 
     // La edición y consulta de productos retirados corresponde a /admin/catalog.
     filtered = filtered.filter(p => !p.status || p.status === 'ACTIVE');
@@ -784,8 +791,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   type PurchaseReview = {order:Order; actor:ReviewActor; catalog:Product[]; mapOrder?:(order:Order)=>unknown};
   const createPurchase = async (req: Request, res: Response, review?:PurchaseReview) => {
     const reviewingOrder=review?.order;
-    const purchaseCatalog=review?.catalog ?? currentSalesProducts();
     const internalCheckout = !review && !!rappiCargo && hasKennedyCheckout(kennedyCheckout, req);
+    const catalog = review?.catalog ?? currentSalesProducts();
+    const purchaseCatalog = internalCheckout ? kennedyCatalog(catalog) : catalog;
     try {
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         return res.status(400).json({ code: 'INVALID_ORDER', error: 'Envía los datos del pedido.' });

@@ -28,15 +28,17 @@ export function kennedyCheckoutConfig(env: NodeJS.ProcessEnv) {
 
 type Config = NonNullable<ReturnType<typeof kennedyCheckoutConfig>>;
 
-export function kennedyCabanosProduct(config: Config | undefined): Product | undefined {
+export function kennedyCabanosProduct(config: Config | undefined): Partial<Product> | undefined {
   if (config?.sku !== kennedyCabanosSku) return;
   return {
-    id: 'prod-cabanos-4-kennedy', sku: kennedyCabanosSku, name: 'Cabanos · 4 unidades', brand: 'Bolt Pets',
+    sku: kennedyCabanosSku, name: 'Cabanos · 4 unidades', brand: 'Bolt Pets',
     species: 'Otros', category: 'Snacks', requiresPrescription: false, storageCondition: 'TEMPERATURA_AMBIENTE',
     temperatureColdChain: false, price: config.priceCOP, presentation: 'Paquete de 4 unidades',
     weightKg: config.parcel.weightGrams / 1000, image: '', description: 'Paquete de cuatro cabanos para la prueba interna de Kennedy.',
     stockByStore: { [kennedyStoreId]: 1 }, reservedStockByStore: {}, bodegaIds: [kennedyStoreId],
-    rating: 0, reviewsCount: 0, tags: ['cabanos'], status: 'ACTIVE', transport: config.parcel,
+    tags: ['cabanos'], status: 'INACTIVE',
+    presentaciones: [{ varianteId: 'var-ken-cabanos-4u', nombre: 'Paquete de 4 unidades', sku: kennedyCabanosSku,
+      foto: '', bodegaIds: [kennedyStoreId], transport: config.parcel }],
   };
 }
 
