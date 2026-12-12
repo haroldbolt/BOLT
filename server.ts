@@ -216,7 +216,11 @@ function kennedyCatalog(catalog: Product[]) {
     ...product, transport: kennedyCheckout.parcel,
     ...(cabanosDraft && product.id === kennedyCabanos?.id && {
       price: cabanosDraft.price,
+      weightKg: cabanosDraft.weightKg,
       presentation: cabanosDraft.presentation,
+      presentaciones: product.presentaciones?.map(variant => variant.sku === kennedyCabanosSku
+        ? { ...variant, price: cabanosDraft.price, transport: kennedyCheckout.parcel }
+        : variant),
       status: 'ACTIVE',
       rating: 0,
       reviewsCount: 0,

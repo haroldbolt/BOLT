@@ -64,8 +64,10 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
       const quote = order.deliveryQuoteSnapshot;
       const quotedSeconds = quote?.afterPickupSeconds;
       const verifiedTrip = !!quote?.quoteId && quote.assignedStoreId === order.storeId && typeof quotedSeconds === 'number' &&
-        Number.isFinite(quotedSeconds) && quotedSeconds > 0;
-      const tripSeconds = order.kennedyCheckoutInvite ? (verifiedTrip ? quotedSeconds : null) : TURBO_PICKUP_MINUTES * 60;
+        Number.isFinite(quotedSeconds) && quotedSeconds > 0 && quotedSeconds <= TURBO_PICKUP_MINUTES * 60;
+      // Preserve the original deadline only for legacy orders without a trip estimate.
+      const legacy = quotedSeconds === undefined && !order.kennedyCheckoutInvite && matchingRun?.external?.providerId !== 'rappi-cargo';
+      const tripSeconds = verifiedTrip ? quotedSeconds : legacy ? TURBO_PICKUP_MINUTES * 60 : null;
       timing.startedAt = stages.pickedUpAt;
       timing.dueAt = tripSeconds === null ? null : new Date(Date.parse(stages.pickedUpAt) + tripSeconds * 1000).toISOString();
       timing.source = 'PHYSICAL_PICKUP';

@@ -26,7 +26,9 @@ Para Álamos, Kennedy y Suba se necesita el ID de recogida autorizado, su corres
 | `externalBudgetCOP` | Presupuesto de transporte externo en COP para la compra |
 | `sites` | Configuración independiente de `HUB_ALAMOS`, `HUB_KENNEDY` y `HUB_SUBA` |
 
-Cada entrada de `sites` requiere `pickingPointId` (ID numérico de Cargo o identificador externo de cadena), `vehicleType` (`BIKE` o `CAR`), `maxLoadGrams`, `cargoDimensionsCm` (largo, ancho y alto), `maxVolumeCm3` y `packagingGrams`. Los tres puntos deben ser distintos. Las variables permanecen en el backend. Cliente y Admin acceden a la operación de BOLT mediante su API.
+Cada entrada de `sites` requiere `pickingPointId` (ID numérico de Cargo o identificador externo de cadena), `vehicleType: "BIKE"`, `maxLoadGrams`, `cargoDimensionsCm` (largo, ancho y alto), `maxVolumeCm3` y `packagingGrams`. Los tres puntos deben ser distintos. Las variables permanecen en el backend. Cliente y Admin acceden a la operación de BOLT mediante su API.
+
+El piloto exclusivo calcula el peso bruto por entrega con el menor límite entre el tope de BOLT, la capacidad verificada de la sede y 50 kg. Turbo admite hasta dos entregas. Programado necesita cupo para todas las entregas en la franja elegida. Cargo comprueba disponibilidad y tarifa cuando la bodega marca lista cada entrega. Cada solicitud tiene una referencia y un importe de recaudo propios.
 
 ### Límites de consultas a Cargo
 
@@ -71,6 +73,6 @@ Para retirar el GPS externo, quita la bandera o usa el valor `0` y reinicia la m
 
 BOLT envía como `total_value` el saldo de efectivo ya calculado para ese despacho y deja `user_tip` en cero para evitar sumarlo dos veces. Cada solicitud real usa la referencia estable de BOLT. Si la creación no responde, Despachos consulta esa misma referencia y conserva la solicitud pendiente mientras el resultado siga inconcluyente. Los cambios de custodia y el recaudo requieren conciliación en BOLT. La entrega reportada por Cargo requiere evidencia de recaudo antes de registrar el pago. [Referencia de Cargo v3](https://cargo-docs.dev.rappi.com/api/)
 
-En Despachos, Coordinación puede acreditar una recogida con hora pendiente cuando la presencia. Para una recogida anterior, registra la hora real con zona horaria y la referencia del soporte. También se exige esa evidencia si Cargo ya reporta la entrega al destinatario y la recogida sigue pendiente en BOLT. El seguimiento cuenta los 35 minutos de Turbo desde la hora acreditada para ese despacho.
+En Despachos, Coordinación puede acreditar una recogida con hora pendiente cuando la presencia. Para una recogida anterior, registra la hora real con zona horaria y la referencia del soporte. También se exige esa evidencia si Cargo ya reporta la entrega al destinatario y la recogida sigue pendiente en BOLT. El cronómetro de Turbo empieza en la hora acreditada de cada recogida y usa el tiempo de trayecto cotizado para esa dirección. Si el tiempo del trayecto no está verificado, solo se muestra el tiempo transcurrido.
 
 Para cerrar la entrega, Coordinación verifica el PIN y la referencia de recaudo con el importe exacto del despacho. La liquidación bancaria registra por separado la línea del comprobante, el neto y las deducciones verificadas. Un retorno libera inventario cuando Coordinación confirma la devolución física y que el despacho no recaudó.

@@ -16,12 +16,18 @@ import { kennedyCabanosSku } from '../lib/kennedyCheckout';
 import { newDispatchState } from '../types/dispatch';
 import type { Product } from '../types';
 import type { DeliveryPushConfig } from '../lib/deliveryWebPush';
+import type { DeliveryQuote } from '../lib/deliveryService';
 import { fixtureConfig, fixtureDrivers, fixtureProduct } from './transportFixtures';
 
 export const testSku = 'RDI-EFECTIVO-1KG';
 export const testPrice = 59_000;
 export const testStock = 8;
 export const pickupSku = 'PRUEBA-RECOGIDA-1KG';
+export function expectedTripMs(quote: DeliveryQuote) {
+  const eta = quote.etaComponents;
+  assert.ok(eta, 'La cotización Turbo debe incluir el trayecto para esta dirección');
+  return 1000 * (eta.roadTravelSeconds + eta.customerHandoffSeconds + eta.operationalBufferSeconds);
+}
 const storeIds = ['HUB_ALAMOS', 'HUB_KENNEDY', 'HUB_SUBA'];
 export const testStores = storeIds.map(id => {
   const warehouse = WAREHOUSES.find(store => store.id === id)!;
@@ -37,6 +43,7 @@ export async function createThreeStoreCashFixture(options: {
   ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[];
   kennedyCode?: string;
   kennedyPrice?: number;
+  kennedyGrams?: number;
 } = {}) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
@@ -121,7 +128,7 @@ export async function createThreeStoreCashFixture(options: {
           BOLT_KENNEDY_CHECKOUT: JSON.stringify({
             inviteHash: createHash('sha256').update(options.kennedyCode).digest('hex'),
             expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sku: kennedyCabanosSku, priceCOP: options.kennedyPrice ?? testPrice,
-            parcel: fixtureProduct(testSku, 1000).transport,
+            parcel: fixtureProduct(testSku, options.kennedyGrams ?? 1000).transport,
             cargoSettings: { cashCollectionApproved: true, cashApprovalReference: 'SIMULADO', maxCashCOP: 200_000,
               externalBudgetCOP: 20_000, sites: { HUB_KENNEDY: { ...fakeSites.HUB_KENNEDY, pickingPointId: 16959, maxLoadGrams: 50_000 } } },
           }),

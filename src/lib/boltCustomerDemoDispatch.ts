@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Order, OrderActor, Store } from '../types';
 import { boltCustomerDemoVehicle, isBoltCustomerDemoOrder } from './boltAdminDemo';
 import { DispatchError, type DispatchService } from './dispatchService';
-import { TURBO_PICKUP_MINUTES } from './customerTrackingTiming';
+import { buildTrackingTiming } from './customerTracking';
 import type { OrdersRepository } from './ordersRepository';
 
 const pulseIntervalMs = 5000;
@@ -20,7 +20,8 @@ export function createCustomerDemoDispatch(repo: OrdersRepository, dispatch: Dis
         !candidate || candidate.driverId !== run.driverId || run.transfer || !store ||
         repo.dispatchState.accounts[candidate.driverId]?.activeDispatchId !== run.id) return;
     const last = repo.getLatestTelemetry(order.id);
-    const deadline = run.pickedUpAt + TURBO_PICKUP_MINUTES * 60_000;
+    const dueAt = buildTrackingTiming(order, undefined, now, run).dueAt;
+    const deadline = dueAt ? Date.parse(dueAt) : NaN;
     if (!Number.isFinite(deadline) || now >= deadline || (last && now - last.timestamp < pulseIntervalMs)) return;
     const origin = store.verifiedEntrance ?? store.coordinates;
     const destination = order.deliveryAddress.coordinates;

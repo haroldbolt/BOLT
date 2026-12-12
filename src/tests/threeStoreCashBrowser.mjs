@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { createThreeStoreCashFixture, testStores, testSku } from './threeStoreCashFixture.ts';
+import { createThreeStoreCashFixture, expectedTripMs, testStores, testSku } from './threeStoreCashFixture.ts';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require(process.env.BOLT_BROWSER_MODULE || 'playwright-core');
@@ -30,6 +30,9 @@ async function check(store, mode, profile) {
     const catalog = await app.request('/catalog');
     const product = catalog.find(row => row.id === testSku);
     const variantId = product?.presentaciones?.[0]?.varianteId;
+    const trip = mode === 'TURBO' ? expectedTripMs(await app.request('/delivery/quote', { body: {
+      destination: store.destination, requestedMode: mode, items: [{ productId: testSku, quantity: 1 }],
+    } })) / 1000 : null;
     assert.ok(variantId, 'Debe existir la presentación de prueba en el catálogo publicado');
     await page.evaluate(({ destination, productId, variantId }) => {
       localStorage.setItem('bolt_pets_tour_completed', 'true');
@@ -185,7 +188,7 @@ async function check(store, mode, profile) {
       assert.equal(pickedUpAt, customerPickup);
       const seconds = async timer => Number((await timer.getAttribute('datetime')).match(/^PT(\d+)S$/)[1]);
       const first = await seconds(clock);
-      assert.ok(first > 34 * 60 && first <= 35 * 60);
+      assert.ok(first > trip - 60 && first <= trip);
       assert.ok(Math.abs(await seconds(adminClock) - first) <= 2);
       await page.waitForFunction(initial => {
         const t = document.querySelector('time[aria-label="Tiempo estimado restante"]');

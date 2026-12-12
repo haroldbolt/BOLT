@@ -14,7 +14,7 @@ class CargoRequestNotSent extends Error {}
 
 export interface RappiCargoSite {
   pickingPointId: number | string;
-  vehicleType: 'BIKE' | 'CAR';
+  vehicleType: 'BIKE';
   vehicle: TransportVehicle;
 }
 

@@ -24,7 +24,11 @@ export function applyTransportQuote(q: DeliveryQuote, req: QuoteRequest, stores:
   if((q.scheduledEligible || rejectedSlot) && scheduledStore) for(const slot of q.scheduledSlots) {
     if(slot.availableCapacity<=0 || slot.cutoffPassed) continue;
     const key=`${slot.date}|${slot.slotId}`;
-    const plan=planTransport(req.items,products,scheduledStore.id,'PROGRAMADO',context,key);
+    let plan=planTransport(req.items,products,scheduledStore.id,'PROGRAMADO',context,key);
+    if (context.cargoVehicles && plan.feasible && plan.shipments.length > slot.availableCapacity) {
+      plan = { ...plan, feasible: false, shipments: [], reasonCode: 'SLOT_CAPACITY_EXCEEDED',
+        message: 'Esta franja no tiene cupo para todas las entregas. Elige otro horario.' };
+    }
     scheduledPlans.set(key,plan);
     if(!plan.feasible) {slot.availableCapacity=0;slot.unavailableReason='TRANSPORT';slot.unavailableMessage=plan.message;}
   }

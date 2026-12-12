@@ -102,6 +102,9 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
         if (client && isIP(client)) req.headers['x-forwarded-for'] = client;
       }
     }
+    if (split && /^\/prueba-kennedy\/?$/i.test(req.path) && requestUrl?.origin !== origin?.origin) {
+      return res.status(404).json({error:'Ruta no disponible en este panel.'});
+    }
     if (split && /^\/api(?:\/|$)/i.test(req.path)) {
       const panelUrls = { cliente: origin, staff: staffOrigin, driver: driverOrigin };
       const ok = Object.entries(panelUrls).some(([panel, url]) => url && url.origin === requestUrl?.origin &&

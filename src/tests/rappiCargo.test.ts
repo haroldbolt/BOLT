@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import type { DispatchProvider, ProviderShipmentContext } from '../lib/dispatchProviders';
 import { RappiCargoProvider, type RappiCargoSite } from '../lib/rappiCargoProvider';
 import { configureRappiCargo } from '../lib/rappiCargoConfig';
+import { planTransport } from '../lib/transportPlanner';
+import { fixtureConfig, fixtureProduct } from './transportFixtures';
 
 const storeIds = ['HUB_SUBA', 'HUB_ALAMOS', 'HUB_KENNEDY'];
 const now = Date.UTC(2026, 10, 17, 15);
@@ -77,6 +79,31 @@ test('respeta la activación por convenio y exige un punto y capacidad de cada s
     { ...productionSettings, sites: { ...productionSettings.sites, HUB_ALAMOS: { ...measuredVehicle, pickingPointId: 124, maxVolumeCm3: 300_000 } } },
   ]) {
     assert.throws(() => configureRappiCargo({ ...env, BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(settings) }, storeIds), /aprobación de efectivo/);
+  }
+});
+
+test('en cualquier sede Cargo solo opera en BIKE y limita el peso bruto por despacho a 50 kg o al límite inferior de la sede', () => {
+  for (const [id, site] of Object.entries(productionSettings.sites)) {
+    const configure = (vehicleType: string, maxLoadGrams: number) => configureRappiCargo({
+      BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: token, BOLT_PILOT_CARGO_ONLY: '1',
+      BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify({ ...productionSettings,
+        sites: { ...productionSettings.sites, [id]: { ...site, vehicleType, maxLoadGrams } } }),
+    }, storeIds);
+    assert.throws(() => configure('CAR', 30_000));
+    const cargoVehicles = configure('BIKE', 55_000)!.vehicles;
+    const context = { config: fixtureConfig(), drivers: [], orders: [], cargoVehicles };
+    for (const mode of ['TURBO', 'PROGRAMADO'] as const) {
+      for (const grossWeight of [49_999, 50_000, 50_001]) {
+        const product = fixtureProduct('fixture-boundary', grossWeight - 600);
+        const plan = planTransport([{ productId: product.id, quantity: 1 }], [product], id, mode, context, 'test-slot');
+        assert.equal(plan.feasible, grossWeight <= 50_000);
+        assert.equal(plan.shipments[0]?.grossWeightGrams, grossWeight <= 50_000 ? grossWeight : undefined);
+      }
+    }
+    for (const mode of ['TURBO', 'TURBO_DIVIDIDO', 'PROGRAMADO']) {
+      assert.equal(configure('BIKE', 55_000)?.provider.vehicleFor(id, mode, 1000)?.maxLoadGrams, 50_000);
+      assert.equal(configure('BIKE', 20_000)?.provider.vehicleFor(id, mode, 1000)?.maxLoadGrams, 20_000);
+    }
   }
 });
 

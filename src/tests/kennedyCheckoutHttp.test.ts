@@ -4,10 +4,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DeliveryQuote } from '../lib/deliveryService';
 import type { Order, Product } from '../types';
 import { kennedyCabanosSku } from '../lib/kennedyCheckout';
-import { createThreeStoreCashFixture, testPrice, testStores } from './threeStoreCashFixture';
+import { createThreeStoreCashFixture, expectedTripMs, testPrice, testStores } from './threeStoreCashFixture';
 
 const code = randomBytes(32).toString('base64url');
-const settings = { kennedyCode: code, respondAsCargo: true, kennedyPrice: testPrice + 1000 };
+const settings = { kennedyCode: code, respondAsCargo: true, kennedyPrice: testPrice + 1000, kennedyGrams: 1000,
+  cargoWebhookSecret: randomBytes(32).toString('hex') };
 const fixture = await createThreeStoreCashFixture(settings);
 const call = (path: string, options?: RequestInit) => {
   const headers = new Headers(options?.headers);
@@ -37,12 +38,15 @@ try {
   const pilotCookie = cookie.split(';')[0];
   await fixture.stop();
   settings.kennedyPrice = testPrice;
+  settings.kennedyGrams = 420;
   await fixture.start(false);
   const privateListing = await listing(pilotCookie);
   assert.match(privateListing.headers.get('Cache-Control') ?? '', /private.*no-store/);
   const pack: Product = (await privateListing.json()).find((product: Product) => product.sku === kennedyCabanosSku);
   assert.equal(pack.presentation, 'Paquete de 4 unidades');
   assert.equal(pack.price, testPrice);
+  assert.equal(pack.weightKg, 0.42);
+  assert.equal(pack.presentaciones?.[0].transport?.weightGrams, settings.kennedyGrams);
   assert.equal(pack.stockByStore.HUB_KENNEDY, 1);
   assert.equal(hasCabanos(await listing().then(r => r.json())), false);
   const items = [{ productId: pack.id, quantity: 1, price: testPrice }];
@@ -53,6 +57,7 @@ try {
   const quoted = await quote(quoteInput, pilotCookie);
   assert.equal(quoted.assignedStoreId, 'HUB_KENNEDY');
   assert.equal(quoted.recommendedMode, 'TURBO');
+  assert.equal(quoted.transportPlan?.shipments[0].productWeightGrams, settings.kennedyGrams);
   assert.ok(quoted.confirmationToken);
   const attempt = await call('/api/v1/checkout/attempt', { method: 'POST', headers: { Cookie: pilotCookie } });
   assert.equal(attempt.status, 204);
@@ -70,12 +75,20 @@ try {
   assert.equal(order.fulfillmentStatus, 'EN_ALISTAMIENTO');
   assert.equal(order.payment.status, 'PENDIENTE');
   assert.equal(order.items[0].quantity, 1);
+  assert.equal(order.items[0].weightKg, pack.weightKg);
+  assert.equal(order.totals.subtotal, pack.price);
+  assert.equal(order.payment.cashToCollect, order.totals.total);
+  assert.equal(order.totals.totalWeightKg, pack.weightKg);
   assert.equal(order.storeId, 'HUB_KENNEDY');
   assert.equal(order.kennedyCheckoutInvite, undefined);
   assert.equal((await submit(key, authorized)).status, 200);
   await fixture.stop();
   await fixture.start(false);
   const secondQuote = await quote(quoteInput, pilotCookie);
+  const replay = await submit(key, authorized);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).id, order.id);
+  assert.equal((await submit(key, pilotCookie)).status, 409);
   assert.equal(secondQuote.recommendedMode, null);
   const second = await submit(randomUUID(), authorized);
   assert.ok([400, 409].includes(second.status));
@@ -90,13 +103,39 @@ try {
   const adminOrders = await call('/api/v1/bolt-admin/orders?storeId=HUB_KENNEDY',
     { headers: { Authorization: 'Bearer ' + token } }).then(r => r.json());
   assert.deepEqual(adminOrders.orders.map((entry: Order) => entry.id), [order.id]);
-  assert.ok(order.guestAccessToken);
-  const tracking = await call('/api/v1/orders/' + order.id + '/tracking',
-    { headers: { 'X-Order-Token': order.guestAccessToken } }).then(r => r.json());
-  assert.equal(tracking.status, 'EN_ALISTAMIENTO');
+  const guestToken = order.guestAccessToken;
+  assert.ok(guestToken);
+  const tracking = () => call('/api/v1/orders/' + order.id + '/tracking',
+    { headers: { 'X-Order-Token': guestToken } }).then(r => r.json());
+  assert.equal((await tracking()).status, 'EN_ALISTAMIENTO');
+  assert.equal((await tracking()).timing.startedAt, null);
+  assert.equal((await call('/api/v1/orders/' + order.id + '/tracking', { headers: { Cookie: pilotCookie } })).status, 403);
   const stage = await json('/bolt-admin/orders/' + order.id + '/ready-for-dispatch', {}, { Authorization: 'Bearer ' + token });
   assert.equal(stage.status, 200);
   for (let i = 0; i < 40 && !fixture.cargoCalls().some(call => call.operation === 'order-create'); i++) await delay(100);
+  assert.equal(fixture.cargoCalls().filter(call => call.operation === 'order-create').length, 1);
+  const reference = fixture.cargoCalls().find(call => call.operation === 'order-create')!.reference;
+  assert.ok(reference);
+  const pickupAt = new Date().toISOString();
+  const pickup = { external_order_id: reference, cargo_order_id: 1, state: 'on_the_route',
+    order_update: [{ order_id: 1, core_status: 'on_the_route', updated_at: pickupAt }] };
+  const report = (event: unknown) => json('/webhooks/rappi-cargo', event, { 'X-Bolt-Cargo-Token': settings.cargoWebhookSecret });
+  // Cargo may report the pickup before it sends the courier and first GPS reading.
+  assert.equal((await report(pickup)).status, 200);
+  const moving = await tracking();
+  assert.equal(moving.timing.startedAt, pickupAt);
+  assert.equal(Date.parse(moving.timing.dueAt) - Date.parse(pickupAt), expectedTripMs(quoted));
+  assert.equal(moving.cargoLocation, undefined);
+  const location = { ...pickup, current_eta: 3,
+    storeKeeper: { id: 42, first_name: 'Ficticio', lat: 4.62, lng: -74.14, timestamp: new Date().toISOString() } };
+  assert.equal((await report({ ...location, cargo_order_id: 2 })).status, 200);
+  assert.equal((await tracking()).cargoLocation, undefined);
+  assert.equal((await report(location)).status, 200);
+  const located = await tracking();
+  assert.equal(located.cargoLocation?.status, 'LIVE');
+  assert.equal(located.cargoLocation?.etaMinutes, 3);
+  assert.deepEqual(located.cargoLocation.coordinates, { lat: 4.62, lng: -74.14 });
+  assert.equal(located.timing.startedAt, pickupAt);
   assert.equal(fixture.cargoCalls().filter(call => call.operation === 'order-create').length, 1);
   fixture.verifyNoEgress();
   console.log('PASS público cerrado, una sola compra de Kennedy, reserva persistente y Cargo simulado al marcar listo.');

@@ -1123,6 +1123,14 @@ export class DispatchService {
         if (result.cashCollectionIndicated !== undefined) e.cashCollectionIndicated = result.cashCollectionIndicated;
         if (result.stage === "PICKED_UP" && result.cargoArrived) e.cargoArrivalReportedAt ??= this.now();
         e.cargoUpdatedAt = result.cargoUpdatedAt ?? e.cargoUpdatedAt;
+        // Cargo can send the first courier identity after it has already confirmed pickup.
+        // Fill the missing identity only for the same booking. Never replace an established courier here.
+        if (result.stage === "PICKED_UP" && r.status === "PICKED_UP" && r.pickedUpAt !== undefined &&
+            !r.driverId && !e.driver && !e.cancellationPending && e.providerId === "rappi-cargo" &&
+            result.driver && result.cargoOrderId && result.cargoOrderId === e.cargoOrderId &&
+            result.reference === e.key && e.reference === e.key) {
+          e.driver = { id: result.driver.id, name: result.driver.name };
+        }
         if (result.stage === "PICKED_UP" || result.stage === "DELIVERED") {
           this.applyCargoPickupEvidence(r, result);
         }
@@ -1238,6 +1246,7 @@ export class DispatchService {
         external.cargoOrderId !== result.cargoOrderId) return;
     const repeatedStage = external.providerStage && external.providerStage === result.stage &&
         (result.cargoUpdatedAt ?? 0) <= (external.cargoUpdatedAt ?? 0) &&
+        !(result.stage === "PICKED_UP" && result.driver && !external.driver) &&
         (result.cargoPickedUpAt === undefined || current.pickedUpAt !== undefined) &&
         (!result.cargoArrived || external.cargoArrivalReportedAt !== undefined);
     if (!repeatedStage) this.applyExternal(current.id, reference, result, "RAPPI_CARGO_WEBHOOK");

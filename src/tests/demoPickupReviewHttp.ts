@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { DeliveryQuote } from '../lib/deliveryService';
 import type { Order, Product } from '../types';
 import type { CustomerTracking } from '../types/customerTracking';
-import { createThreeStoreCashFixture, pickupSku, testPrice, testStock, testStores } from './threeStoreCashFixture';
+import { createThreeStoreCashFixture, expectedTripMs, pickupSku, testPrice, testStock, testStores } from './threeStoreCashFixture';
 
 type Fixture = Awaited<ReturnType<typeof createThreeStoreCashFixture>>;
 type Store = typeof testStores[number];
@@ -42,7 +42,7 @@ async function checkout(app: Fixture, store: Store, mode: 'TURBO' | 'PROGRAMADO'
   assert.equal(order.id, (await app.request<Order>('/orders', { key, body })).id);
   assert.deepEqual(await reservations(app), { ...before, [store.id]: before[store.id] + quantity });
   assert.equal(order.payment.cashSettled, false);
-  return order;
+  return { ...order, tripMs: mode === 'TURBO' ? expectedTripMs(quote) : null };
 }
 
 function tracking(app: Fixture, order: Order, shipmentId?: string) {
@@ -67,7 +67,7 @@ async function runs(app: Fixture, admin: string, order: Order) {
   return row.dispatches;
 }
 
-async function collect(app: Fixture, admin: string, order: Order, shipmentId?: string) {
+async function collect(app: Fixture, admin: string, order: Order & { tripMs: number | null }, shipmentId?: string) {
   const orderPath = '/bolt-admin/orders/' + order.id;
   const action = (suffix: string) => app.request(orderPath + suffix, { token: admin, body: { shipmentId } });
   const read = () => tracking(app, order, shipmentId);
@@ -97,7 +97,7 @@ async function collect(app: Fixture, admin: string, order: Order, shipmentId?: s
   assert.equal(timing.source, 'PHYSICAL_PICKUP');
   assert.ok(timing.startedAt && timing.dueAt);
   assert.equal(timing.startedAt, timing.stages.pickedUpAt);
-  assert.equal(Date.parse(timing.dueAt) - Date.parse(timing.startedAt), 35 * 60_000);
+  assert.equal(Date.parse(timing.dueAt) - Date.parse(timing.startedAt), order.tripMs);
   await pickup();
   const again = await read();
   assert.equal(again.timing.startedAt, timing.startedAt);

@@ -157,6 +157,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const total = (visibleCharges?.total ?? subtotal) + (deliveryConfirmed ? tip : 0);
   const selectedSlot = availableSlots.find(s => s.slotId === selectedSlotId);
   const scheduled = selectedMode === 'PROGRAMADO';
+  const plan = deliveryQuote?.transportPlan;
+  const splitCash = selectedMode === 'TURBO_DIVIDIDO' ||
+    (scheduled && plan?.requiresCourierAssignment && plan.shipments.length > 1);
   const slotReady = !scheduled || (!!selectedSlot &&
     selectedSlot.slotId === deliveryQuote?.transportWindow?.slotId && selectedSlot.date === deliveryQuote.transportWindow.date);
   const canConfirmDelivery = deliveryConfirmed && !!visibleCharges && !!customerCoordinates &&
@@ -717,7 +720,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <input type="radio" name="paymentMethod" value={cashPaymentMethod} checked readOnly className="accent-red-600" />
               {asPage ? 'Pagas en efectivo al recibir' : 'Efectivo contra entrega'}
             </label>
-            {deliveryConfirmed && selectedMode === 'TURBO_DIVIDIDO' && <p className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">
+            {deliveryConfirmed && splitCash && <p className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">
               {asPage ? 'Cada repartidor cobrará el monto correspondiente a su entrega.'
                 : '💵 Al pagar contra entrega en pedido dividido, cada repartidor cobrará el monto proporcional de su envío correspondiente al entregártelo.'}
             </p>}
