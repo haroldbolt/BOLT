@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { CheckoutModal } from '../components/customer/CheckoutModal';
 import type { Order } from '../types';
 import type { DispatchRun } from '../types/dispatch';
 import type { DeliveryQuote } from '../lib/deliveryService';
@@ -37,6 +40,25 @@ try {
   const slot = fallback.scheduledSlots.find(candidate => candidate.availableCapacity >= 3 && !candidate.cutoffPassed);
   assert.ok(slot);
   const scheduled = await quote(largeBasket, { requestedMode: 'PROGRAMADO', scheduledWindow: slot });
+  // Render the actual server quotes. A new destination or a missing slot must block submission.
+  for (const deliveryQuote of [split, scheduled]) {
+    const programmed = deliveryQuote.recommendedMode === 'PROGRAMADO';
+    const props = {
+      isOpen: true, asPage: true, currentStore: null, onClose() {}, onOrderSuccess() {},
+      customerAddress: destination.address, customerCoordinates: destination.coordinates, deliveryQuote,
+      selectedScheduledWindow: programmed ? slot : undefined,
+      cartItems: (programmed ? largeBasket : items).map(item => ({
+        product: catalog.find(product => product.id === item.productId)!, quantity: item.quantity,
+      })),
+    };
+    const page = renderToStaticMarkup(createElement(CheckoutModal, props));
+    assert.match(page, /Cada repartidor cobrará el monto correspondiente a su entrega/);
+    assert.match(page, /<button type="submit"[^>]*><span>Confirmar pedido<\/span>/);
+    assert.doesNotMatch(page, /<button type="submit"[^>]* disabled=""|Con embalaje:|Flota propia|Enviar solicitud/);
+    const changed = programmed ? { selectedScheduledWindow: undefined } : { customerAddress: 'Otra dirección' };
+    const stale = renderToStaticMarkup(createElement(CheckoutModal, { ...props, ...changed }));
+    assert.match(stale, /<button type="submit"[^>]* disabled=""/);
+  }
   const scheduledOrder = await fixture.request<Order>('/orders', { key: randomUUID(), status: 201, body: {
     customer, deliveryAddress: destination, deliveryMode: 'PROGRAMADO', scheduledWindow: slot,
     items: [{ ...largeBasket[0], price: sack.price }], paymentMethod: 'CASH_ON_DELIVERY', confirmationToken: scheduled.confirmationToken,
