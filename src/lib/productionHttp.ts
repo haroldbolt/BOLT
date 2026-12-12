@@ -49,14 +49,7 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
   const publicHosts = [origin, staffOrigin, driverOrigin].filter((u): u is URL => Boolean(u));
   const allowed = (env.BOLT_PWA_ORIGINS || '').split(',').filter(Boolean).map(entry => exactHttpsOrigin(entry.trim()).origin);
   const proxies = production ? proxyRanges(env.BOLT_TRUSTED_PROXY_CIDRS) : [];
-  const railwayEdge = production && env.BOLT_RAILWAY_ISOLATED_EDGE === '1';
-  if (railwayEdge && (!env.RAILWAY_SERVICE_ID || !origin || env.RAILWAY_PUBLIC_DOMAIN !== origin.host ||
-      !origin.host.endsWith('.up.railway.app') || split || proxies.length)) {
-    throw Error('El ingreso aislado de Railway requiere el dominio público del servicio y un único proxy.');
-  }
-  // Enable only in an environment dedicated to this service, with no TCP proxy or private network peers.
-  // Railway's public edge replaces the forwarding headers. Trust only that immediate hop.
-  app.set('trust proxy', railwayEdge ? 1 : proxies);
+  app.set('trust proxy', proxies);
   const trusted = app.get('trust proxy fn') as (ip: string, hop: number) => boolean;
   const allowCors = cors({
     origin: allowed,
@@ -91,8 +84,7 @@ export function mountProductionHttp(app: Express, env: NodeJS.ProcessEnv, simula
       if (origin && !tls) return res.status(403).json({ code: 'HTTPS_REQUIRED', error: 'Esta operación requiere una conexión HTTPS.' });
       // Consumers such as the auth SDK can read raw forwarding headers. Present only
       // the client that Express resolved from the configured proxy chain.
-      const railwayClient = railwayEdge ? req.get('X-Real-IP') : undefined;
-      const client = railwayClient && isIP(railwayClient) ? railwayClient : req.ip;
+      const client = req.ip;
       for (const name of Object.keys(req.headers)) {
         if (name === 'forwarded' || name.startsWith('x-forwarded-') ||
             ['cf-connecting-ip', 'x-real-ip', 'true-client-ip', 'x-client-ip'].includes(name)) delete req.headers[name];
