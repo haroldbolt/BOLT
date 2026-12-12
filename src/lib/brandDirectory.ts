@@ -8,10 +8,18 @@ export const CATALOG_SECTIONS: CatalogSection[] = ['Todo','Marcas','Perros','Gat
 export type BrandEntry = {id:string;name:string;group:string;image:string|null;source?:string;match:{vendor?:string;tags?:string[]};count:number};
 export const normalizeBrand = (value:string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('es').replace(/[^a-z0-9]/g,'');
 
+function brandRule({ match }: Pick<BrandEntry,'match'>) {
+  if (match.vendor) {
+    const key = normalizeBrand(match.vendor);
+    return (vendor: string) => vendor === key;
+  }
+  const required = (match.tags ?? []).map(normalizeBrand);
+  return (_vendor: string, tags: Set<string>) => required.length > 0 && required.every(tag => tags.has(tag));
+}
+const rules = source.entries.map(brandRule);
 export function matchesBrand(product:Product, entry:Pick<BrandEntry,'match'>) {
-  if(entry.match.vendor) return normalizeBrand(product.brand)===normalizeBrand(entry.match.vendor);
-  const tags=new Set((product.tags||[]).map(normalizeBrand));
-  return !!entry.match.tags?.length && entry.match.tags.every(tag=>tags.has(normalizeBrand(tag)));
+  if (entry.match.vendor) return normalizeBrand(product.brand) === normalizeBrand(entry.match.vendor);
+  return brandRule(entry)(normalizeBrand(product.brand), new Set((product.tags ?? []).map(normalizeBrand)));
 }
 export function activeCatalog(products:Product[], store?:Store|null) {
   return products.filter(p=>(!p.status||p.status==='ACTIVE') && (!store || !p.bodegaIds || p.bodegaIds.includes(store.id) || !!store.shopifyLocationGid && p.bodegaIds.includes(store.shopifyLocationGid)));
@@ -21,17 +29,27 @@ export function customerCatalog(products:Product[], store?:Store|null) {
 }
 export function catalogBrands(products:Product[], store?:Store|null):BrandEntry[] {
   const visible=customerCatalog(products,store);
-  const entries:BrandEntry[]=source.entries.map(entry=>({...entry,count:visible.filter(p=>matchesBrand(p,entry)).length})).filter(entry=>entry.count>0);
-  // Keep every real catalog brand reachable, even when Shopify has no logo for it.
-  const covered=new Set(visible.filter(p=>entries.some(entry=>matchesBrand(p,entry))).map(p=>p.id));
-  const remaining=new Map<string,Product[]>();
-  for(const product of visible.filter(p=>!covered.has(p.id))) {
-    const key=normalizeBrand(product.brand);if(!key)continue;
-    remaining.set(key,[...(remaining.get(key)||[]),product]);
+  const counts = rules.map(() => 0);
+  const vendorCounts = new Map<string, number>();
+  const remaining = new Map<string, string>();
+  // Normalize each product once. A product can belong to several tag-based collections.
+  for (const product of visible) {
+    const vendor = normalizeBrand(product.brand);
+    const tags = new Set((product.tags ?? []).map(normalizeBrand));
+    vendorCounts.set(vendor, (vendorCounts.get(vendor) ?? 0) + 1);
+    let covered = false;
+    for (const [index, matches] of rules.entries()) {
+      if (!matches(vendor, tags)) continue;
+      counts[index]++;
+      covered = true;
+    }
+    if (!covered && vendor && !remaining.has(vendor)) remaining.set(vendor, product.brand);
   }
-  for(const [key,items] of remaining) {
+  const entries:BrandEntry[] = source.entries.map((entry, index) => ({ ...entry, count: counts[index] }))
+    .filter(entry => entry.count > 0);
+  for (const [key, name] of remaining) {
     const reference=source.entries.find(entry=>normalizeBrand(entry.name)===key);
-    entries.push({id:`catalog-${key}`,name:items[0].brand,group:'Otras marcas',image:reference?.image||null,source:reference?.source,match:{vendor:items[0].brand},count:visible.filter(p=>normalizeBrand(p.brand)===key).length});
+    entries.push({id:`catalog-${key}`,name,group:'Otras marcas',image:reference?.image||null,source:reference?.source,match:{vendor:name},count:vendorCounts.get(key)!});
   }
   return entries;
 }

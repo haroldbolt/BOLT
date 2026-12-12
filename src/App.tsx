@@ -660,8 +660,9 @@ export default function App() {
     setIsCartOpen(true);
   };
 
-  const browsingProducts=useMemo(()=>customerCatalog(products,currentStore),[products,currentStore]);
-  const brandEntries=useMemo(()=>catalogBrands(browsingProducts),[browsingProducts]);
+  const browsing = !checkoutPage && !ordersPage && !orderRoute;
+  const browsingProducts=useMemo(()=>browsing ? customerCatalog(products,currentStore) : [],[browsing,products,currentStore]);
+  const brandEntries=useMemo(()=>browsingProducts.length ? catalogBrands(browsingProducts) : [],[browsingProducts]);
   const selectedBrand=brandEntries.find(entry=>entry.id===selectedBrandId);
   const openBrands=()=>{setSelectedCategory('Marcas');setSelectedBrandId(null);setCurrentTab('turbo');setSearchQuery('');setProductFilters(INITIAL_FILTER_STATE);window.scrollTo({top:0,behavior:'smooth'});};
   const selectBrand=(entry:BrandEntry)=>{setSelectedCategory('Marcas');setSelectedBrandId(entry.id);setCurrentTab('turbo');setSearchQuery('');setProductFilters(INITIAL_FILTER_STATE);window.scrollTo({top:0,behavior:'smooth'});};
