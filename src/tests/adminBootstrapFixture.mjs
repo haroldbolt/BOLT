@@ -27,13 +27,13 @@ export function adminBootstrapFixture(volume, email, runtime = volume) {
   }
 }
 
-export async function establishFixtureAdmin(origin, email, password, setupToken) {
+export async function establishFixtureAdmin(origin, email, password, setupToken, headers = {}) {
   const url = new URL(origin);
   if (url.origin !== origin || url.hostname !== '127.0.0.1') throw Error('El fixture requiere un servidor local.');
-  const status = await fetch(origin + '/api/v1/auth/status').then(r => r.json());
+  const status = await fetch(origin + '/api/v1/auth/status', { headers }).then(r => r.json());
   if (status.setupState === 'closed') return;
   const result = await fetch(origin + '/api/v1/auth/setup-admin', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Bolt-Admin-Setup-Token': setupToken },
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', 'X-Bolt-Admin-Setup-Token': setupToken },
     body: JSON.stringify({ email, password, name: 'Coordinación de prueba' }),
   });
   if (result.status !== 201) throw Error('No se pudo preparar el personal del fixture: HTTP ' + result.status);

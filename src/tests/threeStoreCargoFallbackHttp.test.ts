@@ -5,7 +5,7 @@ import type { DeliveryQuote } from '../lib/deliveryService';
 import type { Order, ScheduledDeliveryWindow } from '../types';
 import type { CustomerTracking } from '../types/customerTracking';
 import type { DispatchRun } from '../types/dispatch';
-import { createThreeStoreCashFixture, testPrice, testSku, testStores } from './threeStoreCashFixture';
+import { createThreeStoreCashFixture, expectedTripMs, testPrice, testSku, testStores } from './threeStoreCashFixture';
 
 // The isolated adapter receives synthetic responses in-process; the fixture forbids all outgoing sockets.
 const app = await createThreeStoreCashFixture({ respondAsCargo: true });
@@ -104,7 +104,7 @@ try {
   await app.request(pickupRoute, { token, body: { witnessedNow: true } });
   const pickedUp = (await app.request<CustomerTracking>(route, guestCredentials)).timing;
   assert.equal(pickedUp.source, 'PHYSICAL_PICKUP');
-  assert.equal(Date.parse(pickedUp.dueAt!) - Date.parse(pickedUp.startedAt!), 35 * 60_000);
+  assert.equal(Date.parse(pickedUp.dueAt!) - Date.parse(pickedUp.startedAt!), expectedTripMs(local));
   await app.request(pickupRoute, { token, body: { witnessedNow: true } });
   assert.equal((await app.request<CustomerTracking>(route, guestCredentials)).timing.startedAt, pickedUp.startedAt);
   const timestamp = new Date().toISOString();

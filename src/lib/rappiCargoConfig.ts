@@ -11,9 +11,10 @@ function parseSite(storeId: string, raw: unknown, cargoOnly: boolean): RappiCarg
   const pointValid = typeof pickingPointId === 'string'
     ? pickingPointId.trim().length > 0 && pickingPointId.trim() === pickingPointId
     : positiveInteger(pickingPointId);
-  if (!pointValid || (vehicleType !== 'BIKE' && vehicleType !== 'CAR') ||
-      !positiveInteger(maxLoadGrams) || !positiveInteger(maxVolumeCm3) ||
-      typeof packagingGrams !== 'number' || !Number.isSafeInteger(packagingGrams) || packagingGrams < 0 || packagingGrams >= maxLoadGrams ||
+  const grossLimit = positiveInteger(maxLoadGrams) ? Math.min(maxLoadGrams, 50_000) : 0;
+  if (!pointValid || vehicleType !== 'BIKE' ||
+      !grossLimit || !positiveInteger(maxVolumeCm3) ||
+      typeof packagingGrams !== 'number' || !Number.isSafeInteger(packagingGrams) || packagingGrams < 0 || packagingGrams >= grossLimit ||
       !Array.isArray(cargoDimensionsCm) || cargoDimensionsCm.length !== 3 ||
       cargoDimensionsCm.some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= 0) ||
       maxVolumeCm3 > cargoDimensionsCm.reduce((volume, dimension) => volume * dimension, 1)) {
@@ -28,7 +29,7 @@ function parseSite(storeId: string, raw: unknown, cargoOnly: boolean): RappiCarg
       driverId: 'rappi-cargo-' + storeId,
       storeIds: [storeId],
       modes: cargoOnly ? ['TURBO', 'PROGRAMADO'] : ['TURBO'],
-      maxLoadGrams,
+      maxLoadGrams: grossLimit,
       maxVolumeCm3,
       packagingGrams,
       cargoDimensionsCm: [length, width, height],

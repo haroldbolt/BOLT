@@ -111,6 +111,11 @@ test('R5 exposes the policy, binds writes to the HTTPS origin and isolates split
     assert.equal((await call('/api/v1/driver/profile',forPanel(driver))).status,200);
     assert.equal((await call('/api/v1/driver/profile',forPanel(staff))).status,404);
     assert.equal((await call('/api/customer/me',forPanel(driver))).status,404);
+    for (const path of ['/api/v1/kennedy-checkout', '/prueba-kennedy']) {
+      assert.equal((await call(path, forPanel(canonical))).status, 200, path);
+      for (const other of [staff, driver]) assert.equal((await call(path, forPanel(other))).status, 404, path);
+    }
+    assert.equal((await call('/prueba-kennedy/', forPanel(staff), 'POST')).status, 404);
     assert.equal((await call('/api/v1/orders/example',{...forPanel(staff),'X-Bolt-Actor':'staff'})).status,200);
     assert.equal((await call('/api/v1/orders/example',forPanel(staff))).status,404);
     assert.equal((await call('/api/customer/orders/example/link',forPanel(canonical),'POST')).status,200);

@@ -5,7 +5,7 @@ import type { DeliveryQuote } from '../lib/deliveryService';
 import type { Order, ScheduledDeliveryWindow } from '../types';
 import type { CustomerTracking } from '../types/customerTracking';
 import type { DispatchRun } from '../types/dispatch';
-import { createThreeStoreCashFixture, testPrice, testSku, testStock, testStores } from './threeStoreCashFixture';
+import { createThreeStoreCashFixture, expectedTripMs, testPrice, testSku, testStock, testStores } from './threeStoreCashFixture';
 
 const fixture = await createThreeStoreCashFixture();
 const { request } = fixture;
@@ -92,6 +92,13 @@ try {
   await fixture.start(true);
   admin = await fixture.login();
   await fixture.registerFleet(admin);
+  const obsoleteRequest = await request<{code: string}>('/orders', { key: randomUUID(), status: 409, body: {
+    customer, items: [{ ...units[0], price: testPrice }], deliveryAddress: testStores[0].destination,
+    deliveryMode: 'TURBO', paymentMethod: 'CASH_ON_DELIVERY', requestDeliveryReview: true, reviewRequestToken: 'obsolete',
+  } });
+  assert.equal(obsoleteRequest.code, 'QUOTE_CHANGED');
+  assert.deepEqual(await request<Order[]>('/orders', { token: admin }), []);
+  await assertInventory();
   for (const { destination, id } of testStores) {
     for (const mode of modes) {
       const quoteInput = { destination, items: units, requestedMode: mode };
@@ -215,7 +222,7 @@ try {
   assert.equal(collected.source, 'PHYSICAL_PICKUP');
   assert.ok(collected.startedAt && collected.dueAt);
   assert.equal(collected.startedAt, collected.stages.pickedUpAt);
-  assert.equal(Date.parse(collected.dueAt) - Date.parse(collected.startedAt), 35 * 60_000);
+  assert.equal(Date.parse(collected.dueAt) - Date.parse(collected.startedAt), expectedTripMs(approved));
   await pickup();
   assert.equal((await getTracking()).timing.startedAt, collected.startedAt);
   await own.stop();
@@ -224,7 +231,7 @@ try {
   assert.equal(afterRestart.timing.startedAt, collected.startedAt);
   assert.equal(afterRestart.timing.dueAt, collected.dueAt);
   own.verifyNoEgress();
-  console.log('PASS checkout con flota propia y reloj de 35 minutos desde la recogida, conservado tras reintento y reinicio.');
+  console.log('PASS checkout con flota propia y reloj del trayecto cotizado desde la recogida, conservado tras reintento y reinicio.');
 } finally {
   await own.dispose();
 }

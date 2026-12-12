@@ -56,7 +56,7 @@ const point: GPSTelemetry = {
 };
 const fixture = { order: fixtureOrder, store, run, telemetry: point, now, simulation: false, maxAgeSeconds: 30 };
 
-test('Turbo uses a persisted physical pickup and a fixed 35 minutes, including overdue and completed trips', () => {
+test('Historical Turbo orders without a trip estimate preserve their original 35-minute deadline', () => {
   const pickup = run.pickedUpAt!;
   const due = pickup + 35 * 60_000;
   const first = buildCustomerTracking(fixture);
@@ -102,6 +102,35 @@ test('confirmation, preparation, ready and assignment do not start Turbo, nor do
   const legacy = { ...fixtureOrder, timestamps: { confirmedAt: iso(confirmed) } };
   assert.equal(buildCustomerTracking({ ...fixture, order: legacy }).timing.startedAt, iso(run.pickedUpAt!));
   assert.equal(buildCustomerTracking({ ...fixture, order: legacy, run: { ...run, id: 'other' } }).timing.startedAt, null);
+});
+
+test('Kennedy starts Turbo at pickup and uses the trip duration saved for the address', () => {
+  const order = { ...fixtureOrder, kennedyCheckoutInvite: 'fixture', deliveryQuoteSnapshot: {
+    ...fixtureOrder.deliveryQuoteSnapshot!, afterPickupSeconds: 600,
+  } };
+  const pickup = run.pickedUpAt!;
+  const clock = buildCustomerTracking({ ...fixture, order });
+  assert.equal(clock.timing.startedAt, iso(pickup));
+  assert.equal(clock.timing.dueAt, iso(pickup + 600_000));
+  assert.equal(clock.estimatedMinutes, 10);
+  const withoutQuote = buildCustomerTracking({ ...fixture, order: { ...order, deliveryQuoteSnapshot: undefined } });
+  assert.equal(withoutQuote.timing.startedAt, iso(pickup));
+  assert.equal(withoutQuote.timing.dueAt, null);
+  assert.equal(withoutQuote.estimatedMinutes, undefined);
+});
+
+test('Turbo usa el trayecto de cada dirección sin depender de la invitación de Kennedy', () => {
+  for (const seconds of [600, 930]) {
+    const order = { ...fixtureOrder, deliveryQuoteSnapshot: { ...fixtureOrder.deliveryQuoteSnapshot!, afterPickupSeconds: seconds } };
+    const clock = buildCustomerTracking({ ...fixture, order });
+    assert.equal(clock.timing.dueAt, iso(run.pickedUpAt! + seconds * 1000));
+    assert.equal(clock.estimatedMinutes, Math.ceil(seconds / 60));
+  }
+  for (const invalid of [{ afterPickupSeconds: 0 }, { afterPickupSeconds: 2200 },
+    { afterPickupSeconds: 600, assignedStoreId: 'otra-sede' }]) {
+    const order = { ...fixtureOrder, deliveryQuoteSnapshot: { ...fixtureOrder.deliveryQuoteSnapshot!, ...invalid } };
+    assert.equal(buildCustomerTracking({ ...fixture, order }).timing.dueAt, null);
+  }
 });
 
 test('a legacy or pending order cannot borrow unverified start and countdown values', () => {

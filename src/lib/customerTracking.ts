@@ -61,8 +61,15 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
   if (order.deliveryReview?.status === 'PENDING' || tracked.fulfillmentStatus === 'PENDIENTE_CONFIRMACION') return timing;
   if (order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO') {
     if (selected && stages.pickedUpAt && ['EN_CAMINO', 'CON_INCIDENCIA', 'ENTREGADO', 'CANCELADO'].includes(tracked.fulfillmentStatus)) {
+      const quote = order.deliveryQuoteSnapshot;
+      const quotedSeconds = quote?.afterPickupSeconds;
+      const verifiedTrip = !!quote?.quoteId && quote.assignedStoreId === order.storeId && typeof quotedSeconds === 'number' &&
+        Number.isFinite(quotedSeconds) && quotedSeconds > 0 && quotedSeconds <= TURBO_PICKUP_MINUTES * 60;
+      // Preserve the original deadline only for legacy orders without a trip estimate.
+      const legacy = quotedSeconds === undefined && !order.kennedyCheckoutInvite && matchingRun?.external?.providerId !== 'rappi-cargo';
+      const tripSeconds = verifiedTrip ? quotedSeconds : legacy ? TURBO_PICKUP_MINUTES * 60 : null;
       timing.startedAt = stages.pickedUpAt;
-      timing.dueAt = new Date(Date.parse(stages.pickedUpAt) + TURBO_PICKUP_MINUTES * 60_000).toISOString();
+      timing.dueAt = tripSeconds === null ? null : new Date(Date.parse(stages.pickedUpAt) + tripSeconds * 1000).toISOString();
       timing.source = 'PHYSICAL_PICKUP';
     }
   } else {
@@ -183,6 +190,7 @@ export function buildCustomerTracking({
     isSplitOrder, shipmentCount: order.childShipments?.length || order.shipmentCount || 1,
     childShipments: order.childShipments?.map(({ shipmentId, shipmentIndex, fulfillmentStatus }) =>
       ({ shipmentId, shipmentIndex, fulfillmentStatus })),
-    estimatedMinutes: timing.source === 'PHYSICAL_PICKUP' ? TURBO_PICKUP_MINUTES : undefined,
+    estimatedMinutes: timing.source === 'PHYSICAL_PICKUP' && timing.dueAt && timing.startedAt
+      ? Math.ceil((Date.parse(timing.dueAt) - Date.parse(timing.startedAt)) / 60_000) : undefined,
   };
 }

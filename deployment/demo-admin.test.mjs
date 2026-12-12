@@ -331,7 +331,10 @@ async function verifyUnifiedNoChargeCheckout() {
   assert.equal(tracking.locationStatus, 'LIVE');
   assert.ok(tracking.telemetry && tracking.timing.dueAt);
   assert.equal(tracking.timing.source, 'PHYSICAL_PICKUP');
-  assert.equal(Date.parse(tracking.timing.dueAt) - Date.parse(tracking.timing.startedAt), 35 * 60_000);
+  const eta = quote.etaComponents;
+  assert.ok(eta);
+  assert.equal(Date.parse(tracking.timing.dueAt) - Date.parse(tracking.timing.startedAt),
+    (eta.roadTravelSeconds + eta.customerHandoffSeconds + eta.operationalBufferSeconds) * 1000);
   assert.deepEqual(tracking.dispatches.map(row => row.cashToCollect), [0]);
   assert.deepEqual((await admin('/sales?storeId=HUB_SUBA', { token: suba })).summary, baseline.summary);
   assert.deepEqual(await inventory(suba), after);

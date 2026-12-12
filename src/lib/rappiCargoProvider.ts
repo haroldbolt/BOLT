@@ -14,7 +14,7 @@ class CargoRequestNotSent extends Error {}
 
 export interface RappiCargoSite {
   pickingPointId: number | string;
-  vehicleType: 'BIKE' | 'CAR';
+  vehicleType: 'BIKE';
   vehicle: TransportVehicle;
 }
 
@@ -164,7 +164,7 @@ export class RappiCargoProvider implements DispatchProvider {
     return this.supports(storeId, mode, cashCOP) ? structuredClone(this.config.sites[storeId].vehicle) : undefined;
   }
 
-  private async post(endpoint: CargoEndpoint, dispatchId: string, payload: Json, okStatus: number): Promise<Json> {
+  private async post(endpoint: CargoEndpoint, dispatchId: string, payload: Json, ...okStatuses: number[]): Promise<Json> {
     let slot: ReturnType<ReturnType<typeof providerQuota>['take']>;
     try { slot = this.#quotas[endpoint].take([dispatchId]); }
     catch { throw new CargoRequestNotSent('Cupo de Cargo sin verificar.'); }
@@ -177,7 +177,7 @@ export class RappiCargoProvider implements DispatchProvider {
         signal: AbortSignal.timeout(TIMEOUT_MS),
         redirect: 'error',
       });
-      if (response.status !== okStatus) throw Error('Cargo respondió HTTP ' + response.status);
+      if (!okStatuses.includes(response.status)) throw Error('Cargo respondió HTTP ' + response.status);
       const body: unknown = await response.json().catch(() => null);
       if (!isJson(body)) throw Error('Cargo devolvió un formato inesperado.');
       return body;
@@ -231,10 +231,12 @@ export class RappiCargoProvider implements DispatchProvider {
     const site = this.config.sites[input.storeId];
     const payload = this.orderData(site, input.cashCOP, input.shipment);
     if (!payload) return null;
-    const result = await this.post('order-validate', input.dispatchId, payload, 201);
+    const result = await this.post('order-validate', input.dispatchId, payload, 200, 201);
     const minutes = result.eta_for_immediate_delivery;
     const distance = result.trip_distance;
-    if (result.active !== true || result.service_delivery !== 'IMMEDIATE_DELIVERY' ||
+    const offered = result.service_delivery;
+    const immediate = offered === 'IMMEDIATE_DELIVERY' || (Array.isArray(offered) && offered.includes('IMMEDIATE_DELIVERY'));
+    if (result.active !== true || !immediate ||
         typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0 ||
         typeof distance !== 'number' || !Number.isFinite(distance) || distance < 0 ||
         !positiveMoney(result.estimated_price) ||

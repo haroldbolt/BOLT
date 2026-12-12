@@ -42,6 +42,20 @@ test('marca real sin logo de Shopify conserva acceso textual y conteo',()=>{
   const html=renderToStaticMarkup(<BrandButton entry={entries[0]} onSelect={()=>{}}/>);
   assert.match(html,/Ver productos de Marca Nueva/);assert.ok(!html.includes('<img'));
 });
+test('la marca y las colecciones por etiqueta conservan los mismos productos visibles',()=>{
+  const products = [
+    product('a','Marca Nueva',{tags:['Casa Animal Lovers','ALIMENTOS']}),
+    product('b','MÁRCA NUEVA',{tags:['Casa Animal Lovers']}),
+    product('c','Acana',{tags:['casa-animal-lovers','alimentos']}),
+    product('d','Marca Nueva',{tags:['casa-animal-lovers','alimentos'],bodegaIds:['HUB_ALAMOS']}),
+  ];
+  const entries = catalogBrands(products, suba);
+  assert.equal(entries.find(entry => entry.name === 'Animal Lovers')?.count, 2);
+  assert.equal(entries.find(entry => entry.id === 'catalog-marcanueva')?.count, 2);
+  assert.equal(entries.find(entry => entry.name === 'ACANA')?.count, 1);
+  const visible = customerCatalog(products, suba);
+  for (const entry of entries) assert.equal(entry.count, visible.filter(p => matchesBrand(p, entry)).length);
+});
 test('directorio muestra logos completos, botones accesibles y carga progresiva',()=>{
   const html=renderToStaticMarkup(<BrandsView entries={catalogBrands([product('1','Acana')])} onSelect={()=>{}}/>);
   for(const expected of ['Logo de ACANA','object-contain','loading="lazy"','type="button"','Busca tu marca','grid-cols-2','lg:grid-cols-5'])assert.ok(html.includes(expected),expected);

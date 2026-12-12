@@ -7,7 +7,7 @@ import type { DeliveryQuote } from '../lib/deliveryService';
 import type { Order } from '../types';
 import type { CustomerTracking } from '../types/customerTracking';
 import type { DispatchRun } from '../types/dispatch';
-import { createThreeStoreCashFixture, testPrice, testSku, testStores } from './threeStoreCashFixture';
+import { createThreeStoreCashFixture, expectedTripMs, testPrice, testSku, testStores } from './threeStoreCashFixture';
 
 const secret = randomBytes(32).toString('hex');
 const webPush = { ...generateVAPIDKeys(), subject: 'mailto:prueba@rdi.invalid' };
@@ -124,7 +124,7 @@ try {
   const clocked = await tracking();
   assert.equal(clocked.status, 'EN_CAMINO');
   assert.equal(clocked.timing.startedAt, pickupAt);
-  assert.equal(Date.parse(clocked.timing.dueAt!) - Date.parse(pickupAt), 35 * 60_000);
+  assert.equal(Date.parse(clocked.timing.dueAt!) - Date.parse(pickupAt), expectedTripMs(quote));
   assert.equal((await adminOrder()).timing?.startedAt, pickupAt);
   const pin = clocked.secretDeliveryCode;
   assert.ok(pin);

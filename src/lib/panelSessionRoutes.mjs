@@ -25,7 +25,7 @@ export function panelAllowsApi(panel, path, staffOrder = false) {
   if ([v1+'health',v1+'session-policy',v1+'stores'].includes(path)) return true;
   if (panel === 'staff') return privateActorRoute(path, panel) || (staffOrder && orderApi(path)) || under(path, v1+'catalog');
   if (panel === 'driver') return privateActorRoute(path, panel);
-  return path === rappiCargoWebhookPath || customerApi(path) || (!staffOrder && guestCookieRoute(path)) ||
+  return path === v1 + 'kennedy-checkout' || path === rappiCargoWebhookPath || customerApi(path) || (!staffOrder && guestCookieRoute(path)) ||
     ['catalog', 'delivery', 'geocode', 'simulation'].some(group => under(path, v1 + group));
 }
 

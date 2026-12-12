@@ -32,10 +32,21 @@ for (const store of stores) {
     const props = { isOpen: true, onClose() {}, currentStore: null, cartItems: cart, deliveryQuote: quote,
       customerAddress: store.destination.address, customerCoordinates: store.destination.coordinates,
       onOrderSuccess() {}, selectedMode: mode, selectedScheduledWindow: slot };
-    const view = render(<CheckoutModal {...props} demoCashReview />);
+    // The HTTP handler adds a token only after validating a complete quote.
+    const pending = render(<CheckoutModal {...props} demoCashReview />);
+    assert.match(pending, /<button type="submit"[^>]* disabled=""/);
+    const confirmed = { ...quote, confirmationToken: 'fixture-cash-quote' };
+    const view = render(<CheckoutModal {...props} deliveryQuote={confirmed} demoCashReview />);
     assert.ok(view.includes('Recaudo $0') && view.includes('Total de prueba:'));
     assert.ok(view.includes('checkout@rdi.invalid') && view.includes(store.destination.address));
-    assert.ok(view.includes('Efectivo contra entrega') && view.includes('PSE') && view.includes('No disponible'));
+    assert.ok(view.includes('Efectivo contra entrega'));
+    const paymentOptions = view.match(/<input[^>]*name="paymentMethod"[^>]*>/g) ?? [];
+    assert.equal(paymentOptions.length, 1);
+    assert.match(paymentOptions[0], /value="CASH_ON_DELIVERY"/);
+    assert.match(paymentOptions[0], /checked=""/);
+    assert.doesNotMatch(view, /PSE|Bancolombia|Enviar solicitud/);
+    assert.match(view, /<button type="submit"[^>]*><span>Confirmar pedido<\/span>/);
+    assert.doesNotMatch(view, /<button type="submit"[^>]* disabled=""/);
     assert.ok(view.includes('Entrega Turbo') && view.includes('Envío Programado'));
     const regular = render(<CheckoutModal {...props} />);
     assert.ok(!regular.includes('checkout@rdi.invalid') && !regular.includes('Recaudo $0'));
