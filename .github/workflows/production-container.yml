@@ -49,6 +49,10 @@ jobs:
         run: npm run test:r4
       - name: Sesiones privadas de Cliente, Admin, Conductor e invitados
         run: npm run test:r5
+      - name: Verificar los paquetes instalables y las rutas de cada app
+        run: |
+          node deployment/appdeploy-package.test.mjs
+          node --test deployment/pwa-railway.test.mjs
       - name: Ensayo de disponibilidad, seguridad y recuperación con receptores aislados
         run: npm run test:r6
       - name: Checkout en móvil y escritorio con una instalación temporal por caso

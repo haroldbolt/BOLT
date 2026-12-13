@@ -4,8 +4,15 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const standaloneClient = process.env.VITE_BOLT_STANDALONE_CLIENT === '1';
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), {
+      name: 'bolt-standalone-client',
+      transformIndexHtml: {
+        order: 'pre',
+        handler: html => standaloneClient ? html.replace('src="/src/main.tsx"', 'src="/src/cliente.tsx"') : html,
+      },
+    }],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -17,6 +24,7 @@ export default defineConfig(() => {
         input: {
           index: path.resolve(__dirname, 'index.html'),
           boltAdmin: path.resolve(__dirname, 'admin/nuevo/index.html'),
+          boltDriver: path.resolve(__dirname, 'conductor.html'),
         },
       },
     },

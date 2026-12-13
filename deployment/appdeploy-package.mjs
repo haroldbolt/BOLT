@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
 import { loadEnv } from 'vite';
 import { assertPublicBuild } from '../scripts/assert-public-build.mjs';
 
@@ -59,6 +60,11 @@ const customerPages = [
   '/legal/privacidad',
   '/legal/eliminacion',
 ];
+const roles = {
+  cliente: { name: 'BOLT Cliente', color: '#DC2626', description: 'Compra en BOLT en Álamos, Kennedy y Suba.', html: 'index.html', pages: customerPages },
+  admin: { name: 'BOLT Admin', color: '#151c2d', description: 'Administra pedidos, inventario y despachos de BOLT.', html: 'admin/nuevo/index.html', pages: ['/admin/nuevo'] },
+  conductor: { name: 'BOLT Conductor', color: '#0F766E', description: 'Consulta y actualiza las entregas que te asigna BOLT.', html: 'conductor.html', pages: ['/conductor'] },
+};
 
 assert.ok(output, 'Uso: VITE_BOLT_API_ORIGIN=https://api.ejemplo.com node deployment/appdeploy-package.mjs <directorio-nuevo>');
 assert.equal(apiOrigin.protocol, 'https:', 'El origen compartido de BOLT debe usar HTTPS.');
@@ -79,6 +85,29 @@ function json(base, filename, value) {
 }
 
 function roleTests(role) {
+  if (role === 'conductor') return [{
+    name: 'Ingresar a BOLT Conductor desde el celular',
+    viewport: 'mobile',
+    sanity: true,
+    covers: ['acceso de conductor', 'validación del formulario'],
+    description: 'Verifica que la portada requiere una cuenta de conductor.',
+    steps: ['Abre la portada de Conductor.', 'Intenta enviar el formulario vacío.'],
+    expected: 'El formulario exige credenciales y mantiene las entregas privadas.',
+  }, {
+    name: 'Recargar el acceso de Conductor',
+    viewport: 'mobile',
+    covers: ['enlace directo', 'recarga'],
+    description: 'Comprueba que el acceso directo conserva la misma interfaz.',
+    steps: ['Visita /conductor y recarga la página.', 'Comprueba el título BOLT Conductor.'],
+    expected: 'Se mantiene el formulario de BOLT Conductor.',
+  }, {
+    name: 'Consultar las rutas privadas de los otros paneles',
+    viewport: 'desktop',
+    covers: ['separación de aplicaciones', 'acceso de conductor'],
+    description: 'Comprueba que Conductor no ofrece navegación a las interfaces de Cliente y Admin.',
+    steps: ['Abre la portada y revisa los enlaces.', 'Intenta abrir /admin/nuevo/ y /cuenta.'],
+    expected: 'El origen de Conductor no muestra el catálogo ni el panel administrativo.',
+  }];
   return role === 'cliente' ? [{
     name: 'Consultar BOLT Cliente sin enviar un pedido',
     viewport: 'mobile',
@@ -124,15 +153,15 @@ function roleTests(role) {
     ],
     expected: 'Se exige una cuenta administrativa y no se muestran inventarios, ventas ni pedidos privados.',
   }, {
-    name: 'Mantener protegido el acceso de BOLT Conductor',
+    name: 'Mantener separado el acceso de BOLT Conductor',
     viewport: 'mobile',
     covers: ['acceso de conductor', 'separación de permisos', 'recarga de ruta'],
-    description: 'Verifica el acceso independiente de conductor sin iniciar una sesión ni aceptar tareas.',
+    description: 'Verifica que el acceso de conductor tiene su propio origen.',
     steps: [
-      'Visita /conductor en el mismo origen y comprueba el formulario de acceso.',
-      'Recarga la página e intenta enviar el formulario vacío.',
+      'Visita /conductor en el origen de Admin.',
+      'Recarga y comprueba que no aparece el formulario de conductor.',
     ],
-    expected: 'Se mantiene el formulario de BOLT Conductor y exige credenciales antes de mostrar o aceptar un despacho.',
+    expected: 'El origen de Admin no abre el panel de Conductor.',
   }, {
     name: 'Solicitar autenticación en los accesos de sede y modalidad',
     viewport: 'desktop',
@@ -155,23 +184,23 @@ function bundle(html) {
   return { entry: match[1], styles };
 }
 
-function page(title, color, description, clientStartup) {
+function page({ name, color, description }, styles, clientStartup) {
   return `<!doctype html>
-<html lang="es-CO"${clientStartup ? ' data-bolt-surface="cliente"' : ''}>
+<html lang="es-CO"${clientStartup ? ' data-bolt-surface="cliente"' : name === 'BOLT Admin' ? ' data-bolt-surface="admin"' : ''}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    ${title === 'BOLT Admin' ? '<meta name="robots" content="noindex,nofollow" />' : ''}
+    ${clientStartup ? '' : '<meta name="robots" content="noindex,nofollow" />'}
     <meta name="description" content="${description}" />
     <meta name="theme-color" content="${color}" />
-    <title>${title}</title>
+    <title>${name}</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" href="/resources/bolt-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/resources/bolt-180.png" />
-    ${clientStartup ? clientStartup.styles.map(href => `<link rel="stylesheet" href="${href}" />`).join('\n    ') : ''}
+    ${styles.map(href => `<link rel="stylesheet" href="${href}" />`).join('\n    ')}
   </head>
   <body>
-    <div id="root">${clientStartup?.markup ?? ''}</div>
+    <div id="root">${clientStartup ?? ''}</div>
     ${clientStartup ? '<noscript><style>#bolt-startup { display: none !important; }</style><p>Activa JavaScript para abrir BOLT Pets.</p></noscript>' : ''}
     <script type="module" src="/bootstrap.js"></script>
   </body>
@@ -179,30 +208,34 @@ function page(title, color, description, clientStartup) {
 `;
 }
 
-function bootstrap(role, customer, admin) {
-  return `const customer = ${JSON.stringify(customer)};
-const admin = ${JSON.stringify(admin)};
-const pathname = location.pathname;
+function bootstrap(entry, pages) {
+  return `const pathname = location.pathname;
 const canonical = pathname.replace(/(?:\\/index\\.html|\\/)$/, '');
-const conductor = ${role === 'admin'} && canonical === '/conductor';
-const customerPage = ${role === 'cliente'} && ${JSON.stringify(customerPages)}.includes(canonical);
-if ((conductor || customerPage) && canonical !== pathname) {
+if (${JSON.stringify(pages)}.includes(canonical) && canonical !== pathname) {
   history.replaceState(history.state, '', canonical + location.search + location.hash);
 }
-if (conductor) {
-  document.title = 'BOLT Conductor';
-}
-const app = ${role === 'admin' ? 'conductor ? customer : admin' : 'customer'};
-for (const href of ${role === 'cliente' ? '[]' : 'app.styles'}) {
-  const link = document.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = href;
-  document.head.append(link);
-}
-import(/* @vite-ignore */ app.entry).catch(() => {
+import(/* @vite-ignore */ ${JSON.stringify(entry)}).catch(() => {
   document.getElementById('root').textContent = 'No se pudo iniciar BOLT. Recarga la página para volver a intentarlo.';
 });
 `;
+}
+
+function entryAssets(manifest, entry) {
+  const visited = new Set();
+  const assets = new Set();
+  function add(key) {
+    if (visited.has(key)) return;
+    visited.add(key);
+    const module = manifest[key];
+    assert.ok(module, 'Falta una dependencia de Vite para ' + key);
+    for (const asset of [module.file, ...(module.css ?? []), ...(module.assets ?? [])]) {
+      assert.match(asset, /^assets\/[\w.-]+\.(?:js|css)$/, 'El empaquetado requiere que los recursos binarios se publiquen aparte.');
+      assets.add(asset);
+    }
+    for (const dependency of [...module.imports ?? [], ...module.dynamicImports ?? []]) add(dependency);
+  }
+  add(entry);
+  return [...assets].sort();
 }
 
 try {
@@ -210,7 +243,12 @@ try {
   const vite = path.join(root, 'node_modules/vite/bin/vite.js');
   const build = spawnSync(process.execPath, [vite, 'build', '--minify=false', '--outDir', dist, '--emptyOutDir'], {
     cwd: root,
-    env: { ...process.env, VITE_BOLT_API_ORIGIN: apiOrigin.origin, VITE_BOLT_FIRST_PARTY_SESSIONS: process.env.VITE_BOLT_FIRST_PARTY_SESSIONS || '0' },
+    env: {
+      ...process.env,
+      VITE_BOLT_API_ORIGIN: apiOrigin.origin,
+      VITE_BOLT_FIRST_PARTY_SESSIONS: process.env.VITE_BOLT_FIRST_PARTY_SESSIONS || '0',
+      VITE_BOLT_STANDALONE_CLIENT: '1',
+    },
     stdio: 'inherit',
   });
   if (build.error) throw build.error;
@@ -218,28 +256,16 @@ try {
 
   assertPublicBuild(dist, loadEnv('production', root, ''));
 
+  const manifest = JSON.parse(fs.readFileSync(path.join(dist, '.vite/manifest.json'), 'utf8'));
   const clientHtml = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
-  const customer = bundle(clientHtml);
   const startupMarkup = clientHtml.match(/<!-- bolt-client-startup -->([\s\S]+?)<!-- \/bolt-client-startup -->/)?.[1];
   assert.ok(startupMarkup, 'Falta la pantalla de carga de BOLT Cliente.');
-  const admin = bundle(fs.readFileSync(path.join(dist, 'admin/nuevo/index.html'), 'utf8'));
-  // The hashed first level contains the browser bundle, while public assets
-  // include development reference material that must stay outside the package.
-  const assets = fs.readdirSync(path.join(dist, 'assets'), { withFileTypes: true })
-    .filter(item => item.isFile() && /^[\w.-]+\.(?:js|css)$/.test(item.name))
-    .map(item => item.name);
-  assert.ok(assets.length > 0);
-  const originPresent = assets.filter(filename => filename.endsWith('.js'))
-    .some(filename => fs.readFileSync(path.join(dist, 'assets', filename), 'utf8').includes(apiOrigin.origin));
-  assert.ok(originPresent, 'El bundle no contiene el origen compartido de la API de BOLT.');
 
-  for (const role of ['cliente', 'admin']) {
+  for (const [role, config] of Object.entries(roles)) {
     const dest = path.join(staged, role);
-    const name = role === 'cliente' ? 'BOLT Cliente' : 'BOLT Admin';
-    const color = role === 'cliente' ? '#DC2626' : '#151c2d';
-    const description = role === 'cliente'
-      ? 'Compra en BOLT en Álamos, Kennedy y Suba.'
-      : 'Panel de operación, despachos y acceso de conductores de BOLT.';
+    const { name, color, description, pages } = config;
+    const { entry, styles } = bundle(fs.readFileSync(path.join(dist, config.html), 'utf8'));
+    const assets = entryAssets(manifest, config.html);
     const files = [];
     function source(filename, content, template) {
       const serialized = typeof content === 'string' ? content : JSON.stringify(content, null, 2) + '\n';
@@ -248,10 +274,9 @@ try {
         : { filename, content: serialized, encoding: 'utf-8' });
       write(dest, filename, serialized);
     }
-    const html = page(name, color, description, role === 'cliente' ? { markup: startupMarkup, styles: customer.styles } : undefined);
+    const html = page(config, styles, role === 'cliente' ? startupMarkup : undefined);
     source('index.html', html, templateIndex);
     // Directory pages also work on static hosts that do not rewrite named URLs.
-    const pages = role === 'admin' ? ['/admin/nuevo', '/conductor'] : customerPages;
     for (const route of pages) source('public' + route + '/index.html', html);
     source('package.json', {
       name: 'bolt-' + role,
@@ -262,9 +287,9 @@ try {
       devDependencies: { vite: '^8.0.0', esbuild: '0.28.2' },
     }, templatePackage);
     source('vite.config.mjs', fs.readFileSync(path.join(root, 'deployment/appdeploy-vite.config.mjs'), 'utf8'));
-    source('public/bootstrap.js', bootstrap(role, customer, admin));
+    source('public/bootstrap.js', bootstrap(entry, pages));
     source('public/manifest.webmanifest', {
-      id: '/',
+      id: '/bolt-' + role,
       name,
       short_name: name,
       description,
@@ -282,10 +307,15 @@ try {
       })),
     });
     source('tests/tests.json', roleTests(role));
-    for (const filename of assets.sort()) {
-      const asset = fs.readFileSync(path.join(dist, 'assets', filename), 'utf8');
-      source('public/assets/' + filename, asset
+    const assetContents = assets.map(filename => fs.readFileSync(path.join(dist, filename), 'utf8'));
+    assert.ok(assetContents.some(asset => asset.includes(apiOrigin.origin)), 'Falta el origen compartido de la API en ' + name);
+    for (const [index, filename] of assets.entries()) {
+      source('public/' + filename, assetContents[index]
         .replaceAll('/' + logo, '/resources/bolt-logo.jpg')
+        .replaceAll('/icons/bolt-192.png', '/resources/bolt-192.png'));
+    }
+    if (role === 'cliente') {
+      source('public/delivery-push-worker.js', fs.readFileSync(path.join(dist, 'delivery-push-worker.js'), 'utf8')
         .replaceAll('/icons/bolt-192.png', '/resources/bolt-192.png'));
     }
     const resources = [
@@ -293,7 +323,12 @@ try {
       { target_path: 'public/resources/bolt-logo.jpg', accept: 'image/jpeg' },
     ];
     for (const size of iconSizes) {
-      write(dest, 'public/resources/bolt-' + size + '.png', fs.readFileSync(path.join(root, 'public/icons/bolt-' + size + '.png')));
+      const brand = path.join(root, 'public/icons/bolt-' + size + '.png');
+      const inset = Math.round(size * 0.65);
+      const icon = role === 'cliente' ? fs.readFileSync(brand) : await sharp({
+        create: { width: size, height: size, channels: 3, background: color },
+      }).composite([{ input: await sharp(brand).resize(inset).png().toBuffer(), gravity: 'centre' }]).png().toBuffer();
+      write(dest, 'public/resources/bolt-' + size + '.png', icon);
     }
     write(dest, 'public/resources/bolt-logo.jpg', fs.readFileSync(path.join(root, 'public', logo)));
     json(staged, role + '.resources.json', { resources });
@@ -311,7 +346,7 @@ try {
     });
   }
   fs.renameSync(staged, output);
-  console.log('Paquetes independientes de BOLT Cliente y BOLT Admin, con API ' + apiOrigin.origin + ', en ' + output);
+  console.log('Paquetes independientes de BOLT Cliente, Admin y Conductor, con API ' + apiOrigin.origin + ', en ' + output);
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
   fs.rmSync(staged, { recursive: true, force: true });
