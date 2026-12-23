@@ -95,15 +95,24 @@ export function presentationChip(product:Product,id?:string):{label:string;detai
     }
     return quantityLabel(value);
   };
-  const labelFor = (option: ProductPresentation) => verifiedPresentationLabel(product, option)
-    ?? catalogLabel(rawFor(option));
+  const labelFor = (option: ProductPresentation) => {
+    if(option.catalogReference?.unitLabel) return '1 unidad';
+    const verified=verifiedPresentationLabel(product,option);
+    if(verified) return verified;
+    const raw=rawFor(option);
+    const label=catalogLabel(raw);
+    // Preserve explicit ranges and counts. A 4 × 14 g pack must not become 14 g.
+    if(option.catalogReference && (label===pending || /[x×+&]|hasta|comprimidos|piezas/i.test(raw)))
+      return raw || '1 unidad';
+    return label;
+  };
   const label=variant ? labelFor(variant) : catalogLabel(raw);
   if(!variant)return {label};
   const duplicates=variants.filter(v=>labelFor(v)===label);
   if(duplicates.length<2)return {label};
   // Keep real differentiating attributes when quantities alone would look identical.
   const attributes=(value:string)=>value.replace(quantityPattern(),'').replace(packaging,'').replace(/^\s*x\b\s*|\s*\bx\s*$/gi,'').replace(/^[\s/·,;:()×–-]+|[\s/·,;:()×–-]+$/g,'').trim();
-  const detail=attributes(raw);
+  const detail=variant.catalogReference?.unitLabel ? '' : attributes(raw);
   const distinct=detail&&duplicates.filter(v=>attributes(rawFor(v))===detail).length===1;
   if(distinct)return {label,detail};
   const uniqueSku=variant.sku&&duplicates.filter(v=>v.sku===variant.sku).length===1;

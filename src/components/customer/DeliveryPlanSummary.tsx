@@ -5,13 +5,14 @@ import { formatCOP } from '../../lib/formatters';
 export function DeliveryPlanSummary({quote,onRefresh}:{quote?:DeliveryQuote|null;onRefresh?:()=>void}) {
   if(!quote) return <p role="status" className="text-xs text-slate-600">Calculando transporte…</p>;
   if(!quote.transportPlan?.feasible) return <div role="status" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-950"><p>{deliveryStatusMessage(quote)}</p>{onRefresh && <button type="button" onClick={onRefresh} className="min-h-11 font-bold underline">Actualizar disponibilidad</button>}</div>;
-  if (quote.transportPlan.requiresCourierAssignment) {
-    const count = quote.transportPlan.shipments.length;
-    return count > 1 && quote.recommendedMode === 'PROGRAMADO'
-      ? <p className="text-sm text-slate-700">Tu compra se dividirá en {count} entregas.</p>
-      : null;
-  }
+  const count = quote.transportPlan.shipments.length;
+  const splitNotice = count > 1 && <div role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+    <p className="font-bold">Por el peso de tu pedido, lo enviaremos con más de un conductor</p>
+    <p>Un solo pedido en {count} entregas. El envío se calcula una sola vez.</p>
+  </div>;
+  if (quote.transportPlan.requiresCourierAssignment) return splitNotice || null;
   return <section aria-label="Organización de tu compra" className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-slate-800 space-y-2">
+    {splitNotice}
     <p className="font-bold">{quote.transportPlan.message}</p>
     <p>{quote.recommendedMode==='PROGRAMADO'?`Programado · ${quote.transportWindow?.dateLabel || 'Selecciona una franja'} · ${quote.transportWindow?.displayWindowFull || ''}`:'Turbo'} · {quote.warehouse?.customerName || quote.assignedStoreName}</p>
     {quote.turboDividido?.shipments.map((s,i)=><div key={s.shipmentId} className="bg-white rounded-xl p-2">

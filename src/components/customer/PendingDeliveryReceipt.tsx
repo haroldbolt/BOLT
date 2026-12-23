@@ -1,8 +1,7 @@
-import React, { lazy, Suspense } from 'react';
+import { DeliveryMap } from './CargoTrackingView';
+import React from 'react';
 import type {Order} from '../../types';
 import {formatCOP} from '../../lib/formatters';
-
-const DeliveryMap = lazy(() => import('./LiveDeliveryMap').then(({ LiveDeliveryMap }) => ({ default: LiveDeliveryMap })));
 
 export function PendingDeliveryReceipt({order,onBack,onViewSummary,onRefresh,onCancel,cancelling,error,embedded=false}:{order:Order;onBack:()=>void;onViewSummary?:()=>void;onRefresh:()=>void;onCancel:()=>void;cancelling:boolean;error:string|null;embedded?:boolean}) {
   const cancelled=order.fulfillmentStatus==='CANCELADO';
@@ -21,9 +20,9 @@ export function PendingDeliveryReceipt({order,onBack,onViewSummary,onRefresh,onC
     <p className="text-sm">Sede: {order.warehouse?.customerName || order.storeName}</p>
     {!cancelled && !simulated && <>
       <p className="break-words text-sm">Dirección de entrega: {order.deliveryAddress.address}</p>
-      {order.deliveryAddress.coordinates && <Suspense fallback={<p role="status" className="text-sm">Cargando mapa de entrega…</p>}>
+      {order.deliveryAddress.coordinates && (
         <DeliveryMap destination={{name:'Tu dirección de entrega', coordinates:order.deliveryAddress.coordinates}} />
-      </Suspense>}
+      )}
     </>}
     <ul className="divide-y">{order.items.map(i=><li key={i.productId} className="py-3"><p className="font-bold">{i.name} · {i.presentation}</p><p className="text-sm">{i.quantity} × {formatCOP(i.price)}</p></li>)}</ul>
     <p className="flex justify-between font-bold"><span>Subtotal de productos</span><span>{formatCOP(order.totals.subtotal)}</span></p>

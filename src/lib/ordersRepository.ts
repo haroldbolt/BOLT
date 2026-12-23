@@ -4,6 +4,7 @@ import { customerMayCancelDelivery } from './orderCancellation';
 import { scheduledPreparationAt } from './customerTrackingTiming';
 import {FulfillmentStorage} from './fulfillmentStorage';
 import { captureDispatchStages } from './dispatchStageWebhook';
+import { allowsCargoPrepaidDelivery, usesCargoDelivery } from './cargoPayment';
 import {newDispatchState, type DispatchState} from '../types/dispatch';
 import { makeWarehouseAssignment } from './warehouseAssignment';
 import { WAREHOUSES } from '../data/warehouseConfig';
@@ -53,7 +54,7 @@ const ROLE_PERMISSIONS: Partial<Record<FulfillmentStatus, string[]>> = {
   LISTO_PARA_DESPACHO: ['BODEGA', 'ALISTADOR', 'DESPACHADOR', 'COORDINADOR', 'ADMINISTRADOR'],
   REPARTIDOR_ASIGNADO: ['BODEGA', 'COORDINADOR', 'ADMINISTRADOR', 'SISTEMA'],
   EN_CAMINO: ['CONDUCTOR', 'BODEGA', 'COORDINADOR', 'ADMINISTRADOR'],
-  ENTREGADO: ['CONDUCTOR', 'BODEGA', 'COORDINADOR', 'ADMINISTRADOR'], // REQUIERE PIN
+  ENTREGADO: ['CONDUCTOR', 'BODEGA', 'COORDINADOR', 'ADMINISTRADOR'],
   CON_INCIDENCIA: ['CONDUCTOR', 'BODEGA', 'COORDINADOR', 'ADMINISTRADOR', 'SISTEMA'],
   CANCELADO: ['CLIENTE', 'BODEGA', 'COORDINADOR', 'ADMINISTRADOR', 'SISTEMA', 'SOPORTE'],
 };
@@ -555,6 +556,7 @@ export class OrdersRepository {
       shipmentId?: string;
       reason?: string;
       deliveryCode?: string;
+      cargoProof?: { dispatchId: string; amount: number; reference: string };
       effectiveAt?: number;
       catalogProducts?: Product[];
       notes?: string;
@@ -566,6 +568,29 @@ export class OrdersRepository {
     }
 
     const { shipmentId, reason, deliveryCode, catalogProducts, notes } = options || {};
+    // A Cargo closure is a separate authenticated transition. Never accept a local PIN
+    // in its place, or trust the absence of a PIN as evidence of payment or delivery.
+    const deliveryVerified = (target: Order | ChildShipment) => {
+      const proof = options?.cargoProof;
+      const run = target.assignmentId ? this.dispatchState.runs[target.assignmentId] : undefined;
+      const ext = run?.external;
+      if (!proof) return !usesCargoDelivery(run) &&
+        !!target.secretDeliveryCode && !!deliveryCode && String(deliveryCode).trim() === target.secretDeliveryCode;
+      if (actor.role !== 'ADMINISTRADOR' || !actor.id || !run || run.orderId !== order.id ||
+          run.id !== proof.dispatchId || run.id !== target.assignmentId || run.shipmentId !== shipmentId ||
+          ('shipmentId' in target && target.parentOrderId !== order.id) ||
+          target.fulfillmentStatus !== 'EN_CAMINO' || run.status !== 'PICKED_UP' || !run.pickedUpAt ||
+          run.driverId || run.transfer || run.releaseRequested || run.providerId !== 'rappi-cargo' ||
+          !ext || ext.simulation || ext.providerId !== 'rappi-cargo' || ext.cancellationPending ||
+          ext.status !== 'ASSIGNED' || ext.providerStage !== 'DELIVERED' || ext.key !== run.id ||
+          ext.reference !== run.id || !ext.cargoOrderId || (!ext.cargoDeliveryMatched && !ext.cargoDeliveredAt) ||
+          run.cashCollected !== 0 ||
+          !Number.isSafeInteger(proof.amount) || proof.amount !== run.cashDue) return false;
+      return order.payment.method === 'CASH_ON_DELIVERY'
+        ? proof.amount > 0 && ext.cashCollectionIndicated !== false &&
+          !!proof.reference.trim() && proof.reference.length <= 100
+        : allowsCargoPrepaidDelivery(order) && proof.amount === 0 && !proof.reference;
+    };
     if(order.deliveryReview?.status==='PENDING' && newStatus!=='PENDIENTE_CONFIRMACION' && newStatus!=='CANCELADO') return {success:false,code:409,error:'Confirma la entrega desde la revisión de solicitudes: requiere cotización física vigente y aceptación del cliente.'};
     if ((newStatus === 'EN_ALISTAMIENTO' || newStatus === 'LISTO_PARA_DESPACHO') &&
       (order.prescriptionReview?.status === 'PENDIENTE_REVISION' || order.prescriptionReview?.status === 'RECHAZADA')) {
@@ -635,12 +660,11 @@ export class OrdersRepository {
         };
       }
 
-      // Si es ENTREGADO, es OBLIGATORIO validar el PIN secreto de 4 dígitos
       if (newStatus === 'ENTREGADO') {
-        if (!deliveryCode || String(deliveryCode).trim() !== child.secretDeliveryCode) {
+        if (!deliveryVerified(child)) {
           return {
             success: false,
-            error: 'Código secreto de entrega inválido. Verifique el código de 4 dígitos proporcionado por el cliente.',
+            error: options?.cargoProof ? 'No se pudo verificar el cierre de Cargo.' : 'Código secreto de entrega inválido. Verifique el código de 4 dígitos proporcionado por el cliente.',
             code: 403,
           };
         }
@@ -790,12 +814,11 @@ export class OrdersRepository {
       };
     }
 
-    // Si es ENTREGADO, validar código secreto de 4 dígitos
     if (newStatus === 'ENTREGADO') {
-      if (!deliveryCode || String(deliveryCode).trim() !== order.secretDeliveryCode) {
+      if (!deliveryVerified(order)) {
         return {
           success: false,
-          error: 'Código secreto de entrega inválido. Verifique los 4 dígitos suministrados por el cliente.',
+          error: options?.cargoProof ? 'No se pudo verificar el cierre de Cargo.' : 'Código secreto de entrega inválido. Verifique los 4 dígitos suministrados por el cliente.',
           code: 403,
         };
       }

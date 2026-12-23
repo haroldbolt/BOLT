@@ -11,7 +11,7 @@ export const BenefitProgressBar: React.FC<BenefitProgressBarProps> = ({
   subtotal,
   threshold,
 }) => {
-  const percentage = Math.min(100, threshold===0?100:Math.round((subtotal / threshold) * 100));
+  const percentage = subtotal >= threshold ? 100 : Math.min(99, Math.floor((subtotal / threshold) * 100));
   const remaining = Math.max(0, threshold - subtotal);
   const isUnlocked = subtotal >= threshold;
 

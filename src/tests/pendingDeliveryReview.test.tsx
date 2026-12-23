@@ -6,7 +6,9 @@ import {renderToStaticMarkup as render} from 'react-dom/server';
 import {CartDrawer} from '../components/customer/CartDrawer';
 import {CheckoutModal} from '../components/customer/CheckoutModal';
 import {PendingDeliveryReceipt} from '../components/customer/PendingDeliveryReceipt';
+import {OfficialCargoTracking} from '../components/customer/OfficialCargoTracking';
 import {OrderConfirmation} from '../components/customer/OrderConfirmation';
+import {OrderHistoryModal} from '../components/customer/OrderHistoryModal';
 import {OrderDeliveryTime} from '../components/customer/OrderDeliveryTime';
 import type {CustomerTrackingTiming} from '../types/customerTracking';
 import {formatCOP} from '../lib/formatters';
@@ -16,6 +18,14 @@ import {INITIAL_STORES} from '../data/seedData';
 import {evaluateDeliveryQuote} from '../lib/deliveryService';
 import {DELIVERY_DATA_UNAVAILABLE,REVIEW_MESSAGE} from '../lib/checkoutReadiness';
 import {pendingDeliveryOrder} from '../lib/pendingDeliveryOrder';
+const official = (url?: string) => render(<OfficialCargoTracking url={url} />);
+assert.equal(official(), '');
+assert.equal(official('https://untrusted.invalid/eta/abcd'), '');
+const trackingFrame = official('https://cargo-tracking.rappi.com.co/eta/' + 'a'.repeat(18));
+assert.doesNotMatch(trackingFrame, /<iframe|aria-pressed/);
+assert.match(trackingFrame, /<a [^>]*rel="noopener noreferrer"[^>]*target="_blank"/);
+assert.match(trackingFrame, /referrerPolicy="no-referrer"/i);
+assert.match(trackingFrame, /Ver en Rappi/);
 const product=fixtureProduct('REVIEW-15KG',15000);delete product.transport;
 const destination={address:'Calle 3 #78-20, Kennedy',coordinates:{lat:4.6365,lng:-74.1448},municipality:'Bogotá',locality:'Kennedy'};
 const quote=evaluateDeliveryQuote({destination,items:[{productId:product.id,quantity:2}]},INITIAL_STORES,[product],[],{config:fixtureConfig(),drivers:fixtureDrivers,orders:[]});
@@ -56,6 +66,23 @@ assert.doesNotMatch(confirmedSummary,/Costo y horario por confirmar/);
 console.log('PASS post-checkout receipt distinguishes confirmed delivery with cash on delivery from an uncharged request.');
 
 const simulatedOrder=getCheckoutPreviewOrder('confirmado');
+const reviewOrder = {
+  ...receipt, ...simulatedOrder, deliveryReview: undefined,
+  fulfillmentStatus: 'EN_CAMINO' as const, cargoStatus: 'PENDIENTE_REVISION' as const,
+};
+const reviewSummary = render(<OrderConfirmation order={reviewOrder} {...actions}/>);
+assert.match(reviewSummary, /Pendiente de revisión/);
+assert.match(reviewSummary, /verificando el cierre de la entrega con Rappi Cargo/);
+assert.match(reviewSummary, /Recaudo por verificar/);
+assert.doesNotMatch(reviewSummary, /Pago contra entrega|Tiempo Turbo|Pedido entregado|Pedido cancelado|Incidencia|aviso directo/i);
+const deliveredSummary = render(<OrderConfirmation order={{...reviewOrder, cargoStatus: 'ENTREGADO'}} {...actions}/>);
+assert.match(deliveredSummary, /Pedido entregado/);
+assert.match(deliveredSummary, /Recaudo por verificar/);
+assert.doesNotMatch(deliveredSummary, /Pago aprobado|Pago contra entrega|aviso directo/i);
+const history = render(<OrderHistoryModal isOpen orders={[reviewOrder]} products={[]} onClose={()=>{}} onReorder={()=>{}} onViewOrderTracking={()=>{}} />);
+assert.match(history, /Pendiente de revisión/);
+assert.match(history, /Ver seguimiento/);
+assert.doesNotMatch(history, /En camino|Con incidencia|Pedir de nuevo|aviso directo/i);
 const simulatedSummary=render(<OrderConfirmation order={{...simulatedOrder,demoCustomerCheckout:true,payment:{...simulatedOrder.payment,cashToCollect:0}}} {...actions}/>);
 assert.match(simulatedSummary,/Pedido de prueba sin cobro/);
 assert.match(simulatedSummary,/Total de prueba/);
@@ -78,6 +105,18 @@ const timing: CustomerTrackingTiming = {
     prepCompletedAt: '2026-11-25T16:10:00.000Z', assignedAt: '2026-11-25T16:20:00.000Z',
     pickedUpAt, deliveredAt: null, cancelledAt: null },
 };
+for (const mode of ['TURBO', 'TURBO_DIVIDIDO', 'PROGRAMADO'] as const) {
+  const reviewing = render(<OrderDeliveryTime mode={mode} status="PENDIENTE_REVISION" timing={timing} now={now} />);
+  assert.equal(reviewing, '');
+}
+const recent = new Date(now).toISOString();
+notifications.notifyTracking({
+  ...buildCustomerTracking({ order: receipt, maxAgeSeconds: 60, simulation: false }),
+  status: 'EN_CAMINO', cargoStatus: 'PENDIENTE_REVISION',
+  timing: { ...timing, stages: { ...timing.stages, prepCompletedAt: recent, pickedUpAt: recent } },
+  cargoMilestones: { arrivedAt: now, deliveredAt: now },
+}, null);
+assert.deepEqual(notifications.getNotifications(), []);
 for (const status of ['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'] as const) {
   const waiting = render(<OrderDeliveryTime mode="TURBO" status={status} timing={timing} now={now} />);
   assert.match(waiting, /Hora estimada de llegada por confirmar/);

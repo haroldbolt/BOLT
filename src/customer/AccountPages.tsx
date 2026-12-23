@@ -23,6 +23,7 @@ import { TURBO_PICKUP_MINUTES } from "../lib/customerTrackingTiming";
 import { ACCOUNT_KEYS } from "./data";
 import { customerRequest, useCustomer } from "./client";
 import { api } from "../lib/api";
+import { deliveryLabels, visibleDeliveryStatus } from '../components/common/fulfillmentLabels';
 import { GUEST_CART_KEY } from "../lib/guestCart";
 import { GUEST_ADDRESSES_KEY } from "../lib/guestAddresses";
 const button =
@@ -740,7 +741,7 @@ function AccountHome({ returnToCheckout }: { returnToCheckout: boolean }) {
               href={`/pedido/${encodeURIComponent(order.id)}`}
             >
               {order.purchaseCode || order.code || order.id} ·{" "}
-              {order.fulfillmentStatus}
+              {deliveryLabels[visibleDeliveryStatus(order)] ?? order.fulfillmentStatus}
             </a>
           ))
         )}

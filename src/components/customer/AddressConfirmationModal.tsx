@@ -6,29 +6,36 @@ import { TERRITORY_OPTIONS } from '../../lib/territoryConfig';
 import { AddressTerritory, validDestinationCoordinates } from '../../lib/addressGeography';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {AddressStreetMap} from './AddressStreetMap';
+import {useGoogleMapsConfig} from './GoogleMapsConfig';
+import {OpenStreetAddressMap} from './OpenStreetAddressMap';
 import { APIProvider, APILoadingStatus, useApiLoadingStatus } from '@vis.gl/react-google-maps';
 import { 
   MapPin, X, CheckCircle2, AlertTriangle,
   Search, ChevronRight, Calendar, Info, Compass, Sparkles, Navigation, Loader2
 } from 'lucide-react';
-import { DeliveryQuote, LatLng, DELIVERY_CONFIG, TURBO_ALLOWED_LOCALITIES } from '../../lib/deliveryService';
+import { DeliveryQuote, LatLng, DELIVERY_CONFIG, TURBO_ALLOWED_LOCALITIES, haversine } from '../../lib/deliveryService';
 import { api, ReverseGeocodeError } from '../../lib/api';
 import type { Store } from '../../types';
 import { DeviceLocationRequest, DeviceLocationError, beginDeviceLocation, type DeviceLocationAttempt, type DeviceLocationFailure } from '../../lib/deviceLocation';
 import { CurrentLocationAction } from './CurrentLocationAction';
 
 type WebMapIssue = 'authorization' | 'quota' | 'unavailable';
-function DeliveryMapAvailability({issue, children}: {issue?:WebMapIssue | null; children:React.ReactNode}) {
+function DeliveryMapAvailability({fallback, children}: {fallback: React.ReactNode; children: React.ReactNode}) {
   const status = useApiLoadingStatus();
-  let message: string;
-  if (issue === 'authorization' || status === APILoadingStatus.AUTH_FAILURE) message = 'Google rechazó el acceso al mapa de esta página.';
-  else if (issue === 'quota') message = 'Se alcanzó el límite de uso del mapa.';
-  else if (issue || status === APILoadingStatus.FAILED) message = 'No se pudo cargar el mapa en este navegador.';
-  else if (status === APILoadingStatus.LOADED) return <>{children}</>;
-  else return <p role="status" className="p-4 text-sm text-slate-600">Cargando el mapa…</p>;
-  return <p role="status" className="p-4 text-sm text-slate-600">{message} Puedes escribir y seleccionar tu dirección.</p>;
+  const [timedOut, setTimedOut] = useState(false);
+  const failed = status === APILoadingStatus.AUTH_FAILURE || status === APILoadingStatus.FAILED;
+  useEffect(() => {
+    if (failed || status === APILoadingStatus.LOADED) return;
+    const timer = window.setTimeout(() => setTimedOut(true), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [failed, status]);
+  if (failed || timedOut) return <>{fallback}</>;
+  if (status === APILoadingStatus.LOADED) return <>{children}</>;
+  return <p role="status" className="p-4 text-sm text-slate-600">Cargando el mapa…</p>;
 }
 type PointSource = 'gps' | 'pin';
+// Match the nearby-plate search radius. Measure from the chosen address, not the last drag.
+const PIN_ADJUSTMENT_METERS = 25;
 
 interface AddressConfirmationModalProps {
   isOpen: boolean;
@@ -96,18 +103,24 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [isReverseGeocoding, setIsReverseGeocoding] = useState(false);
   // A visible marker from the previous address may guide editing, but cannot authorize this draft.
-  const [pointState, setPointState] = useState<'reference' | 'selected' | 'verified'>(
+  const [pointState, setPointState] = useState<'reference' | 'selected' | 'review' | 'verified'>(
     currentAddress?.trim() && validDestinationCoordinates(currentCoordinates) ? 'verified' : 'reference'
   );
   const isAddressSynced = pointState === 'verified';
   const isPreviousPoint = !!destinationPoint && pointState === 'reference';
+  // Only a fresh pin/GPS lookup can enter review. A saved or superseded point never can.
+  const reviewingPoint = pointState === 'review' && !!destinationPoint;
+  const chosenAddressPoint = useRef<LatLng | null>(null);
+  const [suggestion, setSuggestion] = useState<{address:string; fromCadastre:boolean} | null>(null);
+  const differentStreet = !!suggestion && !!addressInput.trim() && addressInput.trim() !== suggestion.address.trim();
+  const needsStreetNumber = reviewingPoint && (addressInput.match(/\d+/g) ?? []).length < 2;
   const [reverseFailure, setReverseFailure] = useState<{source:PointSource; error:ReverseGeocodeError} | null>(null);
   const [geocodeError, setGeocodeError] = useState<string | null>(null);
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [locationErrorKind, setLocationErrorKind] = useState<DeviceLocationFailure | null>(null);
-  const canValidatePoint = !!addressInput.trim() && !!destinationPoint && pointState !== 'reference'
+  const canValidatePoint = !!addressInput.trim() && !needsStreetNumber && !!destinationPoint && pointState !== 'reference'
     && !isGeocoding && !isReverseGeocoding && !isLocating;
   const addressInputRef = useRef<HTMLInputElement>(null);
   const activeLocationAttempt = useRef<DeviceLocationAttempt | null>(null);
@@ -129,7 +142,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
   const debounceTimeoutRef = useRef<any>(null);
   const reverseGeocodeReqSeqRef = useRef<number>(0);
 
-  const apiKey = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY?.trim();
+  const maps = useGoogleMapsConfig();
 
   // Request authoritative quote from backend
   const evaluateAddressQuote = useCallback(async (coords: Partial<LatLng>, addr: string, geo: AddressTerritory = {}) => {
@@ -138,7 +151,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
     if (!addr.trim() || !validDestinationCoordinates(coords)) { setIsEvaluating(false); return; }
     setIsEvaluating(true);
     try {
-      const q = await api.getAddressCoverage({address: addr, details: detailsInput, coordinates: coords, ...geo});
+      const q = await api.getAddressCoverage({...geo, address: addr, details: detailsInput, coordinates: coords});
       if(seq === requestSeq.current) setQuote(q);
     } catch {
       if(seq === requestSeq.current) setGeocodeError('No fue posible validar la entrega con el servidor. Intenta nuevamente.');
@@ -165,6 +178,8 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
       setMunicipalityInput(currentTerritory?.municipality || '');
       setOtherMunicipality(!!currentTerritory?.municipality && !coverageMunicipality(currentTerritory.municipality));
       setAddressCandidates([]);setSearchMessage('');setLocatedAddress('');
+      chosenAddressPoint.current = initialAddr.trim() && validDestinationCoordinates(initialCoords) ? initialCoords : null;
+      setSuggestion(null);
       setDetailsInput(initialDetails);
       setPinCoordinates(initialCoords);
       setPointState(initialAddr.trim() && validDestinationCoordinates(initialCoords) ? 'verified' : 'reference');
@@ -193,34 +208,54 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
    * Mantiene en sincronía el pin, la dirección y la cotización.
    */
   const triggerReverseGeocode = async (newCoords: LatLng, source: PointSource, retry = false) => {
+    const chosen = chosenAddressPoint.current;
+    const adjusting = chosen && (source === 'pin' || retry) && haversine(chosen, newCoords) <= PIN_ADJUSTMENT_METERS;
     if (!retry) {
       detachPhoto();
-      // A previously resolved street belongs to its own point. Keep genuinely typed drafts for manual review.
-      if (isAddressSynced && (destinationPoint?.lat !== newCoords.lat || destinationPoint?.lng !== newCoords.lng)) setAddressInput('');
+      if (!adjusting && (chosen || isAddressSynced || reviewingPoint)) {
+        chosenAddressPoint.current = null;
+        setAddressInput('');
+      }
       setPinCoordinates(newCoords);
     }
     const reqId = ++reverseGeocodeReqSeqRef.current;
     ++requestSeq.current; setQuote(null); setTerritory({});
     setAddressCandidates([]);setSearchMessage('');setLocatedAddress('');
+    setSuggestion(null);
     setReverseFailure(null);setIsReverseGeocoding(true);setIsGeocoding(false);setIsEvaluating(false);setPointState('selected');setGeocodeError(null);
     if(debounceTimeoutRef.current) clearTimeout(debounceTimeoutRef.current);
     try {
       const result = await api.reverseGeocode(newCoords.lat,newCoords.lng);
       if(reqId !== reverseGeocodeReqSeqRef.current) return;
       const city = result.municipality?.trim();
+      const cityKey = (value:string) => coverageMunicipality(value)?.code || normalizeTerritoryString(value);
+      const changedCity = city && municipalityInput.trim() && cityKey(city) !== cityKey(municipalityInput);
       if (city) {
-        const cityKey = (value:string) => coverageMunicipality(value)?.code || normalizeTerritoryString(value);
-        if (municipalityInput.trim() && cityKey(city) !== cityKey(municipalityInput)) {
+        if (changedCity) {
+          chosenAddressPoint.current = null;
+          setAddressInput('');
           setSearchMessage(`El punto está en ${city}. Habías elegido ${municipalityInput}. Revisa la dirección antes de confirmar.`);
         }
         setMunicipalityInput(city);setOtherMunicipality(!coverageMunicipality(city));
       }
+      const fromCadastre = result.source === 'BOGOTA_CADASTRE';
+      if ((fromCadastre && result.approximate) || (adjusting && !changedCity && result.address !== addressInput)) {
+        // Never silently replace a selected address with a nearby building's number.
+        setSuggestion({address:result.address, fromCadastre});
+        setAddressInput(draft => draft.trim() ? draft : result.address);
+        setTerritory({municipality: city, locality: result.locality});
+        setPointState('review');
+        return;
+      }
+      if (!adjusting || changedCity) chosenAddressPoint.current = newCoords;
       setLocatedAddress(result.address);
       setAddressInput(result.address);setTerritory(result);setPointState('verified');
       void evaluateAddressQuote(newCoords,result.address,result);
     } catch (error) {
       if (reqId === reverseGeocodeReqSeqRef.current) {
-        setReverseFailure({source,error:error instanceof ReverseGeocodeError ? error : new ReverseGeocodeError('unavailable')});
+        const failure = error instanceof ReverseGeocodeError ? error : new ReverseGeocodeError('unavailable');
+        setReverseFailure({source,error:failure});
+        setPointState(failure.kind === 'invalid' ? 'reference' : 'review');
       }
     } finally {
       if (reqId === reverseGeocodeReqSeqRef.current) setIsReverseGeocoding(false);
@@ -277,6 +312,8 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
   // Never infer the city from street numbers or automatically select the provider's first hit.
   const searchAddress = (val: string, municipality: string) => {
     cancelDeviceLocation();detachPhoto();setReverseFailure(null);
+    chosenAddressPoint.current = null;
+    setSuggestion(null);
     setAddressInput(val);setMunicipalityInput(municipality);
     setPointState('reference');setQuote(null);setTerritory({});setGeocodeError(null);
     setAddressCandidates([]);setLocatedAddress('');setSearchMessage('');setIsEvaluating(false);
@@ -293,9 +330,27 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
       setIsGeocoding(false);setAddressCandidates(result.candidates);setSearchMessage(result.message);
     },500);
   };
-  const handleAddressInputChange = (val: string) => searchAddress(val,municipalityInput);
+  const handleAddressInputChange = (val: string) => {
+    if (!reviewingPoint) return searchAddress(val,municipalityInput);
+    // This edits the annotation on a fresh pin. Searching for a different point is explicit.
+    cancelDeviceLocation();
+    chosenAddressPoint.current = val.trim() ? destinationPoint : null;
+    setAddressInput(val);
+  };
+  const handleMunicipalityChange = (name: string) => {
+    // After a failed lookup, filling the missing municipality is part of annotating the pin.
+    // Changing an existing municipality still requires selecting the destination again.
+    if (reviewingPoint && reverseFailure && !municipalityInput.trim() && name) {
+      cancelDeviceLocation();
+      setMunicipalityInput(name);
+      setTerritory({municipality: name});
+      return;
+    }
+    searchAddress(chosenAddressPoint.current || reviewingPoint ? '' : addressInput, name);
+  };
   const selectAddressCandidate = (candidate:AddressSearchCandidate) => {
     cancelDeviceLocation();detachPhoto();setReverseFailure(null);++reverseGeocodeReqSeqRef.current;
+    chosenAddressPoint.current = candidate.coordinates;
     if(debounceTimeoutRef.current) clearTimeout(debounceTimeoutRef.current);
     setAddressCandidates([]);setSearchMessage('');setLocatedAddress(candidate.source === 'BOGOTA_CADASTRE'
       ? candidate.formattedAddress + ' · Catastro de Bogotá' : candidate.formattedAddress);
@@ -309,12 +364,16 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
     setReverseFailure(null);cancelDeviceLocation();
     ++reverseGeocodeReqSeqRef.current;
     if(debounceTimeoutRef.current) clearTimeout(debounceTimeoutRef.current);
+    if (reviewingPoint && suggestion?.fromCadastre && suggestion.address === addressInput) setLocatedAddress(addressInput + ' · Catastro de Bogotá');
+    chosenAddressPoint.current = destinationPoint;
+    setSuggestion(null);
     setIsGeocoding(false); setIsReverseGeocoding(false); setPointState('verified'); setGeocodeError(null);
     evaluateAddressQuote(destinationPoint,addressInput,territory);
   };
 
   const handleCoordinateChange = (axis: 'lat' | 'lng', value: string) => {
     detachPhoto();setReverseFailure(null);
+    setSuggestion(null);
     cancelDeviceLocation();
     ++requestSeq.current; ++reverseGeocodeReqSeqRef.current;
     if (debounceTimeoutRef.current) clearTimeout(debounceTimeoutRef.current);
@@ -356,6 +415,12 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
     (!isTurboLocality && !!quote?.availableModes?.scheduled));
 
   if (!isOpen) return null;
+  const mapProps = {
+    point: destinationPoint, stores,
+    label: isPreviousPoint ? 'Punto anterior' : isReverseGeocoding ? 'Consultando…' : 'Ajusta el pin aquí',
+    onSelect: (coords: LatLng) => {cancelDeviceLocation(); void triggerReverseGeocode(coords, 'pin');},
+  };
+  const streetMap = <OpenStreetAddressMap {...mapProps}/>;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 md:p-4 animate-in fade-in">
@@ -403,7 +468,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
           <div className="space-y-1">
             <label htmlFor="delivery-municipality" className="block text-xs font-bold text-slate-700">Municipio de entrega</label>
             <select id="delivery-municipality" aria-label="Municipio de entrega" value={otherMunicipality?'OTHER':(coverageMunicipality(municipalityInput)?.name || '')}
-              onChange={e=>{const other=e.target.value==='OTHER';setOtherMunicipality(other);searchAddress(addressInput,other?'':e.target.value)}}
+              onChange={e=>{const other=e.target.value==='OTHER';setOtherMunicipality(other);handleMunicipalityChange(other?'':e.target.value)}}
               className="min-h-11 w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:border-red-500">
               <option value="">Selecciona el municipio</option>
               {COVERAGE_MUNICIPALITIES.filter(m=>m.active).map(m=><option key={m.code} value={m.name}>{m.name}</option>)}
@@ -472,6 +537,23 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
           </div>
 
           {searchMessage && <p role="status" className="text-xs text-slate-600">{searchMessage}</p>}
+          {reviewingPoint && <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 pt-3 text-xs leading-relaxed text-amber-950">
+            <p role="status">{suggestion ? <>
+              {suggestion.fromCadastre
+                ? <>Placa cercana según <a href="https://datosabiertos.bogota.gov.co/dataset/placa-domiciliaria" target="_blank" rel="noreferrer" className="underline">Catastro de Bogotá</a></>
+                : 'Dirección cercana en el mapa'}
+              {' · '}<strong>{suggestion.address}</strong>. {differentStreet
+                ? <>La sugerencia no coincide con tu dirección. Valida <strong>{addressInput}</strong> si es correcta o cámbiala.</>
+                : 'Revisa la dirección o corrígela antes de validar.'}
+            </> : 'Escribe la dirección exacta de entrega.'} Conservaremos el punto que marcaste.</p>
+            {suggestion && addressInput !== suggestion.address && <button type="button" className="mr-4 min-h-11 font-bold underline"
+              onClick={() => handleAddressInputChange(suggestion.address)}>Usar placa sugerida</button>}
+            {suggestion && <button type="button" className="mr-4 min-h-11 font-bold underline" onClick={enterAddressManually}>Editar dirección</button>}
+            <button type="button" className="min-h-11 font-bold underline" onClick={() => {
+              searchAddress('', municipalityInput);
+              addressInputRef.current?.focus();
+            }}>Buscar otra dirección</button>
+          </div>}
           {addressCandidates.length>0 && <div aria-label="Direcciones encontradas" className="space-y-2">
             {addressCandidates.map(candidate=><button type="button" key={candidate.placeId} onClick={()=>selectAddressCandidate(candidate)} className="min-h-11 w-full text-left rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm hover:border-red-500 focus-visible:ring-2 focus-visible:ring-red-500">
               <span className="block font-semibold">{candidate.formattedAddress}</span><span className="block text-xs text-slate-500">{candidate.municipality}{candidate.locality?` · ${candidate.locality}`:''} · Elegir esta dirección</span>
@@ -498,7 +580,7 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
             <div className="flex gap-2">
               {(['lat','lng'] as const).map(axis=><label key={axis} className="text-xs min-w-0">{axis==='lat'?'Latitud del destino':'Longitud del destino'}<input aria-label={axis==='lat'?'Latitud del destino':'Longitud del destino'} type="number" step="any" value={pinCoordinates[axis] ?? ''} onChange={e=>handleCoordinateChange(axis,e.target.value)} className="w-full border rounded p-2" /></label>)}
             </div>
-            <button onClick={confirmDestinationPoint} disabled={!canValidatePoint} className="text-xs font-bold text-red-700 underline disabled:text-slate-400">Validar este destino</button>
+            {!reviewingPoint && <button onClick={confirmDestinationPoint} disabled={!canValidatePoint} className="text-xs font-bold text-red-700 underline disabled:text-slate-400">Validar este destino</button>}
           </details>
 
           {/* Banner obligatorio de transición a Envío Programado */}
@@ -544,13 +626,12 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
             </div>
 
             <div className="h-56 min-[669px]:h-72 w-full rounded-2xl overflow-hidden border border-slate-200 shadow-inner relative">
-              {apiKey ? <APIProvider apiKey={apiKey}>
-                <DeliveryMapAvailability issue={webMapIssue}>
-                  <AddressStreetMap point={destinationPoint} stores={stores}
-                    label={isPreviousPoint ? 'Punto anterior' : isReverseGeocoding ? 'Consultando…' : 'Ajusta el pin aquí'}
-                    onSelect={coords => {cancelDeviceLocation(); void triggerReverseGeocode(coords, 'pin');}}/>
-                </DeliveryMapAvailability>
-              </APIProvider> : <p role="status" className="p-4 text-sm text-slate-600">El mapa no está configurado en esta versión. Escribe y selecciona tu dirección.</p>}
+              {maps === undefined ? <p role="status" className="p-4 text-sm text-slate-600">Cargando el mapa…</p>
+                : maps && !webMapIssue ? <APIProvider apiKey={maps.apiKey}>
+                  <DeliveryMapAvailability fallback={streetMap}>
+                    <AddressStreetMap {...mapProps} mapId={maps.addressMapId}/>
+                  </DeliveryMapAvailability>
+                </APIProvider> : streetMap}
 
               {/* Requisito 6: Indicadores durante la consulta */}
               {isReverseGeocoding && (
@@ -723,6 +804,10 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Consultando la dirección del punto…
               </span>
+            ) : reviewingPoint ? (
+              <button type="button" className="line-clamp-2 break-words text-left font-bold text-amber-900 underline" onClick={enterAddressManually}>
+                {needsStreetNumber ? 'Escribe la vía y el número de este punto' : (addressInput === suggestion?.address ? 'Revisa la placa aproximada' : 'Revisa la dirección del pin') + ' · ' + addressInput}
+              </button>
             ) : !isAddressSynced && (reverseFailure || geocodeError) ? (
               <span className="text-amber-700 font-bold">Punto pendiente de validar</span>
             ) : isTurbo ? (
@@ -744,8 +829,8 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
               Cancelar
             </button>
             <button
-              onClick={handleConfirm}
-              disabled={!canConfirm}
+              onClick={reviewingPoint ? confirmDestinationPoint : handleConfirm}
+              disabled={reviewingPoint ? !canValidatePoint : !canConfirm}
               className="bg-red-600 hover:bg-red-700 disabled:bg-slate-300 text-white font-black text-sm min-h-11 px-5 py-2.5 rounded-xl shadow-md transition disabled:cursor-not-allowed flex items-center gap-1.5"
             >
               {isLocating ? <span>Obteniendo ubicación…</span> : isReverseGeocoding ? (
@@ -758,6 +843,8 @@ export const AddressConfirmationModal: React.FC<AddressConfirmationModalProps> =
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>Cotizando cobertura...</span>
                 </>
+              ) : reviewingPoint ? (
+                <span>Validar este destino</span>
               ) : !isAddressSynced ? (
                 <span>Esperando dirección...</span>
               ) : (

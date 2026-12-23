@@ -26,7 +26,7 @@ export function cargoNotificationTimes(run?: DispatchRun) {
   const booking = run?.external;
   if (!booking || booking.providerId !== 'rappi-cargo' || booking.simulation || booking.cancellationPending ||
       booking.status === 'CANCELLED' || booking.status === 'REJECTED') return;
-  if (booking.providerStage === 'DELIVERED') return { deliveredAt: booking.updatedAt };
+  if (booking.providerStage === 'DELIVERED') return { deliveredAt: booking.cargoDeliveredAt ?? booking.updatedAt };
   if (booking.providerStage === 'PICKED_UP' && booking.cargoArrivalReportedAt !== undefined) {
     return { arrivedAt: booking.cargoArrivalReportedAt };
   }

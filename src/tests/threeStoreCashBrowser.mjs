@@ -12,7 +12,9 @@ if (captures) await mkdir(captures, { recursive: true });
 const sizes = { movil: { width: 390, height: 844 }, escritorio: { width: 1440, height: 900 } };
 
 async function check(store, mode, profile) {
-  const app = await createThreeStoreCashFixture({ ownFleetOnly: true });
+  const fixturePrice = mode === 'TURBO' ? 59_999 : 60_000;
+  const expectedShipping = mode === 'TURBO' ? 10_000 : 0;
+  const app = await createThreeStoreCashFixture({ ownFleetOnly: true, fixturePrice });
   let context, staffContext;
   let stage = 'inicio';
   try {
@@ -48,11 +50,22 @@ async function check(store, mode, profile) {
       assert.equal(await page.getByText(/BOLT Admin|BOLT Conductor|Administrador de Catálogo/i).count(), 0);
       await account.press('Enter');
     }
+    const capture = async name => {
+      if (captures) await page.screenshot({animations:'disabled',path:path.join(captures,[store.id,mode,profile,name+'.png'].join('-'))});
+    };
+    const search = page.getByRole('searchbox', { name:'Buscar producto o marca' });
+    await search.fill(product.name);
+    await page.getByText(product.name,{exact:true}).first().waitFor();
+    await capture('catalogo');
+    await search.fill('');
     const cart = page.getByRole('button', { name: /Ver carrito/ });
     if (profile === 'movil') await cart.tap();
     else await cart.press('Enter');
     await page.getByRole('dialog', { name: 'Mi carrito' }).waitFor();
-    await page.getByRole('button', { name: 'Continuar con el pedido' }).click();
+    const proceed = page.getByRole('button', { name: 'Continuar con el pedido' });
+    await proceed.waitFor();
+    await capture('carrito');
+    await proceed.click();
     await page.waitForURL('**/checkout');
     await page.getByRole('heading', { name: 'Revisa tu pedido' }).waitFor();
     if (mobileSubaTurbo) {
@@ -84,19 +97,27 @@ async function check(store, mode, profile) {
     assert.equal(await page.getByRole('radio', { name: 'Pagas en efectivo al recibir' }).isChecked(), true);
     assert.equal(await page.getByRole('radio', { name: 'Pagas en efectivo al recibir' }).isEnabled(), true);
     await page.getByText('Próximamente podrás pagar en línea con Wompi.', { exact: true }).waitFor();
+    const deliveryDetails = 'Torre ficticia B, apto 402';
+    if (store.id === 'HUB_SUBA') {
+      await page.getByPlaceholder('Detalles (Apto, Torre, Conjunto)').fill(deliveryDetails);
+      await page.getByRole('button', { name: 'Llamar al llegar' }).click();
+    }
     const zeroTip = page.getByRole('button', { name: '$0', exact: true });
-    await zeroTip.click();
+    await zeroTip.scrollIntoViewIfNeeded();
+    if (fixturePrice < 60_000) {
+      await page.getByText('99%',{exact:true}).waitFor();
+    }
     // Capture the settled choice and compare exactly what the customer sees to the order.
     await zeroTip.evaluate(async button => {
       await Promise.all(button.parentElement.getAnimations({ subtree: true }).map(animation => animation.finished));
     });
     const summary = page.getByText('Total final:', { exact: true }).locator('..');
     const displayedTotal = Number((await summary.innerText()).replace(/[^0-9]/g, ''));
-    assert.ok(displayedTotal > 0);
+    assert.equal(displayedTotal,fixturePrice+expectedShipping);
 
     if (captures) await page.screenshot({ animations: 'disabled', path: path.join(captures, [store.id, mode, profile, 'checkout.png'].join('-')) });
     stage = 'abrir Admin antes de la compra';
-    staffContext = await browser.newContext({ viewport: sizes.escritorio, locale: 'es-CO', serviceWorkers: 'block' });
+    staffContext = await browser.newContext({ viewport: sizes[profile], locale: 'es-CO', serviceWorkers: 'block' });
     await staffContext.route('**/*', route =>
       new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
     const admin = await staffContext.newPage();
@@ -137,6 +158,8 @@ async function check(store, mode, profile) {
     assert.equal(order.payment.method, 'CASH_ON_DELIVERY');
     assert.equal(order.payment.status, 'PENDIENTE');
     assert.equal(order.payment.cashToCollect, displayedTotal);
+    assert.equal(order.totals.shipping,expectedShipping);
+    assert.equal(order.totals.subtotal,fixturePrice);
     assert.equal(order.totals.total, displayedTotal);
     if (mode === 'PROGRAMADO') assert.ok(order.scheduledWindow?.date && order.scheduledWindow?.slotId);
     const row = admin.getByRole('button', { name: 'Ver pedido ' + order.purchaseCode, exact: true });
@@ -146,6 +169,33 @@ async function check(store, mode, profile) {
     assert.equal(await admin.getByRole('combobox', { name: 'Sede activa' }).inputValue(), store.id);
     await row.click();
     await admin.getByRole('heading', { name: order.purchaseCode, exact: true }).waitFor();
+    if (store.id === 'HUB_SUBA') {
+      stage = 'instrucciones del cliente en la sede';
+      assert.equal(order.deliveryAddress.details, deliveryDetails);
+      assert.equal(order.deliveryAddress.porteriaPolicy, 'LLAMAR_AL_LLEGAR');
+      const destination = admin.getByRole('region', { name: 'Detalle del pedido' });
+      assert.ok((await destination.innerText()).includes(deliveryDetails), 'Falta el complemento del destino en Admin');
+    }
+    if (profile === 'movil' && store.id === 'HUB_SUBA' && mode === 'TURBO') {
+      stage = 'desglose del envío en seguimiento y filtros de la sede';
+      const summaryRegion = page.getByRole('region', { name: 'Detalles del pedido' });
+      const shipping = summaryRegion.getByText('Envío', { exact: true }).locator('..');
+      assert.ok(order.totals.shipping > 0 && order.totals.discount === 0);
+      assert.equal(Number((await shipping.innerText()).replace(/[^0-9]/g, '')), order.totals.shipping);
+      const selected = admin.getByRole('region', { name: 'Detalle del pedido' });
+      const search = admin.getByPlaceholder('Buscar por pedido o producto');
+      const filter = admin.getByRole('combobox', { name: 'Estado del pedido' });
+      for (const byText of [true, false]) {
+        if (byText) await search.fill('FICTICIO-SIN-COINCIDENCIAS');
+        else await filter.selectOption('CANCELADO');
+        await admin.getByText('Sin pedidos en esta vista').waitFor();
+        assert.equal(await selected.count(), 0);
+        if (byText) await search.fill('');
+        else await filter.selectOption('all');
+        await row.click();
+        await selected.waitFor();
+      }
+    }
     const clock = page.locator('time[aria-label="Tiempo estimado restante"]');
     assert.equal(await clock.count(), 0);
     stage = 'reserva automática y preparación en la sede';

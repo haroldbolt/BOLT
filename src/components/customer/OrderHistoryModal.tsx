@@ -1,6 +1,7 @@
 import { firstPartySessions } from '../../lib/browserSessionPolicy';
 import { legacyGuestTokens } from '../../lib/guestSessionClient';
 import {ProductImage} from '../common/ProductImage';
+import { deliveryLabels, isDeliveryClosed, visibleDeliveryStatus } from '../common/fulfillmentLabels';
 import { resolveOrderWarehouse } from '../../lib/warehouseAssignment';
 import React, { useState, useMemo, useEffect } from 'react';
 import { 
@@ -47,35 +48,18 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
   }, [isOpen, initialTab]);
 
   // Counts for filters
-  const pendingOrdersCount = orders.filter(
-    o => o.fulfillmentStatus !== 'ENTREGADO' && o.fulfillmentStatus !== 'CANCELADO'
-  ).length;
-
-  const completedOrdersCount = orders.filter(
-    o => o.fulfillmentStatus === 'ENTREGADO'
-  ).length;
-
-  const cancelledOrdersCount = orders.filter(
-    o => o.fulfillmentStatus === 'CANCELADO' || o.fulfillmentStatus === 'CON_INCIDENCIA'
-  ).length;
+  const pendingOrdersCount = orders.filter(o => !isDeliveryClosed(o)).length;
+  const completedOrdersCount = orders.filter(o => visibleDeliveryStatus(o) === 'ENTREGADO').length;
+  const cancelledOrdersCount = orders.filter(o => ['CANCELADO', 'CON_INCIDENCIA'].includes(visibleDeliveryStatus(o))).length;
 
   // Filter and search orders
   const filteredOrders = useMemo(() => {
     return orders.filter(order => {
       // 1. Status Filter
-      if (statusFilter === 'PENDING') {
-        if (order.fulfillmentStatus === 'ENTREGADO' || order.fulfillmentStatus === 'CANCELADO') {
-          return false;
-        }
-      } else if (statusFilter === 'COMPLETED') {
-        if (order.fulfillmentStatus !== 'ENTREGADO') {
-          return false;
-        }
-      } else if (statusFilter === 'CANCELLED') {
-        if (order.fulfillmentStatus !== 'CANCELADO' && order.fulfillmentStatus !== 'CON_INCIDENCIA') {
-          return false;
-        }
-      }
+      const status = visibleDeliveryStatus(order);
+      if (statusFilter === 'PENDING' && isDeliveryClosed(order)) return false;
+      if (statusFilter === 'COMPLETED' && status !== 'ENTREGADO') return false;
+      if (statusFilter === 'CANCELLED' && status !== 'CANCELADO' && status !== 'CON_INCIDENCIA') return false;
 
       // 2. Search Query Filter
       if (searchQuery.trim()) {
@@ -109,6 +93,8 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
 
   const getStatusBadge = (status: string) => {
     switch (status) {
+      case 'PENDIENTE_REVISION':
+        return { text: deliveryLabels.PENDIENTE_REVISION, classes: 'bg-slate-100 text-slate-800 font-bold' };
       case 'EN_CAMINO':
         return {
           text: '⚡ En camino',
@@ -359,7 +345,7 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
               ) : (
                 <div className="space-y-3.5">
                   {filteredOrders.map(order => {
-                    const status = getStatusBadge(order.fulfillmentStatus);
+                    const status = getStatusBadge(visibleDeliveryStatus(order));
                     const isReordered = reorderedOrderId === order.id;
 
                     return (
@@ -435,7 +421,7 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
                           </button>
 
                           {/* Reorder Button */}
-                          <button
+                          {order.cargoStatus !== 'PENDIENTE_REVISION' && <button
                             onClick={() => handleReorderClick(order)}
                             disabled={isReordered}
                             className={`flex-1 font-bold text-xs py-2.5 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition ${
@@ -456,7 +442,7 @@ export const OrderHistoryModal: React.FC<OrderHistoryModalProps> = ({
                                 <span>Pedir de nuevo</span>
                               </>
                             )}
-                          </button>
+                          </button>}
                         </div>
                       </div>
                     );

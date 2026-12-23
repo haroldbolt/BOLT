@@ -4,7 +4,9 @@ import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
 import { INITIAL_ORDERS } from '../data/seedData';
 import type { Order, Product, Store } from '../types';
-import { buildTrackingTiming, cargoDeliveryStatus } from './customerTracking';
+import { buildTrackingTiming, cargoDeliveryStatus, cargoCourierFirstName } from './customerTracking';
+import { visibleDispatchStatus } from './dispatchProviders';
+import { adminShipmentTimes } from './adminShipmentTimes';
 import { scheduledPreparationAt } from './customerTrackingTiming';
 import type { DispatchRun } from '../types/dispatch';
 import { authorizeRecentMfa, staffToken } from './staffMfaRoutes';
@@ -114,15 +116,19 @@ export function boltAdminOrder(order: Order, demoReadOnly = false, getRun?: (id:
     createdAt: order.createdAt,
     fulfillmentStatus: order.fulfillmentStatus,
     cargoStatus: cargoDeliveryStatus(order, undefined, run),
+    ...(order.cargoPackageCheck && { cargoPackageCheck: true }),
+    ...(order.cargoTrialState && { cargoTrialState: order.cargoTrialState }),
     deliveryMode: order.deliveryMode,
     isSplitOrder: order.isSplitOrder,
     timing: buildTrackingTiming(order, undefined, now, run),
+    shipmentTimes: demoReadOnly ? undefined : adminShipmentTimes(order, undefined, run, now),
     childShipments: order.childShipments?.map(child => {
       const run = child.assignmentId ? getRun?.(child.assignmentId) : undefined;
       return {
         shipmentId: child.shipmentId, shipmentIndex: child.shipmentIndex, fulfillmentStatus: child.fulfillmentStatus,
         cargoStatus: cargoDeliveryStatus(order, child, run),
         timing: buildTrackingTiming(order, child, now, run),
+        shipmentTimes: demoReadOnly ? undefined : adminShipmentTimes(order, child, run, now),
         items: child.items.map(({ productId, name, presentation, quantity }) => ({ productId, name, presentation, quantity })),
       };
     }),
@@ -164,6 +170,11 @@ function belongsToStore(product: Product, store: Store) {
     : Object.hasOwn(product.stockByStore, store.id);
 }
 
+function needsDeliveryReview(product:Product) {
+  const t=product.transport;
+  return !t || !(t.weightGrams>0) || !(t.weightGrams+t.packagingGrams<=50_000);
+}
+
 function inventoryItem(product: Product, store: Store | undefined, permissions: {
   demoReadOnly: boolean;
   canEditStock: boolean;
@@ -175,6 +186,8 @@ function inventoryItem(product: Product, store: Store | undefined, permissions: 
   const reserved = store && assignedToStore ? (product.reservedStockByStore[store.id] ?? 0) : 0;
   return {
     ...priceItem(product),
+    deliveryReviewRequired:needsDeliveryReview(product),
+    ...(product.catalogReference && {catalogReference:product.catalogReference}),
     image: product.image,
     ...(permissions.demoReadOnly && { demoReadOnly: true }),
     canEditStock: permissions.canEditStock,
@@ -242,8 +255,11 @@ export function mountBoltAdmin(app: Express, options: Options) {
       ...(options.demo && order.fulfillmentStatus === 'PENDIENTE_CONFIRMACION' &&
         order.deliveryReview?.status === 'PENDING' && isDemoInventoryDeliveryOrder(order) && { canSimulateDelivery: true }),
       ...(run && run.orderId === order.id && { dispatch: {
-        id: run.id, code: run.code, status: run.status, providerId: run.providerId,
-        driverName: run.driverId && order.driver?.id === run.driverId ? order.driver.name : undefined,
+        id: run.id, code: run.code, status: visibleDispatchStatus(run), providerId: run.providerId,
+        ...(!run.external?.simulation && run.external?.providerId === 'rappi-cargo' && run.external.key === run.id &&
+          run.external.reference === run.id && { cargoWebhookReceivedAt: run.external.cargoWebhookReceivedAt }),
+        driverName: run.driverId && order.driver?.id === run.driverId ? order.driver.name
+          : !run.shipmentId && order.deliveryReview?.status !== 'PENDING' && !order.isSplitOrder ? cargoCourierFirstName(run, order) : undefined,
       } }),
     };
   };
@@ -568,7 +584,8 @@ export function mountBoltAdmin(app: Express, options: Options) {
     const products = options.getProducts().filter(product => {
       const visible = scope === 'catalog' ? isCatalogEditProduct(product) || isDemoGalleryProduct(product) : !!store && belongsToStore(product, store) &&
         (isStockProduct(product) || isDemoGalleryProduct(product) || checkoutProductIds.has(product.id));
-      return visible && (!query || normalizeQuery([product.name, product.brand, product.sku, product.presentation].join(' ')).includes(query));
+      if (req.query.deliveryReview==='1' && !needsDeliveryReview(product)) return false;
+      return visible && (!query || normalizeQuery([product.name, product.brand, product.sku, product.presentation, product.variantId].join(' ')).includes(query));
     });
     res.json({ items: products.slice(offset, offset + limit).map(product => inventoryRow(product, actor, store)),
       total: products.length, offset, limit });
@@ -706,7 +723,7 @@ export function mountBoltAdmin(app: Express, options: Options) {
     const limit = Math.max(1, pageParam(req.query.limit, 40, 100));
     const offset = pageParam(req.query.offset, 0, 100000);
     const matches = options.getProducts().filter(product => isCatalogEditProduct(product) &&
-      (!query || normalizeQuery([product.name, product.brand, product.sku, product.presentation].join(' ')).includes(query)));
+      (!query || normalizeQuery([product.name, product.brand, product.sku, product.presentation, product.variantId].join(' ')).includes(query)));
     res.json({ items: matches.slice(offset, offset + limit).map(priceItem), total: matches.length, offset, limit });
   });
 

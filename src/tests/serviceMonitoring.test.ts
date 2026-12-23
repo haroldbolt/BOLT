@@ -107,6 +107,20 @@ test('Cupo máximo por hora incluye intentos fallidos', async () => {
   assert.equal(calls,13);
 });
 
+test('la recuperación de un cierre deja una sola señal técnica sin identificadores ni datos del cliente', () => {
+  const lines: string[] = [];
+  const monitor = createServiceMonitoring({ env:{}, log:line=>lines.push(line) });
+  const event = { id:'privado', dispatchId:'despacho-privado', type:'CARGO_CLOSING_STATE_RECOVERED', detail:'PENDING_REVIEW' };
+  monitor.observeDispatchEvents([]);
+  monitor.observeDispatchEvents([event]);
+  monitor.observeDispatchEvents([event, {...event, id:'otro', detail:'texto-privado'}]);
+  assert.equal(lines.length,1);
+  assert.doesNotMatch(lines[0], /privado/);
+  assert.match(JSON.parse(lines[0]).fingerprint, /^[a-f0-9]{16}$/);
+  assert.equal(JSON.parse(lines[0]).stage,'PENDING_REVIEW');
+  assert.deepEqual(monitor.snapshot().dispatchSignals,{incidents:0,searchesExhausted:0});
+});
+
 test('Solo se anuncian incidencias y búsquedas agotadas añadidas tras el arranque', () => {
   let now = start;
   const lines: string[] = [];
@@ -187,4 +201,16 @@ test('La ráfaga de rechazos de credenciales agrupa solo POST de acceso y avisa 
   assert.deepEqual(notices, [event]);
   assert.deepEqual(logs.map(line => JSON.parse(line)), [{...event, suppressedSinceLast:0}]);
   assert.equal(monitor.snapshot().securitySignals.authRejectionBursts, 1);
+});
+
+test('confirma una sola vez la cancelación conciliada sin exponer el pedido ni los datos del evento', () => {
+  const lines: string[] = [];
+  const monitor = createServiceMonitoring({env:{},log:line=>lines.push(line)});
+  const event = {id:'interno', type:'CARGO_USER_CANCELLED',dispatchId:'prueba-privada',detail:'privado'};
+  monitor.observeDispatchEvents([]);
+  monitor.observeDispatchEvents([event]);
+  monitor.observeDispatchEvents([event]);
+  assert.equal(lines.length,1);
+  assert.match(lines[0], /^\{"event":"cargo_user_cancelled","fingerprint":"[a-f0-9]{16}"\}$/);
+  assert.deepEqual(monitor.snapshot().dispatchSignals,{incidents:0,searchesExhausted:0});
 });

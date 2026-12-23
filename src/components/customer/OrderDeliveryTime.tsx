@@ -2,17 +2,20 @@ import { Clock3 } from 'lucide-react';
 import { formatDeliveryClock, readDeliveryClock } from '../../lib/customerTrackingTiming';
 import { formatDateBogota } from '../../lib/formatters';
 import type { DeliveryMode, FulfillmentStatus, ScheduledDeliveryWindow } from '../../types';
-import type { CustomerTrackingTiming } from '../../types/customerTracking';
+import type { CargoDeliveryStatus, CustomerTrackingTiming } from '../../types/customerTracking';
 
 type Props = {
   mode?: DeliveryMode;
-  status: FulfillmentStatus;
+  status: FulfillmentStatus | CargoDeliveryStatus;
   timing?: CustomerTrackingTiming;
   scheduledWindow?: ScheduledDeliveryWindow;
   now: number;
+  compact?: boolean;
+  standard?: boolean;
 };
 
-export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }: Props) {
+export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now, compact, standard }: Props) {
+  if (status === 'PENDIENTE_REVISION') return null;
   const done = status === 'ENTREGADO';
   const terminal = done || status === 'CANCELADO';
   const active = !terminal && status !== 'CON_INCIDENCIA';
@@ -40,6 +43,26 @@ export function OrderDeliveryTime({ mode, status, timing, scheduledWindow, now }
     (timing.source === 'PHYSICAL_PICKUP' || timing.source === 'SIMULATION');
   const clock = readDeliveryClock(confirmedPickup ? timing : undefined, now,
     terminal ? (done ? timing?.stages.deliveredAt : timing?.stages.cancelledAt) ?? null : undefined);
+
+  // The journey already has a live ETA. A quotation countdown alongside it
+  // would show two different arrival estimates for the same delivery.
+  if (compact && standard && active && clock.elapsedSeconds !== null) {
+    return <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-900">
+      <span className="inline-flex items-center gap-1.5 font-bold"><Clock3 className="size-4" aria-hidden="true" /> Turbo</span>
+      <span>Desde la recogida <time className="font-extrabold tabular-nums" dateTime={`PT${clock.elapsedSeconds}S`}>{formatDeliveryClock(clock.elapsedSeconds)}</time></span>
+      {clock.remainingSeconds !== null && !clock.overdue && <span>Quedan <time className="font-bold tabular-nums" dateTime={`PT${clock.remainingSeconds}S`}>{formatDeliveryClock(clock.remainingSeconds)}</time></span>}
+      {clock.overdue && <span>Pasó el tiempo estimado.</span>}
+    </div>;
+  }
+  if (compact && !standard && active) {
+    if (clock.elapsedSeconds === null) return null;
+    return <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700">
+      <span className="inline-flex items-center gap-1.5 font-bold">
+        <Clock3 className="size-4" aria-hidden="true" /> Turbo
+      </span>
+      <span>Desde la recogida <time className="font-extrabold tabular-nums" dateTime={`PT${clock.elapsedSeconds}S`}>{formatDeliveryClock(clock.elapsedSeconds)}</time></span>
+    </div>;
+  }
 
   return <>
     {active && (clock.remainingSeconds !== null && !clock.overdue ? (

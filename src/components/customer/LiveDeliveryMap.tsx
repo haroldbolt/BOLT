@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useGoogleMapsConfig } from './GoogleMapsConfig';
 import {
   AdvancedMarker, APIProvider, APILoadingStatus, Map, Polyline, useApiLoadingStatus, useMap, useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { Bike, LocateFixed, MapPin, Warehouse } from 'lucide-react';
+import { LocateFixed, MapPin, Navigation, Warehouse } from 'lucide-react';
 
 export type MapPoint = { lat: number; lng: number };
 
@@ -13,6 +15,7 @@ interface Props {
   inTransit?: boolean;
   route?: { coordinates: MapPoint[]; source: 'RECORDED_GPS' } | null;
   schematic?: 'always' | 'fallback';
+  fill?: boolean;
 }
 
 function validPoint(value: MapPoint | null | undefined): value is MapPoint {
@@ -53,15 +56,17 @@ function MapFrame({ origin, destination, courier, route, recenter }: {
 }) {
   const map = useMap();
   const core = useMapsLibrary('core');
-  const lastFrame = useRef<{ map: NonNullable<ReturnType<typeof useMap>>; recenter: number; hasCourier: boolean } | undefined>(undefined);
+  const lastFrame = useRef<{ map: NonNullable<ReturnType<typeof useMap>>; recenter: number; hasCourier: boolean;
+    origin: MapPoint | null; destination: MapPoint | null } | undefined>(undefined);
 
   useEffect(() => {
     if (!map || !core) return;
     const previous = lastFrame.current;
     const explicitRecenter = previous?.recenter !== recenter;
     // Fit once for a new view or newly received GPS. Subsequent samples move only the marker.
-    if (previous?.map === map && !explicitRecenter && (previous.hasCourier || !courier)) return;
-    lastFrame.current = { map, recenter, hasCourier: !!courier };
+    if (previous?.map === map && !explicitRecenter && previous.hasCourier === !!courier
+        && previous.origin === origin && previous.destination === destination) return;
+    lastFrame.current = { map, recenter, hasCourier: !!courier, origin, destination };
 
     const points = [origin, destination, courier, ...(route ?? [])].filter(validPoint);
     if (points.length === 0) return;
@@ -81,15 +86,21 @@ function MapFrame({ origin, destination, courier, route, recenter }: {
 const markerStyle = {
   origin: { icon: Warehouse, background: 'bg-slate-800', chip: 'bg-slate-800' },
   destination: { icon: MapPin, background: 'bg-rose-600', chip: 'bg-rose-600' },
-  courier: { icon: Bike, background: 'bg-emerald-700', chip: 'bg-emerald-700' },
+  courier: { icon: Navigation, background: 'bg-emerald-700', chip: 'bg-emerald-700' },
 } as const;
 
-function DeliveryMarker({ kind, point, title }: { kind: keyof typeof markerStyle; point: MapPoint; title: string }) {
+type MarkerKind = keyof typeof markerStyle;
+
+function MarkerBadge({kind}: {kind: MarkerKind}) {
   const { icon: Icon, background } = markerStyle[kind];
+  return <span className={`grid size-9 place-items-center rounded-full border-2 border-white text-white shadow-md ${background}`}>
+    <Icon size={17} aria-hidden="true" />
+  </span>;
+}
+
+function DeliveryMarker({ kind, point, title }: { kind: MarkerKind; point: MapPoint; title: string }) {
   return <AdvancedMarker position={point} title={title} zIndex={kind === 'courier' ? 3 : kind === 'destination' ? 2 : 1}>
-    <span className={`grid size-9 place-items-center rounded-full border-2 border-white text-white shadow-md ${background}`}>
-      <Icon size={17} aria-hidden="true" />
-    </span>
+    <MarkerBadge kind={kind} />
   </AdvancedMarker>;
 }
 
@@ -132,21 +143,32 @@ function DeliverySchematic({ origin, destination, courier }: {
   </figure>;
 }
 
-function GoogleDeliveryMap({ center, mapId, origin, destination, courier, originName, destinationName, route, failed, onFailure, fallback }: {
-  center: MapPoint;
-  mapId: string;
+type DeliveryPoints = {
+  fill?: boolean;
   origin: MapPoint | null;
   destination: MapPoint | null;
   courier: MapPoint | null;
   originName: string;
   destinationName: string;
   route: MapPoint[] | null;
+};
+
+function GoogleDeliveryMap({ center, mapId, origin, destination, courier, originName, destinationName, route, failed, onFailure, fallback, fill }: DeliveryPoints & {
+  center: MapPoint;
+  mapId: string;
   failed: boolean;
   onFailure: () => void;
   fallback: ReactNode;
 }) {
   const status = useApiLoadingStatus();
   const [recenter, setRecenter] = useState(0);
+  const frame = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!fill || !frame.current || failed || status !== APILoadingStatus.LOADED) return;
+    const observer = new ResizeObserver(() => setRecenter(value => value + 1));
+    observer.observe(frame.current);
+    return () => observer.disconnect();
+  }, [fill, failed, status]);
 
   useEffect(() => {
     if (status !== APILoadingStatus.LOADED && status !== APILoadingStatus.FAILED && status !== APILoadingStatus.AUTH_FAILURE && !failed) {
@@ -160,7 +182,7 @@ function GoogleDeliveryMap({ center, mapId, origin, destination, courier, origin
   }
   if (status !== APILoadingStatus.LOADED) return <MapFallback>Cargando mapa de entrega…</MapFallback>;
 
-  return <div className="relative h-72 bg-slate-50 sm:h-80">
+  return <div ref={frame} className={fill ? 'relative min-h-0 flex-1 bg-slate-50' : 'relative h-72 bg-slate-50 sm:h-80'}>
     <Map className="size-full" defaultCenter={center} defaultZoom={14} mapId={mapId}
       renderingType="RASTER" gestureHandling="cooperative" mapTypeControl={false} streetViewControl={false}
       fullscreenControl={false} keyboardShortcuts zoomControl clickableIcons={false} maxZoom={19}>
@@ -178,20 +200,150 @@ function GoogleDeliveryMap({ center, mapId, origin, destination, courier, origin
   </div>;
 }
 
+const markerKinds = ['origin', 'destination', 'courier'] as const;
+type StreetScene = {
+  map: import('leaflet').Map;
+  L: typeof import('leaflet');
+  hosts: Record<MarkerKind, HTMLElement>;
+};
+
+function OpenStreetDeliveryMap({ origin, destination, courier, originName, destinationName, route, fallback, fill }: DeliveryPoints & { fallback: ReactNode }) {
+  const container = useRef<HTMLDivElement>(null);
+  const [scene, setScene] = useState<StreetScene>();
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [recenter, setRecenter] = useState(0);
+  const lastFrame = useRef<{ scene:StreetScene; recenter:number; origin:MapPoint|null; destination:MapPoint|null; hasCourier:boolean }>(null);
+
+  useEffect(() => {
+    const target = container.current;
+    if (failed || !target) return;
+    let alive = true;
+    let map: StreetScene['map'] | undefined;
+    let timer: number;
+    const fail = () => { if (alive) setFailed(true); };
+    const watch = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(fail, 12_000);
+    };
+    setLoading(true);
+    watch();
+    void import('leaflet').then(L => {
+      if (!alive) return;
+      map = L.map(target, {
+        zoomControl: false, attributionControl: false, zoomAnimation: false,
+        fadeAnimation: false, scrollWheelZoom: false, maxZoom: 19,
+        // Our observer refits the points, even when a sheet changes height
+        // at the same moment as a viewport resize.
+        trackResize: false,
+      });
+      L.control.zoom({ position:'topright', zoomInTitle:'Acercar', zoomOutTitle:'Alejar' }).addTo(map);
+      L.control.attribution({prefix:false}).addTo(map);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, noWrap: true, updateWhenIdle: true, keepBuffer: 1, referrerPolicy: 'strict-origin',
+        attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+      }).on('loading', watch).on('load', () => {
+        if (!alive) return;
+        window.clearTimeout(timer);
+        if (!target.querySelector('img.leaflet-tile-loaded')) return fail();
+        setLoading(false);
+      }).addTo(map);
+      setScene({ map, L, hosts: {
+        origin:document.createElement('div'), destination:document.createElement('div'), courier:document.createElement('div'),
+      } });
+    }).catch(fail);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      map?.remove();
+      setScene(undefined);
+    };
+  }, [failed]);
+
+  useEffect(() => {
+    if (!scene || failed || !container.current) return;
+    const { map, L, hosts } = scene;
+    const points = { origin, destination, courier };
+    const names = { origin:originName, destination:destinationName, courier:'Ubicación actual del repartidor' };
+    const markers = markerKinds.flatMap(kind => {
+      const point = points[kind];
+      return point ? [{ kind, point, host:hosts[kind] }] : [];
+    });
+    const fit = () => {
+      const bounds = L.latLngBounds([...markers.map(m => m.point), ...(route ?? [])]);
+      map.fitBounds(bounds, { padding:[64, Math.min(58, Math.floor(map.getSize().y / 3))], maxZoom:17, animate:false });
+    };
+    const previous = lastFrame.current;
+    if (previous?.scene !== scene || previous.recenter !== recenter || previous.origin !== origin ||
+      previous.destination !== destination || previous.hasCourier !== !!courier) fit();
+    lastFrame.current = { scene, recenter, origin, destination, hasCourier:!!courier };
+    const layers = L.layerGroup().addTo(map);
+    for (const { kind, point, host } of markers) {
+      const label = names[kind];
+      const marker = L.marker(point, {
+        title: label, alt: label, interactive:false, keyboard:false,
+        icon: L.divIcon({html:host, className:'bolt-delivery-' + kind, iconSize:[36,36]}),
+      }).addTo(layers);
+      marker.getElement()?.setAttribute('aria-label', label);
+    }
+    if (route) L.polyline(route, {color:'#1D4ED8', weight:4, opacity:0.88, interactive:false}).addTo(layers);
+
+    // The courier can be at the store or at the door. Separate touching badges, never alter GPS data.
+    const separate = () => {
+      const pins = markers.map(m => ({ ...map.latLngToContainerPoint(m.point), host:m.host }));
+      pins.forEach(p => { p.host.style.transform = ''; });
+      const close = pins.filter(p => pins.some(q => p !== q && Math.hypot(p.x-q.x, p.y-q.y) < 38));
+      const triple = close.length === 3;
+      if (triple) close.sort((a,b) => a.y-b.y).shift()!.host.style.transform = 'translateY(-20px)';
+      close.sort((a,b) => a.x-b.x).forEach((p,i) => {
+        p.host.style.transform = `translate(${i ? 19 : -19}px,${triple ? 19 : 0}px)`;
+      });
+    };
+    separate();
+    map.on('zoomend', separate);
+    const resize = new ResizeObserver(() => {
+      if (map.getSize().x === container.current?.clientWidth && map.getSize().y === container.current?.clientHeight) return;
+      map.invalidateSize({pan:false});
+      fit();
+    });
+    resize.observe(container.current);
+    return () => {
+      resize.disconnect();
+      map.off('zoomend', separate);
+      layers.remove();
+    };
+  }, [scene, origin, destination, courier, route, originName, destinationName, recenter, failed]);
+
+  if (failed) return <>
+    {fallback}
+    <button type="button" onClick={() => setFailed(false)} className="min-h-11 w-full text-sm font-bold text-red-800 underline">
+      Reintentar mapa de calles
+    </button>
+  </>;
+  return <div className={fill ? 'relative isolate min-h-0 flex-1 bg-slate-50' : 'relative isolate h-72 bg-slate-50 sm:h-80'}>
+    <div ref={container} className="isolate size-full" />
+    {scene && markerKinds.map(kind => createPortal(<MarkerBadge kind={kind} />, scene.hosts[kind], kind))}
+    {loading && <span role="status" className="pointer-events-none absolute bottom-6 left-2 rounded-lg bg-white p-2 text-xs text-slate-700">Cargando calles…</span>}
+    <button type="button" onClick={() => setRecenter(n => n+1)} aria-label="Recentrar mapa" title="Recentrar mapa"
+      className="absolute left-2 top-2 grid size-11 place-items-center rounded-xl border border-slate-200 bg-white text-slate-800 shadow-md">
+      <LocateFixed size={19} aria-hidden="true" />
+    </button>
+  </div>;
+}
+
 function MapLegendItem({ kind, children }: { kind: keyof typeof markerStyle; children: ReactNode }) {
   const { icon: Icon, chip } = markerStyle[kind];
   return <li className="flex min-w-0 items-center gap-2"><span className={`grid size-6 shrink-0 place-items-center rounded-full text-white ${chip}`}><Icon size={13} aria-hidden="true" /></span><span className="min-w-0 break-words">{children}</span></li>;
 }
 
-export function LiveDeliveryMap({ origin, destination, courier, inTransit = false, route, schematic }: Props) {
-  const apiKey = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY;
-  const mapId = import.meta.env?.VITE_GOOGLE_MAPS_TRACKING_MAP_ID || 'DEMO_MAP_ID';
+export function LiveDeliveryMap({ origin, destination, courier, inTransit = false, route, schematic, fill }: Props) {
+  const maps = useGoogleMapsConfig();
   const [failed, setFailed] = useState(false);
   const onFailure = useCallback(() => setFailed(true), []);
   const originPoint = usePoint(origin?.coordinates);
   const destinationPoint = usePoint(destination.coordinates);
   const courierPoint = usePoint(courier?.freshness === 'live' ? courier.coordinates : null);
-  const routePoints = useRoute(route);
+  const routePoints = useRoute(courierPoint ? route : null);
   const center = destinationPoint ?? originPoint ?? courierPoint;
   const originName = origin?.name || 'Sede de salida';
   const destinationName = destination.name || 'Punto de entrega';
@@ -200,25 +352,27 @@ export function LiveDeliveryMap({ origin, destination, courier, inTransit = fals
   const fallback = schematic && center
     ? <DeliverySchematic origin={originPoint} destination={destinationPoint} courier={courierPoint} />
     : <MapFallback>El mapa no está disponible en este momento.</MapFallback>;
+  const points = { origin:originPoint, destination:destinationPoint, courier:courierPoint, originName, destinationName, route:routePoints, fill };
+  const streetMap = <OpenStreetDeliveryMap {...points} fallback={fallback} />;
 
   useEffect(() => {
     window.addEventListener('gmp-quota-exceeded', onFailure);
     return () => window.removeEventListener('gmp-quota-exceeded', onFailure);
   }, [onFailure]);
 
-  return <section aria-label="Mapa de entrega" className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+  return <section aria-label="Mapa de entrega" className={fill ? 'flex h-full flex-col overflow-auto bg-slate-50' : 'overflow-hidden rounded-2xl border border-slate-200 bg-white'}>
     {!center ? <MapFallback>Todavía no hay puntos de entrega disponibles para mostrar en el mapa.</MapFallback>
-      : schematic === 'always' || !apiKey?.trim() || failed ? fallback
-        : <APIProvider apiKey={apiKey} onError={onFailure}>
-          <GoogleDeliveryMap center={center} mapId={mapId} origin={originPoint} destination={destinationPoint}
-            courier={courierPoint} originName={originName} destinationName={destinationName}
-            route={routePoints} failed={failed} onFailure={onFailure} fallback={fallback} />
+      : schematic === 'always' ? fallback
+      : maps === undefined ? <MapFallback>Cargando mapa de entrega…</MapFallback>
+      : !maps || failed ? streetMap
+        : <APIProvider apiKey={maps.apiKey} onError={onFailure}>
+          <GoogleDeliveryMap {...points} center={center} mapId={maps.trackingMapId || 'DEMO_MAP_ID'} failed={failed} onFailure={onFailure} fallback={streetMap} />
         </APIProvider>}
-    <div className="grid gap-2 p-3 text-sm text-slate-700 sm:p-4">
-      <ul aria-label="Puntos de la entrega" className="flex flex-wrap gap-x-4 gap-y-2">
+    <div className={fill ? 'border-b border-slate-100 bg-white px-4 py-2 text-xs font-medium text-slate-700' : 'grid gap-2 p-3 text-sm text-slate-700 sm:p-4'}>
+      <ul aria-label="Puntos de la entrega" className={fill ? 'flex flex-wrap gap-x-2 gap-y-1 sm:gap-x-4' : 'flex flex-wrap gap-x-4 gap-y-2'}>
         {origin && <MapLegendItem kind="origin">{originName}</MapLegendItem>}
         <MapLegendItem kind="destination">{destinationName}</MapLegendItem>
-        {courierPoint && <MapLegendItem kind="courier">Repartidor en vivo</MapLegendItem>}
+        {courierPoint && <MapLegendItem kind="courier">{fill ? 'Repartidor' : 'Repartidor en vivo'}</MapLegendItem>}
       </ul>
       {routePoints && <p className="text-xs font-semibold text-blue-800">Recorrido registrado por GPS</p>}
       {!schematic && courierPoint && reading && <p className="text-xs text-slate-600">Última actualización GPS: {reading}</p>}

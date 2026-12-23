@@ -3,14 +3,16 @@ import { X, ArrowRight, Zap, CheckCircle2, Bike, Package, AlertCircle, MapPin } 
 import { PushNotification, pushService, notificationLifetime } from '../../lib/notifications';
 
 interface PushNotificationBannerProps {
+  orderId?: string;
   onNavigateToOrder: (orderId: string) => void;
   notice?: {title:string;message:string;actionLabel:string;onAction:()=>void;onDismiss:()=>void};
 }
 
 export const PushNotificationBanner: React.FC<PushNotificationBannerProps> = ({
-  onNavigateToOrder, notice,
+  onNavigateToOrder, notice, orderId,
 }) => {
-  const [activeNotification, setActiveNotification] = useState<PushNotification | null>(()=>pushService.getActiveNotification());
+  const [latest, setActiveNotification] = useState<PushNotification | null>(()=>pushService.getActiveNotification());
+  const activeNotification = orderId && latest?.orderId !== orderId ? null : latest;
 
   const timerRef=useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastShown = useRef<string | null | undefined>(undefined);
@@ -58,6 +60,22 @@ export const PushNotificationBanner: React.FC<PushNotificationBannerProps> = ({
         return <Zap className="w-5 h-5 text-yellow-400" />;
     }
   };
+
+  // The customer is already following this order. Keep the update visible
+  // without covering the map controls or sending them back to the same page.
+  if (orderId && activeNotification?.compact && !notice) {
+    return <div role="status" className="pointer-events-none fixed inset-x-3 bottom-[max(1rem,var(--safe-bottom))] z-50 flex justify-center">
+      <div className="flex max-w-sm items-center gap-3 rounded-2xl bg-slate-950 py-1 pr-1 pl-4 text-white shadow-lg">
+        {getIcon()}
+        <div className="min-w-0 break-words text-sm">
+          <p className="font-bold">{activeNotification.title}</p>
+          <p className="text-xs text-slate-200">{activeNotification.message}</p>
+        </div>
+        <button type="button" className="pointer-events-auto grid size-11 shrink-0 place-items-center rounded-full"
+          aria-label="Descartar notificación" onClick={() => setActiveNotification(null)}><X size={17} /></button>
+      </div>
+    </div>;
+  }
 
   return (
     <div role={notice ? 'alert' : 'status'} aria-live="polite" aria-atomic="true" className="fixed top-4 left-4 right-4 z-50 flex justify-center pointer-events-none animate-in slide-in-from-top-4 duration-300">

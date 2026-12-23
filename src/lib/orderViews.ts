@@ -49,7 +49,7 @@ export function orderWarehouse(order: Order, store?: Store) {
 export function customerOrderHistory(order: Order, store?: Store) {
   const warehouse = orderWarehouse(order, store);
   return {
-    ...fields(order, 'id', 'orderNumber', 'purchaseCode', 'createdAt', 'storeId', 'fulfillmentStatus', 'deliveryMode', 'isSplitOrder'),
+    ...fields(order, 'id', 'orderNumber', 'purchaseCode', 'createdAt', 'storeId', 'fulfillmentStatus', 'deliveryMode', 'isSplitOrder', 'cargoTrialState'),
     ...warehouse,
     storeName: warehouse.warehouse?.name || order.storeName,
     scheduledWindow: visibleWindow(order.scheduledWindow),

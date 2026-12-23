@@ -387,17 +387,17 @@ test("Concurrent acceptance and retry cannot duplicate assignments, codes or res
 });
 test("Cargo con aviso tardío exige hora acreditada, conserva origen y cierre tras reintento y reinicio", () => {
   const x = setup();
-  const order = x.order();
+  const order = x.order(1, false, { payment: { method: "WOMPI_PSE", status: "APROBADO" } });
   const run = x.runs(order)[0];
   run.external = {
-    key: run.id, reference: run.id, providerId: 'rappi-cargo', status: 'ACCEPTED', quoteId: 'fixture-quote',
+    key: run.id, reference: run.id, cargoOrderId: '72', providerId: 'rappi-cargo', status: 'ACCEPTED', quoteId: 'fixture-quote',
     costCOP: 0, startedAt: x.now(), updatedAt: x.now(), simulation: false,
   };
   x.advance(5000);
   const physical = x.now();
   const evidence = { pickedUpAt: new Date(physical).toISOString(), sourceReference: 'ACTA-SUBA-01' };
   x.advance(10 * 60_000);
-  x.service.applyExternal(run.id, run.id, { status: 'ASSIGNED', stage: 'DELIVERED' });
+  x.service.applyExternal(run.id, run.id, { reference: run.id, cargoOrderId: '72', status: 'ASSIGNED', stage: 'DELIVERED' });
   x.advance(2 * 60_000);
   const confirm = (input?: Parameters<typeof x.service.confirmCargoPickup>[2]) => x.service.confirmCargoPickup(run.id, 'coord', input);
   assert.throws(() => confirm(), { code: 'PICKUP_EVIDENCE_REQUIRED' });
@@ -412,11 +412,46 @@ test("Cargo con aviso tardío exige hora acreditada, conserva origen y cierre tr
   confirm({ pickupEvidence: evidence });
   assert.throws(() => confirm({ pickupEvidence: { ...evidence, sourceReference: 'OTRA-ACTA' } }), { code: 'PICKUP_EVIDENCE_CONFLICT' });
   assert.equal(x.repo.dispatchState.events.filter(event => event.type === 'PICKUP_CONFIRMED' && event.dispatchId === run.id).length, 1);
-  x.service.confirmCargoDelivery(run.id, order.secretDeliveryCode!, run.cashDue, '', 'coord');
+  x.service.confirmCargoDelivery(run.id, run.cashDue, '', 'coord');
   const stored = x.restart();
   assert.equal(stored.dispatchState.runs[run.id].pickedUpAt, physical);
   assert.equal(stored.getOrderById(order.id)?.timestamps.deliveredAt, new Date(x.now()).toISOString());
   assert.deepEqual(stored.dispatchState.runs[run.id].external?.pickupEvidence, evidence);
+});
+
+test("Cargo en efectivo por envío exige respaldo del despacho y nunca el PIN de la flota", () => {
+  const x = setup();
+  const order = x.order(2, true);
+  const runs = x.runs(order);
+  for (const [i, run] of runs.entries()) {
+    run.external = {
+      key: run.id, reference: run.id, cargoOrderId: String(111 + i), providerId: 'rappi-cargo',
+      status: 'ACCEPTED', quoteId: 'fixture-quote', costCOP: 0, startedAt: x.now(), updatedAt: x.now(), simulation: false,
+    };
+    const matched = { reference: run.id, cargoOrderId: run.external.cargoOrderId, status: 'ASSIGNED' as const };
+    x.service.applyExternal(run.id, run.id, { ...matched, stage: 'PICKED_UP', cargoHandshakeCode: '0425' });
+    x.service.confirmCargoPickup(run.id, 'coord', { witnessedNow: true });
+    assert.equal(run.external.cargoHandshakeCode, undefined);
+    const child = order.childShipments![i];
+    assert.equal(x.repo.verifyDelivery(order.id, child.secretDeliveryCode, {role:'ADMINISTRADOR', id:'coord'}, child.shipmentId).success, false);
+    const confirm = () => x.service.confirmCargoDelivery(run.id, run.cashDue, 'recibo-' + i, 'coord');
+    assert.throws(confirm, { code: 'CARGO_PROOF_PENDING' });
+    x.service.applyExternal(run.id, run.id, { ...matched, stage: 'DELIVERED' });
+    const wrong = x.repo.transitionStatus(order.id, 'ENTREGADO', { role:'ADMINISTRADOR', id:'coord' }, {
+      shipmentId: child.shipmentId,
+      cargoProof: { dispatchId: runs[1-i].id, amount: run.cashDue, reference: 'otro' },
+    });
+    assert.equal(wrong.success, false);
+    run.pinLockedUntil = x.now() + 60_000;
+    confirm();
+    confirm();
+    assert.equal(run.cashCollected, run.cashDue);
+    assert.equal(child.fulfillmentStatus, 'ENTREGADO');
+    if (!i) assert.notEqual(order.fulfillmentStatus, 'ENTREGADO');
+  }
+  assert.equal(order.fulfillmentStatus, 'ENTREGADO');
+  assert.equal(order.payment.cashToCollect, 0);
+  assert.equal(order.payment.cashSettled, false);
 });
 
 test("Authentication, privacy, assignment ownership and PIN attempt limit", async () => {
@@ -1116,6 +1151,21 @@ test("A late external cancellation cannot revoke the replacement driver's assign
   assert.equal(r.providerId, "OWN");
   assert.equal(o.fulfillmentStatus, "REPARTIDOR_ASIGNADO");
   assert.equal(x.service.adminView().events.filter(e => e.type === "EXTERNAL_CANCELLED").length, 1);
+});
+test("Tras el rechazo de Cargo la flota propia conserva su acreditación independiente", async () => {
+  const x = setup();
+  const driver = x.provision();
+  const order = x.order(1, true);
+  const run = x.runs(order)[0];
+  order.secretDeliveryCode = '';
+  run.external = { key: run.id, reference: run.id, providerId: 'rappi-cargo', status: 'REJECTED',
+    startedAt: x.now(), updatedAt: x.now(), quoteId: 'rejected', costCOP: 0, simulation: false };
+  await x.service.search(run.id);
+  x.service.respond(driver, run.offerId!, 'accept');
+  x.service.pickup(driver, run.id, 1);
+  assert.match(order.secretDeliveryCode, /^\d{4}$/);
+  x.service.deliver(driver, run.id, order.secretDeliveryCode, run.cashDue);
+  assert.equal(order.fulfillmentStatus, 'ENTREGADO');
 });
 test("Delivering a zero-charge cash order cannot create an outstanding collection", async () => {
   const x = setup();

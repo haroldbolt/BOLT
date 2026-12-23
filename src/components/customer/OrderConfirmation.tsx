@@ -2,9 +2,10 @@ import { ArrowRight, Check, Clock3, CreditCard, MapPin, Package, X } from 'lucid
 import { formatCOP } from '../../lib/formatters';
 import type { Order } from '../../types';
 import { ProductImage } from '../common/ProductImage';
+import { cargoReviewMessage, deliveryLabels, visibleDeliveryStatus } from '../common/fulfillmentLabels';
 
 export type ConfirmationOrder = Pick<Order,
-  'id' | 'orderNumber' | 'purchaseCode' | 'fulfillmentStatus' | 'deliveryReview' |
+  'id' | 'orderNumber' | 'purchaseCode' | 'fulfillmentStatus' | 'cargoStatus' | 'deliveryReview' |
   'deliveryMode' | 'scheduledWindow' | 'estimatedDeliveryMinutes' | 'deliveryAddress' |
   'items' | 'totals' | 'payment' | 'demoCustomerCheckout'> & Partial<Pick<Order, 'storeName'>>;
 
@@ -14,33 +15,39 @@ interface Props {
   onContinue: () => void;
 }
 
-function paymentDetails(payment: Order['payment'], waitingForDelivery: boolean) {
+function paymentDetails(payment: Order['payment'], waitingForDelivery: boolean, cargoStatus: Order['cargoStatus']) {
   if (payment.status === 'REEMBOLSADO') return 'Pago reembolsado';
   if (payment.status === 'RECHAZADO') return 'Pago rechazado';
+  if (payment.method === 'KENNEDY_TRIAL_TRANSFER') return `Transferencia de prueba · ${formatCOP(0)} al recibir`;
   if (payment.status === 'APROBADO' || payment.cashSettled) return 'Pago aprobado';
   if (waitingForDelivery) return 'Sin cobro por ahora';
+  if (payment.method === 'CASH_ON_DELIVERY' && (cargoStatus === 'PENDIENTE_REVISION' || cargoStatus === 'ENTREGADO')) return 'Recaudo por verificar';
   if (payment.method === 'CASH_ON_DELIVERY') return 'Pendiente · Pago contra entrega';
   return 'Pago pendiente';
 }
 
 export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
-  const cancelled = order.fulfillmentStatus === 'CANCELADO';
-  const pending = !cancelled && (order.fulfillmentStatus === 'PENDIENTE_CONFIRMACION' || order.deliveryReview?.status === 'PENDING');
-  const delivered = order.fulfillmentStatus === 'ENTREGADO';
+  const status = visibleDeliveryStatus(order);
+  const cancelled = status === 'CANCELADO';
+  const pending = !cancelled && (status === 'PENDIENTE_CONFIRMACION' || order.deliveryReview?.status === 'PENDING');
+  const reviewing = status === 'PENDIENTE_REVISION';
+  const delivered = status === 'ENTREGADO';
   const unconfirmedTotal = pending || order.deliveryReview?.status === 'PENDING';
-  const title = cancelled ? 'Pedido cancelado' : pending ? 'Recibimos tu pedido' : delivered ? 'Pedido entregado' : '¡Pedido confirmado!';
+  const title = cancelled ? 'Pedido cancelado' : pending ? 'Recibimos tu pedido'
+    : reviewing ? deliveryLabels.PENDIENTE_REVISION : delivered ? 'Pedido entregado' : '¡Pedido confirmado!';
   const description = cancelled ? 'Consulta los detalles de la cancelación en tu pedido.'
+    : reviewing ? cargoReviewMessage
     : order.demoCustomerCheckout ? `Consulta la reserva en ${order.storeName || 'la sede asignada'} con este mismo número de pedido.`
     : pending ? 'La sede confirmará la entrega contigo.'
     : delivered ? 'Gracias por comprar en Bolt Pets.' : 'Consulta el avance de tu entrega desde el seguimiento.';
-  const StatusIcon = cancelled ? X : pending ? Clock3 : Check;
-  const statusStyle = cancelled ? 'bg-slate-100 text-slate-600' : pending ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800';
+  const StatusIcon = cancelled ? X : pending || reviewing ? Clock3 : Check;
+  const statusStyle = cancelled || reviewing ? 'bg-slate-100 text-slate-600' : pending ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800';
   const mode = order.deliveryMode === 'PROGRAMADO' ? 'Entrega programada'
     : order.deliveryMode === 'TURBO_DIVIDIDO' ? 'Entrega Turbo en varios envíos'
     : order.deliveryMode === 'TURBO' ? 'Entrega Turbo' : 'Entrega';
   const scheduled = order.deliveryMode === 'PROGRAMADO' ? order.scheduledWindow : undefined;
   const waitingForTurbo = (order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO') &&
-    ['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(order.fulfillmentStatus);
+    ['CONFIRMADO', 'EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(status);
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 pb-10 pt-5 text-slate-950 sm:px-6 sm:pt-9">
@@ -106,7 +113,7 @@ export function OrderConfirmation({ order, onTrack, onContinue }: Props) {
                 <CreditCard className="size-4 text-slate-600" aria-hidden="true" /> Pago
               </h2>
               <p className="mt-2 text-sm font-semibold text-slate-800">
-                {order.demoCustomerCheckout ? `Total a cobrar: ${formatCOP(order.payment.cashToCollect ?? 0)}` : paymentDetails(order.payment, unconfirmedTotal)}
+                {order.demoCustomerCheckout ? `Total a cobrar: ${formatCOP(order.payment.cashToCollect ?? 0)}` : paymentDetails(order.payment, unconfirmedTotal, order.cargoStatus)}
               </p>
             </section>
 

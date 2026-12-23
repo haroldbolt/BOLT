@@ -1,4 +1,4 @@
-import { fulfillmentLabels } from '../common/fulfillmentLabels';
+import { deliveryLabels, fulfillmentLabels } from '../common/fulfillmentLabels';
 import type { ExternalRequest } from '../../types/dispatch';
 import {PendingDeliveryReviews} from './PendingDeliveryReviews';
 import {OrderEntrancePhoto} from '../customer/OrderEntrancePhoto';
@@ -7,7 +7,7 @@ import { DriverAccounts, SettleDriver } from "./DriverAccounts";
 import React, { useCallback, useState } from "react";
 import { dispatchClient, pickupText } from "../../lib/dispatchClient";
 import { api } from "../../lib/api";
-import { formatCOP } from "../../lib/formatters";
+import { formatCOP, formatDateBogota, formatTimeBogota } from "../../lib/formatters";
 import { useDispatchQuery, useDispatchAction } from "./useDispatchQuery";
 import {
   control,
@@ -24,8 +24,21 @@ type CargoDispatch = {
   pickedUpAt?: number;
   cashDue: number;
   cashCollected: number;
-  external?: Pick<ExternalRequest, 'providerId' | 'simulation' | 'providerStage' | 'status' | 'cancellationPending' | 'cashCollectionReference'> & {bankReceipt?: {netCOP:number}};
+  external?: Pick<ExternalRequest, 'providerId' | 'simulation' | 'providerStage' | 'status' | 'cancellationPending' | 'cashCollectionReference' | 'cargoWebhookReceivedAt'> & {bankReceipt?: {netCOP:number}};
 };
+
+function cargoClosingLabel({ external }: CargoDispatch) {
+  if (!external || external.simulation || external.providerId !== 'rappi-cargo') return;
+  if (external.providerStage === 'PENDING_REVIEW') return deliveryLabels.PENDIENTE_REVISION;
+  if (external.providerStage === 'DELIVERED') return 'Entregado por Cargo';
+}
+
+export function cargoDeliveryEvidence(form: FormData, cashDue: number) {
+  return {
+    collectedCOP: cashDue > 0 ? Number(form.get('collectedCOP')) : 0,
+    collectionReference: cashDue > 0 ? String(form.get('collectionReference') ?? '').trim() : '',
+  };
+}
 
 export function CargoReconciliation({ dispatch, busy, action }: {
   dispatch: CargoDispatch;
@@ -36,17 +49,26 @@ export function CargoReconciliation({ dispatch, busy, action }: {
   if (!external || external.simulation || external.providerId !== 'rappi-cargo') return null;
   const labels = {
     PICKED_UP: 'Recogida reportada por Cargo',
+    PENDING_REVIEW: deliveryLabels.PENDIENTE_REVISION,
     DELIVERED: 'Entrega reportada por Cargo',
     FAILED: 'Incidencia reportada por Cargo',
     RETURNED: 'Retorno reportado por Cargo',
   };
   const stage = external.providerStage;
-  const canRecordPickup = !dispatch.pickedUpAt && !external.cancellationPending &&
+  const received = external.cargoWebhookReceivedAt;
+  const canRecordPickup = stage !== 'PENDING_REVIEW' && !dispatch.pickedUpAt && !external.cancellationPending &&
     !['DELIVERED', 'CANCELLED'].includes(dispatch.status) && stage !== 'FAILED' && stage !== 'RETURNED' &&
     ['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(dispatch.fulfillmentStatus) &&
     (external.status === 'ACCEPTED' || external.status === 'ASSIGNED' || stage === 'PICKED_UP' || stage === 'DELIVERED');
   return <section aria-label="Conciliación de Rappi Cargo" className="space-y-3 rounded-xl border p-3">
     <p className="text-sm font-semibold">{stage ? labels[stage] : 'Seguimiento de Rappi Cargo'}</p>
+    <p className="text-sm text-slate-600">
+      {typeof received === 'number' && received > 0 && Number.isFinite(new Date(received).getTime())
+        ? <>Primer aviso directo de Rappi verificado · <time dateTime={new Date(received).toISOString()}>{formatDateBogota(received)} · {formatTimeBogota(received)} (Bogotá)</time></>
+        : 'Sin aviso directo de Rappi verificado'}
+    </p>
+    {cargoClosingLabel(dispatch) && dispatch.cashDue > dispatch.cashCollected &&
+      <p className="text-sm">Recaudo por verificar · {formatCOP(dispatch.cashDue)}</p>}
     {canRecordPickup && <>
       {stage === 'PICKED_UP' && <div>
         <p className="mb-1 text-sm">Si estás entregando el paquete al repartidor en este momento, registra la recogida con la hora actual.</p>
@@ -73,19 +95,16 @@ export function CargoReconciliation({ dispatch, busy, action }: {
     {stage === 'DELIVERED' && dispatch.status === 'PICKED_UP' &&
       <form className="grid gap-2 sm:grid-cols-3" onSubmit={event => {
         event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const deliveryCode = String(form.get('deliveryCode') || '');
+        const evidence = cargoDeliveryEvidence(new FormData(event.currentTarget), dispatch.cashDue);
         event.currentTarget.reset();
-        void action(dispatch.id, 'cargo/delivery', {
-          deliveryCode,
-          collectedCOP: dispatch.cashDue ? Number(form.get('collectedCOP')) : 0,
-          collectionReference: String(form.get('collectionReference') || ''),
-        });
+        void action(dispatch.id, 'cargo/delivery', evidence);
       }}>
-        <label className="text-sm">PIN del cliente<input className={field} name="deliveryCode" inputMode="numeric" pattern="[0-9]{4}" autoComplete="off" required /></label>
+        <p className="text-sm text-slate-600 sm:col-span-3">{dispatch.cashDue > 0
+          ? 'La entrega en efectivo no requiere código.'
+          : 'Si hay código de entrega, Rappi lo valida con el cliente.'}</p>
         {dispatch.cashDue > 0 && <>
-          <label className="text-sm">Efectivo verificado en COP<input className={field} name="collectedCOP" type="number" inputMode="numeric" min="0" step="1" required /></label>
-          <label className="text-sm">Comprobante de recaudo<input className={field} name="collectionReference" maxLength={100} required /></label>
+          <label className="text-sm">Efectivo verificado en COP<input className={field} name="collectedCOP" type="number" inputMode="numeric" min="1" step="1" required /></label>
+          <label className="text-sm">Comprobante de recaudo<input className={field} name="collectionReference" pattern=".*\S.*" maxLength={100} required /></label>
         </>}
         <button className={control} disabled={busy} type="submit">Confirmar entrega</button>
       </form>}
@@ -98,7 +117,7 @@ export function CargoReconciliation({ dispatch, busy, action }: {
         <label className="text-sm">Constancia de retorno físico a la sede<input className={field} name="reference" maxLength={100} required /></label>
         <button className={control} disabled={busy} type="submit">Confirmar retorno sin recaudo</button>
       </form>}
-    {dispatch.status === 'DELIVERED' && dispatch.cashCollected > 0 && (external.bankReceipt
+    {stage !== 'PENDING_REVIEW' && dispatch.status === 'DELIVERED' && dispatch.cashCollected > 0 && (external.bankReceipt
       ? <p className="text-sm">Liquidación bancaria registrada por {formatCOP(external.bankReceipt.netCOP)}</p>
       : <form className="grid gap-2 sm:grid-cols-3" onSubmit={event => {
         event.preventDefault();
@@ -216,7 +235,7 @@ export function DispatchManager({
                 <div>
                   <h3 className="font-black text-xl">{order.code}</h3>
                   <p className="text-sm">
-                    {order.warehouse?.name || order.storeId} · {fulfillmentLabels[order.status]}
+                    {order.warehouse?.name || order.storeId} · {(order.dispatches.length === 1 && cargoClosingLabel(order.dispatches[0])) || fulfillmentLabels[order.status]}
                   </p>
                 </div>
                 {onViewOrderTracking
@@ -232,11 +251,11 @@ export function DispatchManager({
                   >
                     <div className="flex flex-wrap justify-between gap-2">
                       <h4 className="font-black">{d.code}</h4>
-                      <Status value={d.status} />
+                      <Status value={cargoClosingLabel(d) ?? d.status} />
                     </div>
-                    <p className="text-sm">
+                    {!cargoClosingLabel(d) && <p className="text-sm">
                       Preparación: {fulfillmentLabels[d.fulfillmentStatus]}
-                    </p>
+                    </p>}
                     <ul className="text-sm">
                       {d.items.map((i, n) => (
                         <li key={n}>
@@ -259,6 +278,7 @@ export function DispatchManager({
                         d.external?.driver?.name ||
                         "Repartidor pendiente"}
                     </p>
+                    {!cargoClosingLabel(d) && <>
                     <p className="text-sm">{pickupText(d.estimate)}</p>
                     <p className="text-sm">
                       Recaudo asignado: {formatCOP(d.cashDue)} · recibido:{" "}
@@ -379,8 +399,9 @@ export function DispatchManager({
                           </>
                         )}
                     </div>
+                    </>}
                     <CargoReconciliation dispatch={d} busy={a.busy} action={action} />
-                    {["PICKED_UP","INCIDENT"].includes(d.status) && !!d.pickedUpAt && d.driverId && (
+                    {!cargoClosingLabel(d) && ["PICKED_UP","INCIDENT"].includes(d.status) && !!d.pickedUpAt && d.driverId && (
                       <div className="flex flex-wrap gap-2">
                         <label className="text-sm flex-1">
                           Transferencia de custodia autorizada

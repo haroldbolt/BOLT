@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { findBogotaCadastreAddress } from '../lib/bogotaCadastre';
+import { findBogotaCadastreAddress, reverseBogotaCadastreAddress } from '../lib/bogotaCadastre';
 
 // Public primary-plate records, UAECD/IDECA, Datos Abiertos Bogotá (CC BY 4.0), 2026-11-24.
 // https://datosabiertos.bogota.gov.co/dataset/placa-domiciliaria
@@ -79,4 +79,70 @@ test('reuse requires one primary plate matching street, crossing, door number an
   assert.equal(await findBogotaCadastreAddress('AK 86 #43-55', town, reply(snapshot(cade))), null);
   assert.equal(await findBogotaCadastreAddress(street, town, reply({}, 503)), null);
   assert.equal(await findBogotaCadastreAddress(street, town, async () => { throw Error('timeout'); }), null);
+});
+
+const point = { lat: cade.geometry.y, lng: cade.geometry.x };
+const offset = (meters: number) => ({
+  attributes: { ...cade.attributes, PDOCODIGO: 'FICTICIO', PDOTEXTO: '43 60 S' },
+  geometry: { ...cade.geometry, y: point.lat + meters / 111_195 },
+});
+
+test('reverse lookup sends a bounded point query and returns only the nearest label for confirmation', async () => {
+  const pin = Object.freeze({ lat: point.lat + 0.00002, lng: point.lng });
+  const result = await reverseBogotaCadastreAddress(pin, async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin + url.pathname, 'https://serviciosgis.catastrobogota.gov.co/arcgis/rest/services/catastro/placadomiciliaria/MapServer/0/query');
+    assert.equal(url.searchParams.get('geometry'), pin.lng + ',' + pin.lat);
+    assert.equal(url.searchParams.get('geometryType'), 'esriGeometryPoint');
+    assert.equal(url.searchParams.get('where'), 'PDOTIPO=1');
+    assert.equal(url.searchParams.get('inSR'), '4326');
+    assert.equal(url.searchParams.get('outSR'), '4326');
+    assert.equal(url.searchParams.get('distance'), '25');
+    assert.equal(url.searchParams.get('units'), 'esriSRUnit_Meter');
+    assert.equal(init?.credentials, 'omit');
+    assert.equal(init?.redirect, 'error');
+    assert.ok(init?.signal);
+    return Response.json(snapshot(offset(17), cade, offset(12)));
+  });
+  const address = 'Avenida Carrera 86 # 43-55 Sur, Bogotá D.C.';
+  assert.deepEqual(result, { address, formattedAddress: address, status: 'OK', approximate: true,
+    countryCode: 'CO', municipality: town, locality: 'Kennedy', source: 'BOGOTA_CADASTRE' });
+});
+
+test('BIS is retained in both directions and never falls back to the street without BIS', async () => {
+  const bis = { ...cade, attributes: { ...cade.attributes, PDONVIAL: 'KR 78QBIS', PDOTEXTO: '6 05 ' } };
+  const label = 'Carrera 78Q Bis # 6-05, Bogotá D.C.';
+  assert.equal((await reverseBogotaCadastreAddress(point, reply(snapshot(bis))))?.address, label);
+  for (const input of [label, 'Cra. 78Qbis #6-5', 'Kr 78 Q BIS No 6-05']) {
+    const result = await findBogotaCadastreAddress(input, town, async url => {
+      const where = new URL(String(url)).searchParams.get('where')!;
+      assert.ok(where.includes("PDONVIAL IN ('KR 78QBIS')"));
+      return Response.json(snapshot(bis));
+    });
+    assert.equal(result?.candidates[0].formattedAddress, label);
+  }
+  assert.equal(await findBogotaCadastreAddress('Cra 78Q # 6-05', town, reply(snapshot(bis))), null);
+});
+
+test('invalid and out-of-coverage pins never leave the server', async () => {
+  let calls = 0;
+  for (const pin of [{ lat: NaN, lng: point.lng }, { lat: 0, lng: 0 }, { lat: point.lng, lng: point.lat },
+    { lat: 4.809501, lng: -74.101627 }, { lat: 4.192, lng: -74.174 }]) {
+    assert.equal(await reverseBogotaCadastreAddress(pin, async () => { calls++; return Response.json(snapshot(cade)); }), null);
+  }
+  assert.equal(calls, 0);
+});
+
+test('a tie, bad primary plate, distant or incomplete result cannot silently relabel a pin', async () => {
+  const invalid = (attrs: Partial<typeof cade.attributes>) => ({ ...cade, attributes: { ...cade.attributes, ...attrs } });
+  for (const body of [
+    snapshot(), snapshot(cade, offset(1)), snapshot(offset(26)), snapshot(null), snapshot(alcaldia),
+    snapshot(invalid({ PDOTIPO: 2 })), snapshot(invalid({ PDOCODIGO: '' })),
+    snapshot(invalid({ PDOTEXTO: '43' }), offset(12)), snapshot(invalid({ PDONVIAL: 'XX 86' })),
+    snapshot(invalid({ PDOTEXTO: '43 55 S NOTAS' })), snapshot({ ...cade, geometry: { x: point.lng } }),
+    { ...snapshot(cade), exceededTransferLimit: true }, { ...snapshot(cade), spatialReference: { wkid: 3857 } },
+    { ...snapshot(cade), error: { code: 500 } },
+  ]) assert.equal(await reverseBogotaCadastreAddress(point, reply(body)), null);
+  assert.equal(await reverseBogotaCadastreAddress(point, reply({}, 503)), null);
+  assert.equal(await reverseBogotaCadastreAddress(point, async () => { throw Error('timeout'); }), null);
 });

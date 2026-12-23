@@ -37,6 +37,8 @@ export interface ExternalProviderResponse {
 }
 /** Measured per sellable unit. Dimensions include packaging; never inferred from category/name. */
 export interface TransportAttributes {
+  /** Reserves the courier's entire operating allowance, not measured package dimensions. */
+  spaceAllocation?: 'EXCLUSIVE_COURIER_BAG';
   weightGrams: number;
   packagingGrams: number;
   dimensionsCm: [number, number, number];
@@ -66,17 +68,20 @@ export interface TransportConfig {
   vehicles: TransportVehicle[];
   externalProviders?: ExternalProviderSimulation[];
   pricing: {
-    /** Legacy/scheduled tariff. Existing installations retain it until an authorized edit. */
+    /** Legacy tariff fields for persisted configurations. Quotes use CUSTOMER_SHIPPING. */
     shipping: number; freeShippingFrom: number; serviceFee: number;
     /** Customer Turbo price, once per purchase, including split/external deliveries. */
     turbo?: { shipping: number; freeShippingFrom: number };
   };
 }
+export const MAX_GROSS_GRAMS = 50_000;
+export const CUSTOMER_SHIPPING = Object.freeze({shipping: 10_000, freeShippingFrom: 60_000});
+
 export const DEFAULT_TRANSPORT_CONFIG: TransportConfig = {
-  version: 1, baseLimitGrams: 50000, lightMarginGrams: 3000,
+  version: 1, baseLimitGrams: MAX_GROSS_GRAMS, lightMarginGrams: 0,
   maxDispatches: null, vehicles: [], externalProviders: [],
   // Existing policy: once per purchase, also for split purchases.
-  pricing: { shipping: 4900, freeShippingFrom: 70000, serviceFee: 0, turbo: {shipping: 10000, freeShippingFrom: 60000} },
+  pricing: { ...CUSTOMER_SHIPPING, serviceFee: 0, turbo: {...CUSTOMER_SHIPPING} },
 };
 export interface TransportLoad {
   driverId: string;

@@ -30,11 +30,12 @@ export function CustomerOrdersPage({
         </button>
       </header>
 
-      {activeOrders.length > 1 && (
+      {activeOrders.length > 0 && (!activeOrderId || activeOrders.length > 1) && (
         <label className="flex flex-wrap items-center gap-2 text-sm font-semibold">
           Pedido en seguimiento
-          <select value={activeOrderId} onChange={event => onSelectOrder(event.target.value)}
+          <select value={activeOrderId ?? ''} onChange={event => onSelectOrder(event.target.value)}
             className="min-h-11 max-w-full rounded-xl border border-slate-300 bg-white px-3">
+            {!activeOrderId && <option value="" disabled>Elige un pedido</option>}
             {activeOrders.map(order => (
               <option key={order.id} value={order.id}>{order.purchaseCode || order.orderNumber}</option>
             ))}
@@ -44,6 +45,8 @@ export function CustomerOrdersPage({
 
       {activeOrderId ? (
         <OrderTracking orderId={activeOrderId} guestOnly embedded onBack={onContinueShopping} />
+      ) : activeOrders.length ? (
+        <p role="status" className="text-sm text-slate-600">Selecciona el número de pedido que quieres seguir.</p>
       ) : (
         <section className="mx-auto max-w-lg rounded-3xl border border-slate-200 bg-white p-6 text-center">
           <Package size={28} className="mx-auto mb-3 text-red-700" aria-hidden="true" />

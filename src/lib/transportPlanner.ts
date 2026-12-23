@@ -1,6 +1,6 @@
 import {externalAvailability} from './externalDelivery';
 import type { Product, DriverProfile, Order } from '../types';
-import { DEFAULT_TRANSPORT_CONFIG, type TransportAttributes, type TransportConfig, type TransportLoad, type TransportVehicle } from '../types/transport';
+import { DEFAULT_TRANSPORT_CONFIG, MAX_GROSS_GRAMS, type TransportAttributes, type TransportConfig, type TransportLoad, type TransportVehicle } from '../types/transport';
 export { DEFAULT_TRANSPORT_CONFIG };
 export type TransportContext = {
   config: TransportConfig;
@@ -10,7 +10,7 @@ export type TransportContext = {
   cargoVehicles?: TransportVehicle[];
 };
 type Item = { productId: string; quantity: number };
-type Unit = { product: Product; data: TransportAttributes; eligible: boolean };
+type Unit = { product: Product; data: TransportAttributes };
 export type PlannedDispatch = TransportLoad & { items: Item[] };
 export type TransportPlan = {
   feasible: boolean;
@@ -43,10 +43,6 @@ export function validateTransportConfig(c: TransportConfig, drivers: DriverProfi
     ids.add(v.driverId);
     if(typeof v.enabled!=='boolean' || !Array.isArray(v.storeIds) || !v.storeIds.length || v.storeIds.some(id=>!storeIds.includes(id)) || !Array.isArray(v.modes) || v.modes.some(m=>!['TURBO','PROGRAMADO'].includes(m)) || !integer(v.maxLoadGrams) || !integer(v.packagingGrams,true) || v.maxLoadGrams<=v.packagingGrams || !validDimensions(v.cargoDimensionsCm) || !positive(v.maxVolumeCm3) || v.maxVolumeCm3>v.cargoDimensionsCm.reduce((a,b)=>a*b,1) || !Array.isArray(v.scheduledSlots) || v.scheduledSlots.some(s=>typeof s!=='string' || !/^\d{4}-\d{2}-\d{2}\|.+$/.test(s))) throw Error('Capacidad, sede, modalidades o disponibilidad del vehículo inválidas.');
   }
-}
-function isLight(p: Product, t: TransportAttributes, config: TransportConfig) {
-  const candidate = ['Snacks','Juguetes','Moda','Aseo','Higiene'].includes(p.category) || (p.category==='Accesorios' && ['JUGUETES','MODA'].includes(t.kind || ''));
-  return candidate && t.lightMarginEligible && !t.bulky && t.weightGrams<=Math.min(3000,config.lightMarginGrams);
 }
 function occupied(context: TransportContext, driverId: string, mode: string, slot?: string, excludeOrderId?: string) {
   return context.orders.some(o=>o.id!==excludeOrderId && (o.childShipments?.length ? o.childShipments : [o]).some(s=> {
@@ -86,27 +82,28 @@ function boxesFit(units: Unit[], vehicle: TransportVehicle) {
 function load(units: Unit[], v: TransportVehicle, storeId: string): TransportLoad {
   const productWeightGrams=units.reduce((a,u)=>a+u.data.weightGrams,0);
   return {driverId:v.driverId,storeId,productWeightGrams,
-    nonEligibleWeightGrams:units.reduce((a,u)=>a+(u.eligible?0:u.data.weightGrams),0),
+    nonEligibleWeightGrams:productWeightGrams,
     grossWeightGrams:productWeightGrams+v.packagingGrams+units.reduce((a,u)=>a+u.data.packagingGrams,0),
     volumeCm3:units.reduce((a,u)=>a+u.data.dimensionsCm.reduce((x,y)=>x*y,1),0),lightMarginUsedGrams:0,vehicle:v};
 }
-function fits(units: Unit[], v: TransportVehicle, storeId: string, c: TransportConfig, mode: string, cargo: boolean) {
+function fits(units: Unit[], v: TransportVehicle, storeId: string, c: TransportConfig) {
+  if (units.length > 1 && units.some(u=>u.data.spaceAllocation==='EXCLUSIVE_COURIER_BAG')) return false;
   const l=load(units,v,storeId);
-  const policyFits = cargo ? l.grossWeightGrams <= c.baseLimitGrams :
-    mode === 'PROGRAMADO' || l.nonEligibleWeightGrams <= c.baseLimitGrams && l.productWeightGrams <= c.baseLimitGrams + c.lightMarginGrams;
-  return policyFits
-    && l.grossWeightGrams<=v.maxLoadGrams && l.volumeCm3<=v.maxVolumeCm3 && boxesFit(units,v);
+  return l.grossWeightGrams<=Math.min(MAX_GROSS_GRAMS,c.baseLimitGrams,v.maxLoadGrams)
+    && l.volumeCm3<=v.maxVolumeCm3 && boxesFit(units,v);
 }
 export function planTransport(items: Item[], catalog: Product[], storeId: string, mode: 'TURBO'|'PROGRAMADO', context: TransportContext, slot?: string): TransportPlan {
   const fail=(reasonCode:string,message:string,missingProductIds:string[]=[]):TransportPlan=>({feasible:false,reasonCode,message,shipments:[],missingProductIds});
   const cargo = context.cargoVehicles !== undefined;
-  const maxDispatches = Math.min(context.config.maxDispatches ?? Infinity, cargo && mode === 'TURBO' ? 2 : Infinity);
+  const maxDispatches = context.config.maxDispatches ?? Infinity;
   const units: Unit[]=[]; const missing:string[]=[];
   for(const i of items) {
     if(!integer(i.quantity) || i.quantity>1000 || units.length+i.quantity>1000) return fail('INVALID_QUANTITY','Cantidad inválida o compra superior al máximo de planificación (1.000 unidades).');
     const p=catalog.find(p=>p.id===i.productId);
     if(!p || !validateTransportAttributes(p.transport)) {missing.push(i.productId);continue;}
-    for(let n=0;n<i.quantity;n++) units.push({product:p,data:p.transport,eligible:!cargo && isLight(p,p.transport,context.config)});
+    if(p.transport.weightGrams+p.transport.packagingGrams>MAX_GROSS_GRAMS)
+      return fail('UNIT_EXCEEDS_CAPACITY','Una unidad supera los 50 kg con embalaje y requiere revisión de la sede.',[i.productId]);
+    for(let n=0;n<i.quantity;n++) units.push({product:p,data:p.transport});
   }
   if(missing.length) return fail('TRANSPORT_DATA_PENDING','Faltan peso, embalaje o dimensiones verificadas de una presentación. Conservamos tu carrito; consulta la sede antes de confirmar.',missing);
   if(!units.length) return fail('EMPTY_BASKET','Agrega productos para calcular las entregas.');
@@ -117,9 +114,9 @@ export function planTransport(items: Item[], catalog: Product[], storeId: string
     const pending=responses.find(r=>r.status==='PENDING');
     return fail(pending?'PROVIDER_RESPONSE_PENDING':responses.length?'PROVIDER_UNAVAILABLE':'NO_AVAILABLE_VEHICLES',pending?.message || (responses.length?'La red externa no confirmó vehículos aptos para esta compra. Revisa las franjas programadas disponibles.':'No hay vehículos disponibles con capacidad verificada para esta modalidad y sede.'));
   }
-  units.sort((a,b)=>Number(a.eligible)-Number(b.eligible) || Number(b.data.bulky)-Number(a.data.bulky) || b.data.weightGrams-a.data.weightGrams || b.data.dimensionsCm.reduce((x,y)=>x*y,1)-a.data.dimensionsCm.reduce((x,y)=>x*y,1) || a.product.id.localeCompare(b.product.id));
+  units.sort((a,b)=>Number(b.data.bulky)-Number(a.data.bulky) || b.data.weightGrams-a.data.weightGrams || b.data.dimensionsCm.reduce((x,y)=>x*y,1)-a.data.dimensionsCm.reduce((x,y)=>x*y,1) || a.product.id.localeCompare(b.product.id));
   const bins:{vehicle:TransportVehicle;units:Unit[]}[]=[];
-  const fitsHere = (load: Unit[], vehicle: TransportVehicle) => fits(load, vehicle, storeId, context.config, mode, cargo);
+  const fitsHere = (load: Unit[], vehicle: TransportVehicle) => fits(load, vehicle, storeId, context.config);
   for(const unit of units) {
     let bin=bins.find(b=>fitsHere([...b.units,unit],b.vehicle));
     if(!bin) {
@@ -128,9 +125,7 @@ export function planTransport(items: Item[], catalog: Product[], storeId: string
       if (!vehicle || bins.length >= maxDispatches) {
         return fleet.some(v => fitsHere([unit], v))
           ? fail('INSUFFICIENT_VEHICLES', 'No hay suficientes vehículos para transportar todas las unidades. Revisa la alternativa programada.')
-          : fail('UNIT_EXCEEDS_CAPACITY', cargo
-            ? `${unit.product.name} · ${unit.product.presentation} excede la capacidad de una entrega. Ajusta esta presentación para continuar.`
-            : 'Una unidad completa excede la capacidad o el espacio disponible. Revisa un vehículo programado adecuado.');
+          : fail('UNIT_EXCEEDS_CAPACITY', 'Una unidad excede la capacidad disponible. La sede debe revisarla antes de confirmar.', [unit.product.id]);
       }
       bin={vehicle,units:[]}; bins.push(bin);
     }
@@ -139,7 +134,7 @@ export function planTransport(items: Item[], catalog: Product[], storeId: string
   const shipments=bins.map(b=>{
     const l=load(b.units,b.vehicle,storeId); const quantities=new Map<string,number>();
     b.units.forEach(u=>quantities.set(u.product.id,(quantities.get(u.product.id)||0)+1));
-    return {...l,lightMarginUsedGrams:mode==='TURBO'?Math.max(0,l.productWeightGrams-context.config.baseLimitGrams):0,items:[...quantities].map(([productId,quantity])=>({productId,quantity}))};
+    return {...l,items:[...quantities].map(([productId,quantity])=>({productId,quantity}))};
   });
   return {feasible:true,reasonCode:'CAPACITY_VERIFIED',message:`Tu compra se organizará en ${shipments.length} ${shipments.length===1?'entrega':'entregas'} para transportar correctamente tus productos.`,shipments,missingProductIds:[], ...(cargo && { requiresCourierAssignment: true })};
 }

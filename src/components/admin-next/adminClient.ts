@@ -8,6 +8,7 @@ import type { DeliveryQuote } from '../../lib/deliveryService';
 import type { BoltAdminSalesReport, SalesPeriod } from '../../lib/boltAdminSales';
 import type { ChildShipment, Order } from '../../types';
 import type { CargoDeliveryStatus, CustomerTrackingTiming } from '../../types/customerTracking';
+import type { AdminShipmentTimes } from '../../lib/adminShipmentTimes';
 
 type ServiceSnapshot = ReturnType<ReturnType<typeof createServiceMonitoring>['snapshot']>;
 export type ServiceDrillReport = Awaited<ReturnType<typeof import('../../../deployment/availability-drill.mjs').runAvailabilityDrill>>;
@@ -55,7 +56,7 @@ export interface AdminSession {
 }
 
 export type AdminOrder = Pick<Order, 'id' | 'orderNumber' | 'purchaseCode' | 'createdAt' | 'storeId' | 'storeName' |
-  'fulfillmentStatus' | 'deliveryMode' | 'scheduledWindow' | 'items' | 'totals' | 'timestamps' | 'isSplitOrder' | 'statusHistory'> & {
+  'cargoPackageCheck' | 'cargoTrialState' | 'fulfillmentStatus' | 'deliveryMode' | 'scheduledWindow' | 'items' | 'totals' | 'timestamps' | 'isSplitOrder' | 'statusHistory'> & {
   deliveryReview?: Pick<NonNullable<Order['deliveryReview']>, 'status' | 'requestedAt' | 'requestedMode' | 'confirmedAt' | 'reasonCode'>;
   customer?: Pick<Order['customer'], 'name' | 'phone' | 'email'>;
   deliveryAddress?: Pick<Order['deliveryAddress'], 'address' | 'details' | 'locality'>;
@@ -63,14 +64,16 @@ export type AdminOrder = Pick<Order, 'id' | 'orderNumber' | 'purchaseCode' | 'cr
   demoCashCheckout?: boolean;
   preparationStartsAt?: string;
   timing?: CustomerTrackingTiming;
+  shipmentTimes?: AdminShipmentTimes;
   cargoStatus?: CargoDeliveryStatus;
   childShipments?: Array<Pick<ChildShipment, 'shipmentId' | 'shipmentIndex' | 'fulfillmentStatus'> & {
     timing?: CustomerTrackingTiming;
+    shipmentTimes?: AdminShipmentTimes;
     cargoStatus?: CargoDeliveryStatus;
     items: Array<Pick<Order['items'][number], 'productId' | 'name' | 'presentation' | 'quantity'>>;
   }>;
   demoCustomerCheckout?: boolean;
-  dispatch?: { id: string; code: string; providerId?: string; status: string; driverName?: string };
+  dispatch?: { id: string; code: string; providerId?: string; status: string; driverName?: string; cargoWebhookReceivedAt?: number };
   demoReadOnly?: boolean;
   demoCanPrepare?: boolean;
   canSimulateDelivery?: boolean;
@@ -79,6 +82,8 @@ export type AdminOrder = Pick<Order, 'id' | 'orderNumber' | 'purchaseCode' | 'cr
 export type InventoryScope = 'store' | 'catalog';
 
 export interface InventoryItem extends PriceItem {
+  deliveryReviewRequired?: boolean;
+  catalogReference?: import('../../types').VariantReference;
   image: string;
   storeId: string | null;
   assignedToStore: boolean;
@@ -224,8 +229,8 @@ export const boltAdmin = {
   orders: (token: string | null, storeId: string, signal?: AbortSignal) => request<{ orders: AdminOrder[] }>(
     `${base}/orders?${new URLSearchParams({ storeId })}`, token, { signal },
   ),
-  inventory: (token: string | null, storeId: string | undefined, query: string, offset: number, scope: InventoryScope, signal?: AbortSignal) => request<{ items: InventoryItem[]; total: number; offset: number; limit: number }>(
-    `${base}/inventory?${new URLSearchParams({ ...(storeId ? { storeId } : {}), query, scope, offset: String(offset), limit: '40' })}`, token, { signal },
+  inventory: (token: string | null, storeId: string | undefined, query: string, offset: number, scope: InventoryScope, signal?: AbortSignal, deliveryReview=false) => request<{ items: InventoryItem[]; total: number; offset: number; limit: number }>(
+    `${base}/inventory?${new URLSearchParams({ ...(storeId ? { storeId } : {}), query, scope, ...(deliveryReview && {deliveryReview:'1'}), offset: String(offset), limit: '40' })}`, token, { signal },
   ),
   inventoryPhoto: (token: string | null, productId: string, variantId: string, signal?: AbortSignal) => request<InventoryPhotoSources>(
     `${base}/inventory/photo?${new URLSearchParams({ productId, variantId })}`, token, { signal },
@@ -249,7 +254,7 @@ export const boltAdmin = {
   confirm: (token: string | null, orderId: string, body: unknown) => request<AdminOrder>(`${orderPath(orderId)}/confirm`, token, { body }),
   demoDispatch: (token: string | null, orderId: string) => request<{ order: AdminOrder }>(`${orderPath(orderId)}/demo-dispatch`, token, { body: {} }),
   startPreparation: (token: string | null, orderId: string, shipmentId?: string) => request<AdminOrder>(`${orderPath(orderId)}/start-preparation`, token, { body: { shipmentId } }),
-  readyForDispatch: (token: string | null, orderId: string, shipmentId?: string) => request<AdminOrder>(`${orderPath(orderId)}/ready-for-dispatch`, token, { body: { shipmentId } }),
+  readyForDispatch: (token: string | null, orderId: string, shipmentId?: string, packageConfirmed?: boolean) => request<AdminOrder>(`${orderPath(orderId)}/ready-for-dispatch`, token, { body: { shipmentId, packageConfirmed } }),
   simulateInventoryDelivery: (token: string | null, orderId: string) => request<AdminOrder>(
     `${orderPath(orderId)}/simulate-inventory-delivery`, token, { body: {} },
   ),

@@ -3,12 +3,13 @@ import type {Product} from '../../types';
 import {saleVariant} from '../../lib/variantCommerce';
 import {presentationChip} from '../../lib/presentationDisplay';
 import {optionStock} from '../../lib/catalogPurchase';
+import {presentationOptions} from '../../lib/presentationSelection';
 
 export function PresentationSelector({product, selectedId, onSelect, selectorRef, storeId, disabled=false}: {
   product:Product; selectedId?:string; onSelect:(id:string)=>void; selectorRef:React.RefObject<HTMLFieldSetElement | null>; storeId?:string; disabled?:boolean;
 }) {
   const name = useId();
-  const variants = product.presentaciones || [];
+  const variants = presentationOptions(product);
   const chipClass = (selected:boolean) => `relative inline-flex flex-col items-center justify-center w-fit max-w-full min-w-11 min-h-11 rounded-xl border px-3 py-2 text-center transition ${selected ? 'bg-red-50 border-red-600 text-red-800 shadow-xs' : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-red-300'}`;
   return <fieldset ref={selectorRef} disabled={disabled} className="mt-2 min-w-0 disabled:opacity-60" aria-label={`Presentación de ${product.name}`}>
     <legend className="text-[11px] font-bold text-slate-600 mb-1.5">Presentación</legend>

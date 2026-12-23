@@ -119,6 +119,7 @@ export class LocalCatalogService {
     private readonly basePath = path.join(process.cwd(), 'src', 'data', 'catalogo-local'),
     private readonly ttlMs = catalogCacheTtlMs(),
     private readonly now = Date.now,
+    private readonly commercial = false,
   ) {
     this.loadCatalog();
   }
@@ -266,7 +267,8 @@ export class LocalCatalogService {
       }));
 
       // Foto principal: producto o primera variante
-      const presentaciones = addVerifiedHillSizes(p, originalVariants);
+      // A display correction must not replace a Shopify variant ID or remap its stock.
+      const presentaciones = this.commercial ? originalVariants : addVerifiedHillSizes(p, originalVariants);
       const primaryPhoto = presentaciones[0]?.varianteId.startsWith('gabrica-')
         ? presentaciones[0].foto || p.foto || ''
         : p.foto || presentaciones[0]?.foto || '';
@@ -292,6 +294,7 @@ export class LocalCatalogService {
       return {
         id: p.productoId,
         productoId: p.productoId,
+        ...(this.commercial && {catalogProductType:p.productType}),
         sku: presentaciones[0]?.sku || `SKU-${p.productoId.slice(-8)}`,
         name: p.nombre, // Conserva nombres originales
         brand: p.vendor || 'Bolt Pets',
@@ -309,8 +312,8 @@ export class LocalCatalogService {
         description: p.descripcion || '',
         stockByStore,
         reservedStockByStore,
-        rating: 4.8,
-        reviewsCount: 14,
+        rating: this.commercial ? 0 : 4.8,
+        reviewsCount: this.commercial ? 0 : 14,
         tags,
         status: p.status, // ACTIVE / ARCHIVED / DRAFT
         bodegaIds: p.bodegaIds || [], // Ubicaciones donde existe
@@ -319,7 +322,7 @@ export class LocalCatalogService {
     });
 
     // Combinar: productos operacionales primero para posibilitar compras reales en sedes habilitadas
-    return [...operationalProducts, ...rawCatalogProducts];
+    return this.commercial ? rawCatalogProducts : [...operationalProducts, ...rawCatalogProducts];
   }
 
   public getProductById(id: string): Product | undefined {
@@ -440,4 +443,5 @@ export class LocalCatalogService {
   }
 }
 
-export const localCatalogService = new LocalCatalogService();
+export const localCatalogService = new LocalCatalogService(undefined, undefined, undefined,
+  !!process.env.BOLT_SHOPIFY_CATALOG_FILE);

@@ -92,7 +92,7 @@ export const api = {
     });
   },
 
-  async reverseGeocode(lat: number, lng: number): Promise<{address:string; formattedAddress?:string; municipality?:string; locality?:string; neighborhood?:string}> {
+  async reverseGeocode(lat: number, lng: number): Promise<{address:string; formattedAddress?:string; municipality?:string; locality?:string; neighborhood?:string; source?:'BOGOTA_CADASTRE'; approximate?:boolean}> {
     const query = new URLSearchParams({lat:String(lat), lng:String(lng)});
     let res: Response;
     try {
@@ -169,7 +169,11 @@ export const api = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       if (err.code === 'CHECKOUT_REVIEW_REQUIRED') throw new CheckoutAttemptNeedsReview(attempt['Idempotency-Key']);
-      throw new Error(err.error || 'No se pudo crear el pedido');
+      const failure = new Error(err.error || 'No se pudo crear el pedido');
+      if (err.code === 'CARGO_SHIPMENT_UNAVAILABLE' && ['phone','name','email'].includes(err.field)) {
+        throw Object.assign(failure, {contactField: err.field});
+      }
+      throw failure;
     }
     const created:Order=await res.json();
     if(created.guestAccessToken)saveLegacyOrderAccess(created.id,created.guestAccessToken);
@@ -180,13 +184,15 @@ export const api = {
     return created;
   },
 
-  async getOrder(orderId: string, guestOnly=false): Promise<Order> {
+  async getOrder(orderId: string, guestOnly=false, signal?: AbortSignal): Promise<Order> {
     if (guestOnly && firstPartySessions() && legacyGuestTokens()[orderId]) {
       await exchangeLegacyOrder(orderId).catch(() => {});
     }
-    const res = await authorizedFetch(`${BASE_URL}/orders/${encodeURIComponent(orderId)}`,{cache:'no-store'},guestOnly);
+    const res = await authorizedFetch(`${BASE_URL}/orders/${encodeURIComponent(orderId)}`,{cache:'no-store', signal},guestOnly);
     if (!res.ok) throw Object.assign(new Error('Pedido no encontrado'), {status:res.status});
-    return await res.json();
+    const order: Order = await res.json();
+    if (order?.id !== orderId) throw new Error('La respuesta no corresponde a este pedido.');
+    return order;
   },
 
   async getDeliveryPushKey(orderId: string, signal: AbortSignal) {
@@ -262,7 +268,10 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw Object.assign(new Error(err.error || 'Error al consultar rastreo'), {status:res.status});
     }
-    return await res.json();
+    const tracking: CustomerTracking = await res.json();
+    if (tracking?.orderId !== orderId || tracking.shipmentId !== shipmentId)
+      throw new Error('El seguimiento no corresponde a esta entrega.');
+    return tracking;
   },
 
   async getTelemetryHistory(orderId: string, shipmentId?: string): Promise<{ orderId: string; shipmentId?: string; history: GPSTrackingPoint[]; count: number }> {

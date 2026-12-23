@@ -88,7 +88,7 @@ export function buildBoltAdminSalesReport({ period, stores, orders, testOrders =
     const store = storeTotals.get(order.storeId);
     if (!store || order.parentOrderId || counted.has(order.id) || order.fulfillmentStatus === 'CANCELADO' ||
         order.fulfillmentStatus === 'PENDIENTE_CONFIRMACION' || order.deliveryReview?.status === 'PENDING' ||
-        order.deliveryReview?.status === 'SIMULATED' ||
+        order.deliveryReview?.status === 'SIMULATED' || order.payment.method === 'KENNEDY_TRIAL_TRANSFER' ||
         order.payment.status === 'REEMBOLSADO' || order.payment.status === 'RECHAZADO') continue;
     const timestamp = orderConfirmedAt(order);
     const current = timestamp >= start && timestamp <= nowMs;

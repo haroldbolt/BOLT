@@ -20,6 +20,7 @@ export interface PushNotification {
   type: DeliveryStage;
   timestamp: number;
   read: boolean;
+  compact?: true;
 }
 
 type NotificationStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -63,7 +64,7 @@ function deliveryStages(tracking: CustomerTracking): DeliveryStage[] {
   const { timing } = tracking;
   const status = tracking.cargoStatus ?? tracking.status;
   if (timing.source === 'SIMULATION' || status === 'PENDIENTE_CONFIRMACION' ||
-    status === 'CANCELADO' || status === 'CON_INCIDENCIA') return [];
+    status === 'CANCELADO' || status === 'CON_INCIDENCIA' || status === 'PENDIENTE_REVISION') return [];
 
   const serverNow = Date.parse(timing.serverTime);
   if (!Number.isFinite(serverNow)) return [];
@@ -168,7 +169,7 @@ export class PushNotificationService {
     }
     if (!additions.length) return;
     this.notifications = [...additions, ...this.notifications].slice(0, 30);
-    this.latest = additions[0];
+    this.latest = tracking.adaptiveJourney ? { ...additions[0], compact: true } : additions[0];
     this.persist();
     this.playChime();
     this.publish();

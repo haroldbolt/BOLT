@@ -32,7 +32,19 @@ export interface ProductLot {
   isRecalled?: boolean;
 }
 
+/** Commercial information only. Never substitute these fields for package measurements. */
+export interface VariantReference {
+  saleUnits: 1;
+  shopifyGrams?: number;
+  labelGrams?: number;
+  productDimensionsCm?: [number,number,number];
+  conflict?: true;
+  unitLabel?: true;
+}
+
 export interface ProductPresentation {
+  catalogReference?: VariantReference;
+  commercialListing?: true;
   transport?: TransportAttributes;
   price?: number;
   originalPrice?: number | null;
@@ -48,6 +60,9 @@ export interface ProductPresentation {
 }
 
 export interface Product {
+  catalogProductType?: string;
+  catalogReference?: VariantReference;
+  commercialCatalog?: true;
   transport?: TransportAttributes;
   parentProductId?: string;
   variantId?: string;
@@ -184,7 +199,7 @@ export interface ShopifySyncState {
 
 export type PorteriaPolicy = 'DEJAR_EN_PORTERIA' | 'SUBIR_A_PUERTA' | 'LLAMAR_AL_LLEGAR';
 
-export type PaymentMethod = 'WOMPI_CARD' | 'WOMPI_PSE' | 'WOMPI_BANCOLOMBIA' | 'CASH_ON_DELIVERY';
+export type PaymentMethod = 'WOMPI_CARD' | 'WOMPI_PSE' | 'WOMPI_BANCOLOMBIA' | 'CASH_ON_DELIVERY' | 'KENNEDY_TRIAL_TRANSFER';
 
 export type PaymentStatus = 'PENDIENTE' | 'APROBADO' | 'RECHAZADO' | 'REEMBOLSADO';
 
@@ -332,6 +347,8 @@ export interface WarehouseAssignmentEvent {
 }
 
 export interface Order {
+  /** Read-only Cargo status for the current dispatch. Never a payment or inventory transition. */
+  cargoStatus?: import('./customerTracking').CargoDeliveryStatus;
   demoTrackingPreview?: true;
   demoCustomerCheckout?: true;
   demoStockPreparation?: true;
@@ -357,7 +374,25 @@ export interface Order {
   warehouse?: WarehouseAssignmentEvent['store'];
   creationRequestId?: string;
   creationRequestFingerprint?: string;
+  cargoPackageCheck?: true;
+  /** Original merchandise value from the verified catalog, never the amount to collect. */
+  kennedyShippingTrial?: {
+    productId: string;
+    unitPriceCOP: number;
+    /** Set at private checkout, never inferred from older orders or the current invitation. */
+    fastPreparation?: true;
+    engativa?: true;
+    /** A private shipping exercise, never a bank confirmation. */
+    assumedTransfer?: true;
+    packageConfirmed?: true;
+  };
+  /** Server-managed state for one deliberate, self-cancelling Cargo test. */
+  cargoTrialNumber?: string;
+  cargoTrialState?: 'PENDING' | 'REQUESTED' | 'REVIEW' | 'CANCELLED';
   kennedyCheckoutInvite?: string;
+  /** Server decision at checkout. Existing orders must never acquire this flag on restart. */
+  kennedyAutoCargo?: true;
+  commercialAutoCargo?: true;
   kennedyCheckoutParcel?: TransportAttributes;
   checkoutAttemptVerifier?: string;
   id: string;
@@ -411,7 +446,7 @@ export interface Order {
   prescriptionReview: PrescriptionReviewData;
   fulfillmentStatus: FulfillmentStatus;
   automaticPreparation?: true;
-  secretDeliveryCode: string; // 4-digit code given to the customer
+  secretDeliveryCode: string; // Fleet PIN. Empty for Cargo-only checkout.
   estimatedDeliveryMinutes: number;
   originalPromiseWindow: {
     start: string;

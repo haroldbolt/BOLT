@@ -22,12 +22,12 @@ const payload=(q:any)=>({confirmationToken:q.confirmationToken,items:items.map(i
 try {
  await set({...base,vehicles:[],externalProviders:[{...p,response:'DELAYED'}]});let q=await quote();assert.equal(q.basketValidated,false);assert.equal(q.reasonCode,'PROVIDER_RESPONSE_PENDING');assert.equal(q.confirmationToken,undefined);
  await set({...base,vehicles:[],externalProviders:[{...p,response:'REJECTED'}]});q=await quote();assert.equal(q.basketValidated,false);
- await set({...base,vehicles:[]});q=await quote();assert.equal(q.transportPlan.shipments.length,5);assert.equal(q.charges.shipping,40000);assert.equal(q.charges.serviceFee,1500);assert.equal(q.estimatedMinutes,20);
+ await set({...base,vehicles:[]});q=await quote();assert.equal(q.transportPlan.shipments.length,5);assert.equal(q.charges.shipping,10000);assert.equal(q.charges.serviceFee,base.pricing.serviceFee);assert.equal(q.estimatedMinutes,20);
  const oldPayload=payload(q);
  await set({...base,vehicles:[],externalProviders:[{...p,offerExpiresAt:new Date(Date.now()-1000).toISOString()}]});assert.notEqual((await request('/api/v1/orders',oldPayload,{'Idempotency-Key':crypto.randomUUID()})).status,201);
  await set({...base,vehicles:[],externalProviders:[{...p,shippingPerDispatchCOP:9000}]});assert.equal((await request('/api/v1/orders',oldPayload,{'Idempotency-Key':crypto.randomUUID()})).status,409,'Changed provider costs require confirmation');
  assert.equal((await request('/api/v1/orders')).data.length,orderCount,'No orders from pending, rejection, expiry or quotes');
- await set(base);q=await quote();assert.equal(q.transportPlan.shipments.length,5);const extCount=q.transportPlan.shipments.filter((s:any)=>s.vehicle.externalOffer).length;assert.ok(extCount>0);assert.equal(q.charges.externalShipping,extCount*8000);
+ await set(base);q=await quote();assert.equal(q.transportPlan.shipments.length,5);const extCount=q.transportPlan.shipments.filter((s:any)=>s.vehicle.externalOffer).length;assert.ok(extCount>0);assert.equal(q.charges.externalShipping,0);assert.equal(q.charges.shipping,10000);
  const headers={'Idempotency-Key':crypto.randomUUID()},body=payload(q);const created=await request('/api/v1/orders',body,headers);assert.equal(created.status,201,JSON.stringify(created.data));const o=created.data;assert.equal(o.childShipments.length,5);assert.equal(o.totals.total,q.charges.total);
  assert.equal((await request('/api/v1/orders',body,headers)).data.id,o.id);assert.equal((await request('/api/v1/orders')).data.length,orderCount+1);
  const external=o.childShipments.find((s:any)=>s.transportLoad.vehicle.externalOffer);assert.ok(external.driver.name.startsWith('SIMULACIÓN'));assert.equal((await request(`/api/v1/orders/${o.id}/tracking?shipmentId=${external.shipmentId}`)).data.driver.id,external.driver.id);

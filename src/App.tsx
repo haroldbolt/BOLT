@@ -1,7 +1,7 @@
 import { firstPartySessions } from './lib/browserSessionPolicy';
 import { backendFetch, isBoltSplitDeployment, customerNavigationPath, customerNavigationUrl } from './lib/backendRequest';
 import {BrandsView,BrandsShortcut} from './components/customer/BrandsView';
-import {activeCatalog,catalogBrands,customerCatalog,matchesBrand,normalizeBrand,type CatalogSection,type BrandEntry} from './lib/brandDirectory';
+import {activeCatalog,catalogBrands,customerCatalog,orderablePresentation,matchesBrand,normalizeBrand,type CatalogSection,type BrandEntry} from './lib/brandDirectory';
 import {matchesCatalogCategory} from './lib/catalogCategories';
 import {useCustomer} from './customer/client';
 import {AccountAccessDialog, storefrontAccessMode, type AccountAccessMode} from './customer/AccountPages';
@@ -34,6 +34,9 @@ import { FloatingNav, type CustomerDestination, type CustomerNavTab } from './co
 import { CustomerOrdersPage } from './components/customer/CustomerOrdersPage';
 import { CartDrawer } from './components/customer/CartDrawer';
 import { CheckoutModal } from './components/customer/CheckoutModal';
+import { clearCargoTrialIntent, exitCargoTrial, readCargoTrialIntent, rememberCargoTrialIntent } from './lib/cargoTrialIntent';
+import { KENNEDY_TRIAL_PRICE_COP, visibleDeliveryCharges } from './lib/checkoutReadiness';
+import { formatCOP } from './lib/formatters';
 import { OrderConfirmationPage } from './components/customer/OrderConfirmationPage';
 import { OrderTracking } from './components/customer/OrderTracking';
 import { DemoCustomerCheckout } from './components/customer/DemoCustomerCheckout';
@@ -41,7 +44,10 @@ import { OrderHistoryModal } from './components/customer/OrderHistoryModal';
 import { PushNotificationBanner } from './components/notifications/PushNotificationBanner';
 import { NotificationCenterModal } from './components/notifications/NotificationCenterModal';
 import { useDeliveryNotifications } from './components/notifications/useDeliveryNotifications';
+import { isDeliveryClosed } from './components/common/fulfillmentLabels';
+import { onOrdersResume, rememberTrackingOrder, resolveTrackingOrder, selectedTrackingOrder } from './lib/orderTrackingSelection';
 import { AddressConfirmationModal } from './components/customer/AddressConfirmationModal';
+import { filterCatalog } from './lib/catalogFilters';
 import { SearchFilters, ActiveFilterChips, INITIAL_FILTER_STATE } from './components/catalog/SearchFilters';
 import { ProductCompareBar } from './components/customer/ProductCompareBar';
 import { ProductCompareModal } from './components/customer/ProductCompareModal';
@@ -87,14 +93,21 @@ export default function App() {
   const [stores, setStores] = useState<Store[]>(() => isBoltSplitDeployment() ? [] : INITIAL_STORES.filter(store => store.isActive));
   const [products, setProducts] = useState<Product[]>(() => isBoltSplitDeployment() ? [] : INITIAL_PRODUCTS);
   const orderScope = customerSession.user?.id ?? null;
-  const [orderHistory, setOrderHistory] = useState<{ scope: string | null; orders: Order[]; error?: string } | null>(null);
-  const currentHistory = orderHistory?.scope === orderScope ? orderHistory : null;
+  const [orderHistory, setOrderHistory] = useState<{ scope: string | null; orders: Order[]; ordersPage: boolean; error?: string } | null>(null);
+  const currentHistory = orderHistory?.scope === orderScope && (!ordersPage || orderHistory.ordersPage) ? orderHistory : null;
   const orders = currentHistory?.orders ?? EMPTY_ORDERS;
-  const activeOrders = useMemo(() => orders.filter(order =>
-    order.fulfillmentStatus !== 'ENTREGADO' && order.fulfillmentStatus !== 'CANCELADO',
-  ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [orders]);
-  const [selectedOrderId, setSelectedOrderId] = useState<string>();
-  const activeOrderId = activeOrders.find(order => order.id === selectedOrderId)?.id ?? activeOrders[0]?.id;
+  const activeOrders = useMemo(() => orders.filter(order => !isDeliveryClosed(order))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [orders]);
+  const [selectedOrderId, setSelectedOrderId] = useState(() => ordersPage ? selectedTrackingOrder(window.history.state) : undefined);
+  const activeOrderId = resolveTrackingOrder(activeOrders, selectedOrderId);
+  const linkedOrderId = orderRoute?.[1];
+  useEffect(() => {
+    if (linkedOrderId) setSelectedOrderId(linkedOrderId);
+    else if (ordersPage && activeOrderId) {
+      setSelectedOrderId(activeOrderId);
+      rememberTrackingOrder(window.history, activeOrderId);
+    }
+  }, [linkedOrderId, ordersPage, activeOrderId]);
   useDeliveryNotifications(orders, orderScope, (ordersPage ? activeOrderId : orderRoute?.[1]) ?? null,
     currentPath === '/' || checkoutPage || ordersPage || !!orderRoute);
   const [historyAttempt, setHistoryAttempt] = useState(0);
@@ -153,7 +166,13 @@ export default function App() {
   const [productFilters, setProductFilters] = useState<ProductFilterState>(INITIAL_FILTER_STATE);
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [favorites,setFavorites]=useState<Record<string,boolean>>(()=>{try{return JSON.parse(customerStorage?.getItem(FAVORITES_KEY)||'{}')}catch{return {}}});
-  useEffect(()=>{customerStorage?.setItem(FAVORITES_KEY,JSON.stringify(favorites))},[favorites]);
+  useEffect(() => {
+    try {
+      customerStorage?.setItem(FAVORITES_KEY, JSON.stringify(favorites));
+    } catch {
+      // Keep favorites usable in memory if the browser refuses persistence.
+    }
+  }, [favorites]);
 
   // Product comparison state (max 3 products)
   const [compareProducts, setCompareProducts] = useState<Product[]>([]);
@@ -334,6 +353,22 @@ export default function App() {
   const coverageFailed = activeCoverage?.quote === null;
   const [quoteState,setQuoteState]=useState<{quote:DeliveryQuote;destination:typeof destination;items:CartItem[]}|null>(null);
   const deliveryQuote=quoteState?.destination===destination && quoteState.items===deliveryItems ? quoteState.quote : null;
+  const [trialIntent, setTrialIntent] = useState(readCargoTrialIntent);
+  const [exitingTrial, setExitingTrial] = useState(false);
+  const [exitFailed, setExitFailed] = useState(false);
+  const protectTrial = trialIntent ?? (deliveryQuote?.shippingOnlyTrial || addressCoverage?.shippingOnlyTrial
+    ? 'solo-envio' : deliveryQuote?.cargoOwnerTest || addressCoverage?.cargoOwnerTest ? 'kennedy' : undefined);
+  useEffect(() => {
+    if (!protectTrial) return;
+    setTrialIntent(protectTrial);
+    rememberCargoTrialIntent(protectTrial);
+  }, [protectTrial]);
+  async function leaveTrial() {
+    setExitingTrial(true);
+    setExitFailed(false);
+    try { await exitCargoTrial(); }
+    catch { setExitFailed(true); setExitingTrial(false); }
+  }
   const setDeliveryQuote=useCallback((quote:DeliveryQuote|null)=>setQuoteState(quote?{quote,destination,items:deliveryItems}:null),[destination,deliveryItems]);
   const currentStore=deliveryQuote ? stores.find(s=>s.id===deliveryQuote.assignedStoreId) || null : null;
   const [isAddressBookOpen,setIsAddressBookOpen]=useState(false);
@@ -359,18 +394,23 @@ export default function App() {
 
   useEffect(() => {
     if (showStorefrontAccess) return;
-    const tourDone = localStorage.getItem('bolt_pets_tour_completed');
-    if (!tourDone) {
-      const timer = setTimeout(() => {
-        setIsTourOpen(true);
-      }, 700);
-      return () => clearTimeout(timer);
+    try {
+      if (localStorage.getItem('bolt_pets_tour_completed')) return;
+    } catch {
+      // The account menu can still open the tour when storage is blocked.
+      return;
     }
+    const timer = setTimeout(() => setIsTourOpen(true), 700);
+    return () => clearTimeout(timer);
   }, [showStorefrontAccess]);
 
   const handleDismissTour = () => {
-    localStorage.setItem('bolt_pets_tour_completed', 'true');
     setIsTourOpen(false);
+    try {
+      localStorage.setItem('bolt_pets_tour_completed', 'true');
+    } catch {
+      // Dismissal works for this visit even if the preference cannot be saved.
+    }
   };
 
   const handleRestartTour = () => {
@@ -452,7 +492,9 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      setCurrentPath(customerNavigationPath(window.location));
+      const path = customerNavigationPath(window.location);
+      setCurrentPath(path);
+      if (/^\/pedidos\/?$/.test(path)) setSelectedOrderId(selectedTrackingOrder(window.history.state));
       setDirectPurchase(readCartReference(window.history.state?.directPurchase));
     };
     window.addEventListener('popstate', onPopState);
@@ -494,14 +536,14 @@ export default function App() {
       const version = ++generation;
       if (isOrderHistoryOpen && !ordersPage && firstPartySessions()) setOrderHistory(null);
       api.getCustomerOrders(!!orderScope).then(loaded => {
-        if (generation === version) setOrderHistory({ scope: orderScope, orders: loaded });
+        if (generation === version) setOrderHistory({ scope: orderScope, orders: loaded, ordersPage });
       }).catch(() => {
-        if (generation === version) setOrderHistory({ scope: orderScope, orders: [], error: 'No pudimos consultar tus pedidos.' });
+        if (generation === version) setOrderHistory({ scope: orderScope, orders: [], ordersPage, error: 'No pudimos consultar tus pedidos.' });
       });
     };
     reload();
-    if (isOrderHistoryOpen || ordersPage) window.addEventListener('focus', reload);
-    return () => { generation++; window.removeEventListener('focus', reload); };
+    const unsubscribe = isOrderHistoryOpen || ordersPage || currentPath === '/' ? onOrdersResume(reload) : undefined;
+    return () => { generation++; unsubscribe?.(); };
   }, [currentPath, isOrderHistoryOpen, ordersPage, orderScope, historyAttempt]);
 
   const invalidateDestination = () => {
@@ -592,6 +634,8 @@ export default function App() {
   const cartTotal = useMemo(() => {
     return cartItems.reduce((acc, item) => acc + (item.product.price * item.quantity), 0);
   }, [cartItems]);
+  const shippingTrialTotal = protectTrial === 'solo-envio' && deliveryQuote?.shippingOnlyTrial
+    ? visibleDeliveryCharges(deliveryQuote, cartTotal)?.total : undefined;
 
   const cartCount = useMemo(() => {
     return cartReferences.reduce((acc, item) => acc + item.quantity, 0);
@@ -680,6 +724,7 @@ export default function App() {
         (brandQuery && normalizeBrand(p.brand).includes(brandQuery)) ||
         (namedBrand && matchesBrand(p, namedBrand)) ||
         p.sku.toLowerCase().includes(q) ||
+        (p.commercialCatalog && p.presentaciones?.some(v=>v.commercialListing && v.sku?.toLowerCase().includes(q))) ||
         (p.activeIngredient && p.activeIngredient.toLowerCase().includes(q)) ||
         (p.tags && p.tags.some(t => t.toLowerCase().includes(q)))
       );
@@ -696,33 +741,10 @@ export default function App() {
   }, [products, browsingProducts, currentStore, searchQuery, currentTab, selectedCategory, selectedBrand, brandEntries, favorites]);
 
   // Apply advanced filters: price range, brands, weight range
-  const filteredProducts = useMemo(() => {
-    let list = baseCategoryOrSearchProducts;
-
-    // Filter by price range (COP)
-    if (productFilters.minPrice !== null) {
-      list = list.filter(p => p.price >= (productFilters.minPrice as number));
-    }
-    if (productFilters.maxPrice !== null) {
-      list = list.filter(p => p.price <= (productFilters.maxPrice as number));
-    }
-
-    // Filter by specific brands (multi-select)
-    if (productFilters.brands.length > 0) {
-      const brandSet = new Set(productFilters.brands);
-      list = list.filter(p => brandSet.has(p.brand));
-    }
-
-    // Filter by weight range (kg)
-    if (productFilters.minWeightKg !== null) {
-      list = list.filter(p => (p.weightKg || 0) >= (productFilters.minWeightKg as number));
-    }
-    if (productFilters.maxWeightKg !== null) {
-      list = list.filter(p => (p.weightKg || 0) <= (productFilters.maxWeightKg as number));
-    }
-
-    return list;
-  }, [baseCategoryOrSearchProducts, productFilters]);
+  const filteredProducts = useMemo(
+    () => filterCatalog(baseCategoryOrSearchProducts, productFilters),
+    [baseCategoryOrSearchProducts, productFilters],
+  );
 
   // Keep image-heavy catalogs responsive without hiding products from search or counts.
   const [visibleProductCount,setVisibleProductCount]=useState(48);
@@ -731,7 +753,7 @@ export default function App() {
   // Rails data
   const lightningDeals = useMemo(() => browsingProducts.filter(p => p.isLightningDeal || (p.discountPercent || 0) > 10), [browsingProducts]);
   const favoriteProducts = useMemo(() => products.filter(p => !!favorites[p.id]), [products, favorites]);
-  const recommendedProducts = useMemo(() => browsingProducts.filter(p => p.rating >= 4.8), [browsingProducts]);
+  const recommendedProducts = useMemo(() => browsingProducts.filter(p => p.commercialCatalog ? orderablePresentation(p,currentStore?.id) : p.rating >= 4.8), [browsingProducts,currentStore?.id]);
   const newProducts = useMemo(() => browsingProducts.filter(p => p.isNew || p.category === 'Accesorios'), [browsingProducts]);
   const reorderProducts = useMemo(() => {
     const previousProductIds = new Set(orders.flatMap(o => o.items.map(i => i.productId)));
@@ -754,7 +776,7 @@ export default function App() {
     return <>
       {photoNotice?.orderId === orderId && <p role="status" className="mx-4 my-2 rounded-xl bg-amber-50 px-4 py-2 text-sm text-amber-900">{photoNotice.message}</p>}
       <OrderConfirmationPage key={orderId} orderId={orderId} onContinue={() => navigateTo('/')} />
-      <PushNotificationBanner onNavigateToOrder={(id)=>navigateTo('/pedido/'+id)} />
+      <PushNotificationBanner orderId={orderId} onNavigateToOrder={(id)=>navigateTo('/pedido/'+id)} />
     </>;
   }
 
@@ -770,7 +792,7 @@ export default function App() {
       {showStartupStrike && <BoltReadyStrike onComplete={() => setShowStartupStrike(false)} />}
       {webMapIssue && !ordersPage && !isAddressModalOpen && (
         <div role="status" className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          El mapa no está disponible en esta página. Puedes escribir y seleccionar tu dirección de entrega.
+          Google Maps no está disponible. Puedes usar el mapa alternativo o escribir tu dirección.
         </div>
       )}
 
@@ -778,6 +800,8 @@ export default function App() {
         <CheckoutModal
           isOpen
           asPage
+          cargoTrialIntent={protectTrial === 'kennedy'}
+          shippingOnlyIntent={protectTrial === 'solo-envio'}
           directPurchase={!!directBasket}
           onClose={() => { navigateTo('/', true); setIsCartOpen(!directBasket); }}
           cartItems={deliveryItems}
@@ -795,6 +819,19 @@ export default function App() {
           onSelectScheduledWindow={setSelectedScheduledWindow}
           onChangeAddress={openAddressBook}
           onOrderSuccess={(order, photoWarning) => {
+            setSelectedOrderId(order.id);
+            if (order.cargoTrialState || (protectTrial === 'solo-envio' && order.totals.total === KENNEDY_TRIAL_PRICE_COP && order.totals.shipping === 0)) {
+              clearCargoTrialIntent();
+              setTrialIntent(undefined);
+              setCoverageState(undefined);
+              ++deliveryRequest.current;
+              setDeliveryQuote(null);
+              if (protectTrial === 'solo-envio') {
+                setProducts([]);
+                setCartCatalog(null);
+                void refreshCatalog();
+              }
+            }
             setPhotoNotice(photoWarning ? { orderId: order.id, message: photoWarning } : null);
             if (!directBasket) guestCart.clear();
             navigateTo('/pedido/' + encodeURIComponent(order.id), true);
@@ -843,7 +880,20 @@ export default function App() {
         onOpenWishlist={() => selectCatalogTab('deseos')}
         wishlistCollectionsCount={wishlistCollections.length}
       />
-      {customerDemoCheckoutEnabled && <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+      {protectTrial && <aside className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+        <div className="min-w-48 flex-1">
+          <p className="font-extrabold">Prueba de Rappi Cargo</p>
+          {protectTrial === 'solo-envio'
+            ? <p>Elige una unidad por {formatCOP(KENNEDY_TRIAL_PRICE_COP)} con envío Turbo gratis. Revisa el método de pago antes de confirmar.</p>
+            : <p>Elige una unidad sin receta ni cadena de frío para entrega Turbo. Usa solo «Enviar prueba a Rappi». Si ves «Confirmar pedido», detente.</p>}
+          {exitFailed && <p role="alert" className="mt-2 font-semibold">No pudimos salir de la prueba. Revisa tu conexión e inténtalo de nuevo.</p>}
+        </div>
+        <button type="button" disabled={exitingTrial} onClick={leaveTrial}
+          className="min-h-11 rounded-xl border border-amber-800 px-3 font-bold disabled:opacity-60">
+          {exitingTrial ? 'Saliendo…' : 'Salir de la prueba'}
+        </button>
+      </aside>}
+      {!protectTrial && customerDemoCheckoutEnabled && <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
         <span className="font-medium text-slate-700">Demo privada · Checkout en efectivo por sede</span>
         <a className="inline-flex min-h-11 items-center rounded-xl bg-red-700 px-4 font-bold text-white" href="/demo/efectivo">
           Probar pedido sin cobro
@@ -1482,6 +1532,7 @@ export default function App() {
 
       {/* Push Notification Real-Time Toast Banner */}
       <PushNotificationBanner
+        orderId={ordersPage ? activeOrderId : undefined}
         notice={coverageAlert && addressCoverage?.eligibilityStatus==='OUT_OF_COVERAGE' ? {...COVERAGE_NOTICE,onDismiss:()=>setCoverageAlert(false),onAction:()=>{setCoverageAlert(false);openAddressBook()}} : undefined}
         onNavigateToOrder={(orderId) => navigateTo(`/pedido/${orderId}`)}
       />
@@ -1498,8 +1549,8 @@ export default function App() {
         onNavigate={navigateCustomerMenu}
         activeOrdersCount={activeOrders.length}
         cartLineCount={cartReferences.length}
-        cartTotal={cartTotal}
-        cartTotalPending={!!cartBlockReason}
+        cartTotal={shippingTrialTotal ?? cartTotal}
+        cartTotalPending={!!cartBlockReason || (protectTrial === 'solo-envio' && shippingTrialTotal === undefined)}
         onOpenCart={() => setIsCartOpen(true)}
       />}
 

@@ -8,6 +8,7 @@ import { DispatchService } from '../lib/dispatchService';
 import type { DispatchProvider, ProviderResult } from '../lib/dispatchProviders';
 import type { OrdersRepository } from '../lib/ordersRepository';
 import { normalizeRappiCargoStatus } from '../lib/rappiCargoProvider';
+import { buildCustomerTracking, buildTrackingTiming } from '../lib/customerTracking';
 import { CargoLocationCache, type CargoCustody } from '../lib/cargoLocation';
 
 const time = Date.parse('2026-12-03T10:42:00-05:00');
@@ -110,6 +111,188 @@ function fixture(readStatus: () => Promise<ProviderResult>) {
   return {run, order, service, state, env, setNow:(t:number) => {now=t;}};
 }
 
+function courierStatus(state: 'in_progress' | 'in_store' | 'on_the_route', id: number, updatedAt: number) {
+  return normalize(report(undefined, {
+    state, cargo_order_id: '1', storeKeeper: {...report().storeKeeper, id},
+    order_update: [{order_id: 1, core_status: state, updated_at: new Date(updatedAt).toISOString()}],
+  }));
+}
+
+test('el vehículo procede del repartidor de Cargo, no de BIKE ni de campos privados', () => {
+  const assignment = (transport_media_type: unknown) => normalize(report(undefined, {
+    state: 'in_progress', cargo_order_id: 1, vehicle_type: 'BIKE', transport_media_type: 'motorbike',
+    storeKeeper: { ...report().storeKeeper, first_name: 'Lina', transport_media_type,
+      phone: 'reservado', email: 'reservado', photo: 'reservado', plate: 'reservado', color: 'reservado' },
+  }));
+  for (const type of ['motorbike', 'bicycle', 'car', 'cargo_van', 'truck']) {
+    const status = assignment(' ' + type.toUpperCase() + ' ');
+    assert.deepEqual(status.driver, { id: '17', firstName: 'Lina', name: 'Lina', vehicleType: type });
+    assert.equal(status.cargoLocation, undefined);
+    assert.doesNotMatch(JSON.stringify(status), /reservado/);
+  }
+  for (const value of [undefined, null, 'BIKE', 'neither', 'moto', '<script>', { type: 'car' }]) {
+    assert.equal(assignment(value).driver?.vehicleType, undefined);
+  }
+});
+
+test('una asignación posterior sustituye el perfil completo sin mezclar vehículos ni nombres', async () => {
+  const f = fixture(async () => ({status: 'UNKNOWN'}));
+  const e = f.run.external!;
+  Object.assign(e, {providerStage: undefined, cargoOrderId: '1', cargoUpdatedAt: time - 5000});
+  Object.assign(f.run, {status: 'ASSIGNED', assignedAt: time - 5000, pickedUpAt: undefined});
+  f.order.fulfillmentStatus = 'REPARTIDOR_ASIGNADO';
+  const update = (id: number, at: number, profile: Record<string, unknown>) => f.service.receiveCargoWebhook(reference,
+    normalize(report(undefined, {state: 'in_progress', cargo_order_id: '1', storeKeeper: {id, ...profile},
+      order_update: [{order_id: 1, core_status: 'in_progress', updated_at: new Date(at).toISOString()}]})));
+  await update(17, time - 5000, {first_name: 'Lina', transport_media_type: 'motorbike'});
+  assert.equal(e.driver?.vehicleType, 'motorbike');
+  assert.equal(e.driver?.firstName, 'Lina');
+  await update(18, time - 4000, {first_name: 'Marta'});
+  assert.equal(e.driver?.vehicleType, undefined);
+  assert.equal(e.driver?.firstName, 'Marta');
+  await update(17, time - 5000, {first_name: 'Lina', transport_media_type: 'motorbike'});
+  await update(18, time - 4000, {transport_media_type: 'bicycle'});
+  assert.deepEqual(e.driver, {id: '18', name: 'Marta', firstName: 'Marta', vehicleType: 'bicycle'});
+  assert.equal(f.run.pickedUpAt, undefined);
+});
+
+test('un webhook repetido completa el perfil, pero un conflicto en ruta bloquea identidad y GPS', async () => {
+  const f = fixture(async () => ({status: 'UNKNOWN'}));
+  const e = f.run.external!;
+  e.cargoOrderId = '1';
+  f.env.BOLT_CARGO_TRACKING_MAP_ENABLED = '1';
+  const route = courierStatus('on_the_route', 17, active.custodyStartedAt);
+  await f.service.receiveCargoWebhook(reference, route);
+  const complete = {...route, driver: {...route.driver!, firstName: 'Sara', vehicleType: 'motorbike' as const}};
+  await f.service.receiveCargoWebhook(reference, complete);
+  assert.equal(e.driver?.firstName, 'Sara');
+  assert.equal(e.driver?.vehicleType, 'motorbike');
+  assert.deepEqual(f.service.getCargoLocation(f.order.id), live);
+  await f.service.receiveCargoWebhook(reference, {...route, driver: {id: '18', name: 'Otra'}, cargoLocation: undefined});
+  await f.service.receiveCargoWebhook(reference, complete);
+  assert.equal(e.driver?.id, '17');
+  assert.equal(e.driver?.firstName, undefined);
+  assert.equal(e.driver?.vehicleType, undefined);
+  assert.equal(f.service.getCargoLocation(f.order.id)?.status, 'UNAVAILABLE');
+});
+
+test('una nueva búsqueda confirmada retira al repartidor anterior y solo una asignación posterior restaura el perfil', async () => {
+  const f = fixture(async () => ({status: 'UNKNOWN'}));
+  const e = f.run.external!;
+  Object.assign(e, {providerStage: undefined, cargoOrderId: '1', cargoUpdatedAt: time - 5000,
+    driver: {id: '17', name: 'Lina', firstName: 'Lina', vehicleType: 'bicycle'}});
+  Object.assign(f.run, {status: 'ASSIGNED', assignedAt: time - 5000, pickedUpAt: undefined});
+  f.order.fulfillmentStatus = 'REPARTIDOR_ASIGNADO';
+  f.order.timestamps = { assignedAt: new Date(time - 5000).toISOString() };
+  const snapshot = () => buildCustomerTracking({order: f.order, run: f.run, now: time,
+    authorizedBuyer: true, maxAgeSeconds: 90, simulation: false});
+  const sendSearch = (at?: number, cargoId = '1') => f.service.receiveCargoWebhook(reference, normalizeRappiCargoStatus({
+    external_order_id: reference, cargo_order_id: cargoId, state: 'finding_courier',
+    order_update: at ? [{order_id: cargoId, core_status: 'finding_courier', updated_at: new Date(at).toISOString()}] : [],
+  }, reference));
+  await sendSearch();
+  await sendSearch(time - 5000);
+  await sendSearch(time - 4000, '2');
+  assert.equal(snapshot().cargoPhase, 'ASSIGNED');
+  assert.equal(snapshot().cargoCourierVehicleType, 'bicycle');
+  await sendSearch(time - 4000);
+  await f.service.receiveCargoWebhook(reference, courierStatus('in_progress', 17, time - 5000));
+  await f.service.receiveCargoWebhook(reference, {...courierStatus('in_progress', 17, time), cargoUpdatedAt: undefined});
+  const waiting = snapshot();
+  assert.equal(waiting.cargoPhase, 'SEARCHING');
+  assert.equal(waiting.status, 'EN_ALISTAMIENTO');
+  assert.equal(waiting.timing.stages.assignedAt, null);
+  assert.equal(buildTrackingTiming(f.order, undefined, time, f.run).stages.assignedAt, null);
+  assert.equal(f.order.fulfillmentStatus, 'REPARTIDOR_ASIGNADO');
+  assert.equal(f.order.timestamps.assignedAt, new Date(time - 5000).toISOString());
+  assert.equal(f.run.status, 'ASSIGNED');
+  f.order.timestamps.prepCompletedAt = new Date(time - 3000).toISOString();
+  assert.equal(snapshot().status, 'LISTO_PARA_DESPACHO');
+  assert.equal(waiting.cargoCourierVehicleType, undefined);
+  assert.equal(waiting.cargoCourierFirstName, undefined);
+  const [dispatch] = f.service.customerDispatches(f.order.id);
+  assert.equal(dispatch.driverConfirmed, false);
+  assert.equal(dispatch.provider, undefined);
+  assert.equal(dispatch.status, 'BUSCANDO_REPARTIDOR');
+  assert.equal(dispatch.pickupEstimate, undefined);
+  await f.service.receiveCargoWebhook(reference, {...courierStatus('in_progress', 18, time - 2000),
+    driver: {id: '18', name: 'Juan', firstName: 'Juan', vehicleType: 'motorbike'}});
+  assert.equal(snapshot().cargoPhase, 'ASSIGNED');
+  assert.equal(snapshot().cargoCourierFirstName, 'Juan');
+  assert.equal(snapshot().timing.stages.assignedAt, new Date(time - 2000).toISOString());
+  assert.equal(f.order.timestamps.assignedAt, new Date(time - 5000).toISOString());
+  assert.equal(snapshot().cargoCourierVehicleType, 'motorbike');
+  assert.equal(f.service.customerDispatches(f.order.id)[0].driverConfirmed, true);
+  assert.equal(f.run.pickedUpAt, undefined);
+});
+
+test('un sondeo anterior a la recogida no bloquea el GPS confirmado por el webhook', async () => {
+  let complete!: (result: ProviderResult) => void;
+  const f = fixture(() => new Promise(resolve => { complete = resolve; }));
+  f.env.BOLT_CARGO_TRACKING_MAP_ENABLED = '1';
+  f.run.external!.cargoOrderId = '1';
+  const pending = f.service.reconcile(reference);
+  await f.service.receiveCargoWebhook(reference, courierStatus('on_the_route', 17, active.custodyStartedAt));
+  assert.deepEqual(f.service.getCargoLocation(f.order.id), live);
+  complete({...courierStatus('in_store', 18, active.custodyStartedAt - 1_000), cargoUpdatedAt: undefined});
+  await pending;
+  assert.deepEqual(f.service.getCargoLocation(f.order.id), live);
+  f.setNow(time + 5_000);
+  await f.service.receiveCargoWebhook(reference,
+    normalize(report(new Date(time + 5_000).toISOString(), {cargo_order_id: '1', current_eta: 3})));
+  assert.deepEqual(f.service.getCargoLocation(f.order.id), {...live, measuredAt: time + 5_000, etaMinutes: 3});
+});
+
+test('el primer sondeo que identifica al repartidor tras la recogida conserva su muestra y ETA', async () => {
+  const f = fixture(async () => courierStatus('on_the_route', 17, active.custodyStartedAt));
+  f.env.BOLT_CARGO_TRACKING_MAP_ENABLED = '1';
+  f.run.external!.cargoOrderId = '1';
+  delete f.run.external!.driver;
+  assert.equal(f.service.getCargoLocation(f.order.id), undefined);
+  await f.service.reconcile(reference);
+  assert.deepEqual(f.service.getCargoLocation(f.order.id), live);
+  assert.equal(f.run.pickedUpAt, active.custodyStartedAt);
+  await f.service.receiveCargoWebhook(reference, courierStatus('on_the_route', 18, time));
+  assert.equal(f.state.runs[reference].external?.driver?.id, active.courierId);
+  assert.equal(f.service.getCargoLocation(f.order.id)?.status, 'UNAVAILABLE');
+});
+
+test('antes de recoger, solo una asignación posterior del mismo servicio puede cambiar el repartidor', async () => {
+  const f = fixture(async () => courierStatus('in_store', 18, time - 1_000));
+  f.order.fulfillmentStatus = 'REPARTIDOR_ASIGNADO';
+  f.run.status = 'ASSIGNED';
+  f.run.pickedUpAt = undefined;
+  const booking = f.run.external!;
+  booking.providerStage = undefined;
+  booking.cargoOrderId = '1';
+  booking.cargoUpdatedAt = time - 5_000;
+  await f.service.receiveCargoWebhook(reference, courierStatus('in_progress', 18, booking.cargoUpdatedAt));
+  await f.service.receiveCargoWebhook(reference, {...courierStatus('in_progress', 18, time - 2_000), cargoOrderId: '2'});
+  assert.equal(booking.driver?.id, '17');
+  await f.service.reconcile(reference);
+  assert.equal(booking.driver?.id, '18');
+  await f.service.receiveCargoWebhook(reference, courierStatus('in_progress', 17, time - 3_000));
+  assert.equal(booking.driver?.id, '18');
+  assert.equal(f.run.pickedUpAt, undefined);
+  assert.equal(f.run.cashCollected, 0);
+});
+
+test('un aviso de recogida con otro conductor sin hora oculta el nombre sin transferir la custodia', async () => {
+  const f = fixture(async () => ({status:'UNKNOWN'}));
+  const booking = f.run.external!;
+  booking.driver!.firstName = 'Anterior';
+  booking.cargoOrderId = '1';
+  booking.providerStage = undefined;
+  f.run.status = 'ASSIGNED';
+  f.run.pickedUpAt = undefined;
+  f.order.fulfillmentStatus = 'REPARTIDOR_ASIGNADO';
+  const unknownTime = normalize(report(undefined, {cargo_order_id: '1', storeKeeper:{id:18,first_name:'Nuevo'}}));
+  await f.service.receiveCargoWebhook(reference, unknownTime);
+  assert.equal(booking.driver?.id, active.courierId);
+  assert.equal(booking.driver?.firstName, undefined);
+  assert.equal(f.run.pickedUpAt, undefined);
+});
+
 test('veinte lectores autorizados comparten una consulta de estado; actualizar no llama a Cargo ni mueve efectivo', async () => {
   let calls = 0;
   let result = normalize();
@@ -138,7 +321,7 @@ test('veinte lectores autorizados comparten una consulta de estado; actualizar n
   assert.equal(f.service.getCargoLocation(f.order.id, '1'),undefined);
   f.env.BOLT_CARGO_TRACKING_MAP_ENABLED='1';
   assert.equal(f.service.getCargoLocation(f.order.id, '1')?.status,'UNAVAILABLE');
-  result=normalize(report(undefined, {state:'delivered_to_user'}));
+  result=normalize(report(undefined, {state:'delivered_to_user', cargo_order_id: 1}));
   await f.service.reconcile(reference);
   assert.equal(f.service.getCargoLocation(f.order.id, '1'),undefined);
   assert.equal(f.run.cashCollected,0);

@@ -1,12 +1,13 @@
 import type { DeliveryMode, FulfillmentStatus, Order, ScheduledDeliveryWindow } from './index';
 import type { DispatchService } from '../lib/dispatchService';
 import type { CargoLocationView } from '../lib/cargoLocation';
+import type { CargoCourierVehicleType } from './dispatch';
 
 export type CustomerTrackingCoordinates = { lat: number; lng: number };
 
 export type TrackingStage = 'confirmedAt' | 'prepStartedAt' | 'prepCompletedAt' |
   'assignedAt' | 'pickedUpAt' | 'deliveredAt' | 'cancelledAt';
-export type CargoDeliveryStatus = Extract<FulfillmentStatus, 'EN_CAMINO' | 'ENTREGADO' | 'CON_INCIDENCIA'>;
+export type CargoDeliveryStatus = Extract<FulfillmentStatus, 'EN_CAMINO' | 'ENTREGADO' | 'CON_INCIDENCIA'> | 'PENDIENTE_REVISION';
 
 export interface CustomerTrackingTiming {
   serverTime: string;
@@ -36,6 +37,14 @@ export interface CustomerTracking {
   shipmentId?: string;
   status: FulfillmentStatus;
   cargoStatus?: CargoDeliveryStatus;
+  /** Server-selected view, only for the buyer of this invitation's private shipment. */
+  adaptiveJourney?: true;
+  cargoCourierFirstName?: string;
+  cargoCourierVehicleType?: CargoCourierVehicleType;
+  /** Confirmed, active Cargo dispatch of the authorized buyer, independent of the map link. */
+  cargoPhase?: 'SEARCHING' | 'ASSIGNED' | 'PICKED_UP';
+  /** Only on the authorized buyer's snapshot for this active shipment. */
+  cargoTrackingUrl?: string;
   cargoMilestones?: { arrivedAt?: number; deliveredAt?: number };
   canCancel?: boolean;
   deliveryMode?: DeliveryMode;

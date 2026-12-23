@@ -1,3 +1,4 @@
+import { validateCargoContact, type CargoContactField } from '../../lib/cargoContact';
 import { TURBO_TERMS_URL } from '../../customer/legal';
 import { CheckoutAttemptNeedsReview, finishCheckout } from '../../lib/checkoutAttemptClient';
 import { CheckoutAttemptReview } from './CheckoutAttemptReview';
@@ -6,7 +7,8 @@ import {useCustomer} from '../../customer/client';
 import {EntrancePhotoPreview} from './EntrancePhotoPicker';
 import {getEntrancePhoto,queueEntrancePhoto,sendPendingEntrancePhoto} from '../../lib/entrancePhotos';
 import { DeliveryPlanSummary } from './DeliveryPlanSummary';
-import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
+import { DeliveryMap } from './CargoTrackingView';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, ArrowLeft, MapPin, Banknote, FileText, CheckCircle2,
   ShieldCheck, ArrowRight, Upload, Phone, User, Building,
@@ -18,11 +20,10 @@ import { formatCOP } from '../../lib/formatters';
 import { api } from '../../lib/api';
 import { BenefitProgressBar } from './BenefitProgressBar';
 
-const cashPaymentMethod = 'CASH_ON_DELIVERY' satisfies PaymentMethod;
-const DeliveryMap = lazy(() => import('./LiveDeliveryMap').then(({ LiveDeliveryMap }) => ({ default: LiveDeliveryMap })));
-
 interface CheckoutModalProps {
   isOpen: boolean;
+  cargoTrialIntent?: boolean;
+  shippingOnlyIntent?: boolean;
   demoCashReview?: boolean;
   asPage?: boolean;
   directPurchase?: boolean;
@@ -45,7 +46,7 @@ interface CheckoutModalProps {
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
-  isOpen, asPage = false, demoCashReview = false, directPurchase = false,
+  isOpen, asPage = false, demoCashReview = false, directPurchase = false, cargoTrialIntent = false, shippingOnlyIntent = false,
   onClose,
   cartItems,
   cartBlockReason, onRefreshCatalog,
@@ -68,12 +69,59 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [address, setAddress] = useState(customerAddress ?? '');
   const [addressDetails, setAddressDetails] = useState(customerAddressDetails ?? '');
   const [porteriaPolicy, setPorteriaPolicy] = useState<PorteriaPolicy>('DEJAR_EN_PORTERIA');
-  const [tip, setTip] = useState(demoCashReview ? 0 : 2000);
+  // A tip is an explicit customer choice. The first total must match the cart.
+  const [selectedTip, setTip] = useState(0);
+  // Once a trial is shown, refreshing a quote in this checkout must never turn
+  // the same submit button into an ordinary purchase.
+  const quotedTrial = deliveryQuote?.cargoOwnerTest === true;
+  const quotedShippingOnly = deliveryQuote?.shippingOnlyTrial === true;
+  const assumedTransfer = deliveryQuote?.assumedTransfer === true;
+  const paymentMethod: PaymentMethod = assumedTransfer ? 'KENNEDY_TRIAL_TRANSFER' : 'CASH_ON_DELIVERY';
+  const quotedTrialPayment = quotedShippingOnly && deliveryQuote?.confirmationToken ? paymentMethod : undefined;
+  const [trialPaymentShown, setTrialPaymentShown] = useState(quotedTrialPayment);
+  const [trialShown, setTrialShown] = useState(quotedTrial);
+  const [shippingOnlyShown, setShippingOnlyShown] = useState(quotedShippingOnly);
+  useEffect(() => {
+    if (!isOpen) {
+      setTrialShown(false);
+      setShippingOnlyShown(false);
+      setTrialPaymentShown(undefined);
+      return;
+    }
+    if (quotedTrial || cargoTrialIntent) setTrialShown(true);
+    if (quotedShippingOnly || shippingOnlyIntent || assumedTransfer) setShippingOnlyShown(true);
+    if (quotedTrialPayment) setTrialPaymentShown(first => first ?? quotedTrialPayment);
+  }, [isOpen, quotedTrial, quotedShippingOnly, cargoTrialIntent, shippingOnlyIntent, assumedTransfer, quotedTrialPayment]);
+  const ownerTrial = cargoTrialIntent || trialShown || quotedTrial;
+  const shippingOnly = shippingOnlyIntent || shippingOnlyShown || quotedShippingOnly || assumedTransfer;
+  const privateTrial = ownerTrial || shippingOnly;
+  const trialMismatch = ownerTrial !== quotedTrial || shippingOnly !== quotedShippingOnly || (ownerTrial && shippingOnly) ||
+    (trialPaymentShown !== undefined && quotedTrialPayment !== undefined && quotedTrialPayment !== trialPaymentShown);
+  const requiresCargoContact = privateTrial || !!deliveryQuote?.requiresCargoContact;
+  // Cargo sends user_tip = 0. Keep both the amount shown and the submitted total aligned.
+  const tip = requiresCargoContact ? 0 : selectedTip;
   const submitPending=useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [reviewAttempt, setReviewAttempt] = useState<string>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
+  const fields = useRef<Partial<Record<CargoContactField, HTMLInputElement | null>>>({});
+  const [contactError, setContactError] = useState<{field: CargoContactField; error: string}>();
+  const contact = requiresCargoContact
+    ? validateCargoContact({name: customerName, phone: customerPhone, email: customerEmail})
+    : undefined;
+  const showContactProblem = (issue: {field: CargoContactField; error: string}) => {
+    setContactError(issue);
+    const field = fields.current[issue.field];
+    field?.focus({preventScroll: true});
+    field?.scrollIntoView({block:'center'});
+  };
+  useEffect(() => {
+    if (!errorMessage) return;
+    alertRef.current?.focus({preventScroll:true});
+    alertRef.current?.scrollIntoView({block:'center'});
+  }, [errorMessage]);
   useEffect(() => {
     if (isOpen && asPage) heading.current?.focus({ preventScroll: true });
   }, [isOpen, asPage]);
@@ -123,6 +171,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   // Synchronize inputs when modal opens
   useEffect(() => {
     if (isOpen) {
+      setErrorMessage('');
+      setContactError(undefined);
       setAddress(customerAddress ?? '');
       setAddressDetails(customerAddressDetails ?? '');
     }
@@ -149,20 +199,28 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const subtotal = cartItems.reduce((acc, item) => acc + (item.product.price * item.quantity), 0);
   const deliveryConfirmed=hasConfirmedDeliveryQuote(deliveryQuote);
-  const totalWeightKg = deliveryConfirmed ? deliveryQuote!.totalWeightKg : 0;
-  const totalWeightGrams = Math.round(totalWeightKg * 1000);
-  const visibleCharges=visibleDeliveryCharges(deliveryQuote,subtotal);
-  const pricedMode=visibleCharges?.mode || selectedMode;
+  const grams = deliveryConfirmed ? deliveryQuote!.totalWeightGrams : 0;
+  const weight = grams < 1000 ? grams + ' g'
+    : (grams / 1000).toLocaleString('es-CO', {maximumFractionDigits: 3}) + ' kg';
+  const visibleCharges = trialMismatch ? undefined : visibleDeliveryCharges(deliveryQuote, subtotal);
+  const pricedMode=deliveryConfirmed ? deliveryQuote?.recommendedMode : visibleCharges?.mode || selectedMode;
   const serviceFee = visibleCharges?.serviceFee;
   const total = (visibleCharges?.total ?? subtotal) + (deliveryConfirmed ? tip : 0);
   const selectedSlot = availableSlots.find(s => s.slotId === selectedSlotId);
   const scheduled = selectedMode === 'PROGRAMADO';
   const plan = deliveryQuote?.transportPlan;
-  const splitCash = selectedMode === 'TURBO_DIVIDIDO' ||
-    (scheduled && plan?.requiresCourierAssignment && plan.shipments.length > 1);
+  const splitCash = !!plan?.feasible && plan.shipments.length > 1;
   const slotReady = !scheduled || (!!selectedSlot &&
     selectedSlot.slotId === deliveryQuote?.transportWindow?.slotId && selectedSlot.date === deliveryQuote.transportWindow.date);
-  const canConfirmDelivery = deliveryConfirmed && !!visibleCharges && !!customerCoordinates &&
+  // All trial items have the same price, so a matching subtotal alone cannot identify the quoted item.
+  const trialItems = plan?.shipments?.[0]?.items;
+  const shippingOnlyBlocked = shippingOnly && (!visibleCharges || trialItems?.length !== 1 ||
+    trialItems[0].quantity !== 1 || trialItems[0].productId !== cartItems[0]?.product.id);
+  const trialBlocked = privateTrial && (trialMismatch || demoCashReview || shippingOnlyBlocked || selectedMode !== 'TURBO' ||
+    deliveryQuote?.recommendedMode !== 'TURBO' || (deliveryQuote.assignedStoreId !== 'HUB_KENNEDY' && !(assumedTransfer && deliveryQuote.assignedStoreId === 'HUB_ALAMOS')) ||
+    cartItems.length !== 1 || cartItems[0].quantity !== 1 || hasPrescriptionItems ||
+    cartItems[0].product.temperatureColdChain);
+  const canConfirmDelivery = !trialBlocked && deliveryConfirmed && !!visibleCharges && !!customerCoordinates &&
     address === customerAddress && deliveryQuote?.destination.address === address &&
     deliveryQuote.destination.coordinates?.lat === customerCoordinates.lat &&
     deliveryQuote.destination.coordinates?.lng === customerCoordinates.lng &&
@@ -170,7 +228,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(submitPending.current || reviewAttempt)return;submitPending.current=true;
+    if (submitPending.current || reviewAttempt) return;
+    if (contact?.ok === false) {
+      setErrorMessage('');
+      showContactProblem(contact);
+      return;
+    }
+    setContactError(undefined);
+    submitPending.current=true;
     setIsSubmitting(true);
     setErrorMessage('');
 
@@ -178,6 +243,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (!customerName.trim() || !customerPhone.trim() || !customerEmail.trim()) throw new Error('Completa tu nombre, teléfono y correo electrónico.');
       if (cartBlockReason || !cartItems.length) throw new Error(cartBlockReason || 'Tu carrito está vacío.');
       if (!customerAddress?.trim() || !customerCoordinates) throw new Error('Ingresa y confirma tu dirección antes de continuar.');
+      if (trialBlocked) throw new Error('Necesitas una cotización de prueba vigente para continuar.');
       if (!canConfirmDelivery) throw new Error(deliveryQuote && !deliveryConfirmed ? deliveryStatusMessage(deliveryQuote) : 'Actualiza la disponibilidad de la entrega antes de confirmar.');
       const scheduledWindowPayload: ScheduledDeliveryWindow | undefined =
         selectedMode === 'PROGRAMADO' && selectedSlot
@@ -201,6 +267,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       const payload = {
         confirmationToken: deliveryQuote.confirmationToken,
+        ...(quotedTrial && { cargoOwnerTest: true }),
+        ...(quotedShippingOnly && { shippingOnlyTrial: true }),
         // The server assigns the warehouse; no browser store choice is submitted.
         deliveryMode: selectedMode,
         scheduledWindow: scheduledWindowPayload,
@@ -231,7 +299,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           porteriaPolicy,
           coordinates: customerCoordinates,
         },
-        paymentMethod: cashPaymentMethod,
+        paymentMethod,
         tip,
       };
 
@@ -253,6 +321,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       onOrderSuccess(newOrder, photoWarning);
     } catch (err: any) {
       if (err instanceof CheckoutAttemptNeedsReview) setReviewAttempt(err.requestId);
+      else if (err?.contactField) showContactProblem({field:err.contactField, error:err.message});
       else if (err instanceof TypeError) setErrorMessage('No pudimos recibir la confirmación. Revisa tu conexión y vuelve a intentar.');
       else setErrorMessage(err.message || 'Error al procesar el pedido. Por favor intente de nuevo.');
     } finally {
@@ -284,7 +353,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <div className="flex items-center gap-2">
               <Heading id={asPage ? 'checkout-heading' : undefined} ref={heading} tabIndex={asPage ? -1 : undefined}
                 className={asPage ? 'text-2xl font-black tracking-tight text-slate-900 sm:text-3xl' : 'font-black text-slate-900 text-lg'}>
-                {asPage || !deliveryConfirmed ? 'Revisa tu pedido' : selectedMode === 'PROGRAMADO'
+                {shippingOnly ? (deliveryQuote?.assignedStoreId === 'HUB_ALAMOS' ? 'Prueba de entrega en Engativá' : 'Prueba de entrega en Kennedy') : ownerTrial ? 'Prueba real de Rappi Cargo' : asPage || !deliveryConfirmed ? 'Revisa tu pedido' : selectedMode === 'PROGRAMADO'
                   ? 'Confirmar Envío Programado'
                   : selectedMode === 'TURBO_DIVIDIDO'
                   ? 'Confirmar Turbo Dividido'
@@ -292,7 +361,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </Heading>
             </div>
             {deliveryQuote?.warehouse && <p className="text-xs text-slate-500">
-              {deliveryQuote.warehouse.customerName}{deliveryConfirmed && ` · ${totalWeightKg.toFixed(1)} kg`}
+              Sede de recogida · {deliveryQuote.warehouse.customerName}{grams > 0 && ` · ${weight}`}
             </p>}
             {deliveryQuote?.warehouse?.address && <p className="text-[11px] text-slate-500 mt-1">{deliveryQuote.warehouse.address}</p>}
             {asPage && !account && accountConfig?.configured && !isSubmitting && <a href="/cuenta?volver=checkout"
@@ -309,27 +378,32 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </button>}
         </div>
 
-        <form onSubmit={handleSubmitOrder} className="p-5 space-y-4">
+        <form noValidate={requiresCargoContact} onSubmit={handleSubmitOrder} className="p-5 space-y-4">
           {reviewAttempt && <CheckoutAttemptReview onStartNew={() => {
             finishCheckout(reviewAttempt);
             setReviewAttempt(undefined);
           }} />}
           {errorMessage && (
-            <div role="alert" className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-2xl text-xs font-semibold flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              <span>{errorMessage}</span>
-              <button type="button" className="font-bold underline shrink-0" onClick={onRefreshCatalog}>Actualizar cotización</button>
+            <div role="alert" ref={alertRef} tabIndex={-1}
+              className="rounded-2xl border border-red-200 bg-red-50 px-4 pt-4 pb-2 text-sm font-semibold text-red-900">
+              <div className="flex items-start gap-2">
+                <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-red-700" />
+                <span className="min-w-0 break-words">{errorMessage}</span>
+              </div>
+              {onRefreshCatalog && <button type="button" className="ml-6 min-h-11 font-bold text-red-700 underline"
+                onClick={() => {setErrorMessage(''); onRefreshCatalog();}}>Actualizar cotización</button>}
             </div>
           )}
 
           <div className="grid grid-cols-1 min-[669px]:grid-cols-2 gap-5 items-start">
             {/* Columna Izquierda: Modalidad de entrega y dirección */}
             <div className="space-y-4">
-              {asPage && customerCoordinates && <Suspense fallback={<p role="status" className="rounded-2xl bg-slate-50 p-4 text-sm">Cargando mapa de entrega…</p>}>
-                <DeliveryMap origin={currentStore && deliveryQuote?.warehouse
+              {asPage && customerCoordinates && (
+                <DeliveryMap schematic={demoCashReview ? 'always' : 'fallback'}
+                  origin={currentStore && deliveryQuote?.warehouse && currentStore.id === deliveryQuote.assignedStoreId
                   ? { name: deliveryQuote.warehouse.customerName, coordinates: currentStore.coordinates } : undefined}
                   destination={{ name: 'Tu dirección de entrega', coordinates: customerCoordinates }} />
-              </Suspense>}
+              )}
               {/* Delivery Mode Selector (Turbo, Turbo Dividido, Programado) */}
               <div className="space-y-2">
                 <h4 className="font-extrabold text-xs text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
@@ -338,7 +412,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </h4>
 
             {/* Outside Turbo coverage banner or auto-switch notification */}
-            {(deliveryQuote?.availableModes.scheduled && (scheduled || deliveryQuote.autoSwitchedToScheduled)) && (
+            {!privateTrial && (deliveryQuote?.availableModes.scheduled && (scheduled || deliveryQuote.autoSwitchedToScheduled)) && (
               <div className="p-3.5 bg-blue-50/90 border border-blue-200 rounded-2xl text-xs text-blue-950 space-y-1">
                 <p className="font-extrabold flex items-center gap-1.5 text-blue-900">
                   <Calendar className="w-4 h-4 text-blue-600 shrink-0" />
@@ -375,7 +449,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               )}
 
               {/* Option: Turbo with multiple verified dispatches */}
-              {deliveryQuote?.availableModes.turboDividido && (
+              {!privateTrial && deliveryQuote?.availableModes.turboDividido && (
                 <div
                   onClick={() => {
                     setSelectedMode('TURBO_DIVIDIDO');
@@ -399,7 +473,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               )}
 
               {/* Option: Envío Programado */}
-              {deliveryQuote?.availableModes.scheduled && (
+              {!privateTrial && deliveryQuote?.availableModes.scheduled && (
                 <div
                   onClick={() => {
                     setSelectedMode('PROGRAMADO');
@@ -429,7 +503,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <DeliveryPlanSummary quote={deliveryQuote} onRefresh={onRefreshCatalog} />
 
             {/* Scheduled Slot Picker */}
-            {scheduled && deliveryQuote?.availableModes.scheduled && (
+            {!privateTrial && scheduled && deliveryQuote?.availableModes.scheduled && (
               <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <label className="text-[11px] font-extrabold text-slate-800 flex items-center gap-1.5">
@@ -611,41 +685,34 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               Datos de Contacto
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input
-                type="text"
-                placeholder="Nombre completo"
-                aria-label="Nombre completo"
-                value={customerName}
-                onChange={e => setCustomerName(e.target.value)}
-                required
-                className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-red-500"
-              />
-              <input
-                type="tel"
-                placeholder="Teléfono móvil"
-                aria-label="Teléfono móvil"
-                value={customerPhone}
-                onChange={e => setCustomerPhone(e.target.value)}
-                required
-                className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-red-500"
-              />
-              <input
-                type="email"
-                placeholder="Correo electrónico"
-                aria-label="Correo electrónico"
-                value={customerEmail}
-                onChange={e => setCustomerEmail(e.target.value)}
-                required
-                className="w-full sm:col-span-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-red-500"
-              />
+              {([
+                ['name', 'Nombre completo', 'Nombre y apellido', 'text', 'name', customerName, setCustomerName],
+                ['phone', 'Teléfono móvil', 'Celular de 10 dígitos', 'tel', 'tel', customerPhone, setCustomerPhone],
+                ['email', 'Correo electrónico', 'Correo electrónico', 'email', 'email', customerEmail, setCustomerEmail],
+              ] as const).map(([field, label, placeholder, type, autoComplete, value, setValue]) => {
+                const issue = contactError?.field === field ? contactError.error : undefined;
+                return <div key={field} className={field === 'email' ? 'sm:col-span-2' : ''}>
+                  <input
+                    type={type} autoComplete={autoComplete} aria-label={label} required
+                    placeholder={placeholder} value={value}
+                    ref={el => { fields.current[field] = el; }}
+                    aria-invalid={!!issue} aria-describedby={issue ? 'error-' + field : undefined}
+                    onChange={event => {
+                      setValue(event.target.value);
+                      if (issue) setContactError(undefined);
+                    }}
+                    className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-base font-medium text-slate-900 outline-none focus:ring-2 focus:ring-red-500 aria-invalid:border-red-600 sm:text-sm"
+                  />
+                  {issue && <p id={'error-' + field} role="alert" className="mt-1.5 text-sm font-semibold text-red-800">{issue}</p>}
+                </div>;
+              })}
             </div>
           </div>
 
           {referencePhotoId&&<div className="p-3 border rounded-xl space-y-2"><h4 className="font-bold text-sm">Foto de la entrada</h4><EntrancePhotoPreview photoId={referencePhotoId}/><p className="text-xs text-slate-500">Se enviará con este pedido al confirmarlo.</p></div>}
 
-          {deliveryConfirmed && <>
           {/* Driver Tip */}
-          <div>
+          {deliveryConfirmed && !requiresCargoContact && <div>
             <label className="text-[11px] font-bold text-slate-700 block mb-1">
               Propina voluntaria para el repartidor:
             </label>
@@ -665,17 +732,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
 
           {/* Dynamic Free Shipping Benefit relocated to Checkout */}
-          <div className="pt-1">
-            {deliveryQuote?.charges && !deliveryQuote.charges.externalShipping && <BenefitProgressBar subtotal={subtotal} threshold={deliveryQuote.charges.freeShippingFrom} />}
-          </div>
-
-          </>}
+          {deliveryConfirmed && !privateTrial && deliveryQuote?.charges && !deliveryQuote.charges.externalShipping &&
+            <div className="pt-1">
+              <BenefitProgressBar subtotal={subtotal} threshold={deliveryQuote.charges.freeShippingFrom} />
+            </div>}
           {/* Breakdown and Submit */}
           <div className="bg-slate-50 p-4 rounded-2xl space-y-2 border border-slate-100 text-xs text-slate-600">
-            {directPurchase && cartItems.length > 0 && (
+            {(directPurchase || shippingOnly) && cartItems.length > 0 && (
               <ul aria-label="Productos del pedido" className="space-y-2 border-b border-slate-200 pb-2">
                 {cartItems.map(({product, quantity}) => (
                   <li key={product.id} className="flex items-start justify-between gap-3">
@@ -712,35 +778,75 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           </div>
 
-          <fieldset className="min-w-0 space-y-2">
+          {(!shippingOnly || !trialBlocked) && <fieldset className="min-w-0 space-y-2">
             <legend className="mb-2 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-900">
               <Banknote className="h-3.5 w-3.5 text-red-600" aria-hidden="true" /> Método de pago
             </legend>
             <label className="flex min-h-11 items-center gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-bold text-red-900">
-              <input type="radio" name="paymentMethod" value={cashPaymentMethod} checked readOnly className="accent-red-600" />
-              {asPage ? 'Pagas en efectivo al recibir' : 'Efectivo contra entrega'}
+              <input type="radio" name="paymentMethod" value={paymentMethod} checked readOnly className="accent-red-600" />
+              {assumedTransfer ? `Transferencia de prueba · ${formatCOP(0)} al recibir`
+                : asPage ? 'Pagas en efectivo al recibir' : 'Efectivo contra entrega'}
             </label>
-            {deliveryConfirmed && splitCash && <p className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">
+            {assumedTransfer && <p className="text-sm text-slate-700">
+              Para esta prueba damos por recibidos {formatCOP(total)} sin verificación bancaria. No hagas una transferencia.
+            </p>}
+            {!assumedTransfer && deliveryConfirmed && splitCash && <div className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">
               {asPage ? 'Cada repartidor cobrará el monto correspondiente a su entrega.'
                 : '💵 Al pagar contra entrega en pedido dividido, cada repartidor cobrará el monto proporcional de su envío correspondiente al entregártelo.'}
-            </p>}
-            {asPage && <p className="text-xs text-slate-600">Próximamente podrás pagar en línea con Wompi.</p>}
-          </fieldset>
+              {visibleCharges && !tip && deliveryQuote?.turboDividido?.shipments.length === plan.shipments.length &&
+                deliveryQuote.turboDividido.shipments.reduce((sum,leg)=>sum+leg.cashToCollect,0)===total &&
+                <ol aria-label="Efectivo por entrega" className="mt-2 space-y-1">
+                  {deliveryQuote.turboDividido.shipments.map(leg=>
+                    <li key={leg.shipmentId} className="flex justify-between gap-2">
+                      <span>Entrega {leg.shipmentIndex}</span><strong>{formatCOP(leg.cashToCollect)}</strong>
+                    </li>)}
+                </ol>}
+            </div>}
+            {asPage && !shippingOnly && <p className="text-xs text-slate-600">Próximamente podrás pagar en línea con Wompi.</p>}
+          </fieldset>}
 
+          {shippingOnly && <div id="shipping-only-notice" role="status" className="space-y-1 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-800">
+            {trialBlocked ? <p className="font-bold">{!deliveryQuote
+              ? 'Verificando la cotización de prueba…'
+              : trialMismatch
+              ? 'La prueba de envío está bloqueada. Vuelve a la tienda y revisa tu acceso.'
+              : 'Verifica la cotización para una unidad con entrega Turbo.'}</p>
+              : <>
+                <p className="font-bold">Entrega real con Rappi Cargo</p>
+                <p>{!assumedTransfer && `Pagas ${formatCOP(total)} en efectivo al recibir. `}{deliveryQuote?.cargoDuringPreparation
+                  ? 'Al confirmar, BOLT solicitará un repartidor mientras la sede prepara tu pedido. Podrás seguirlo aquí cuando Rappi active el enlace.'
+                  : 'Kennedy revisará el paquete antes de pedir un repartidor.'} El pedido no se cancelará automáticamente.</p>
+              </>}
+          </div>}
+          {ownerTrial && !shippingOnly && <div id="cargo-trial-warning" role="status" className="space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <p className="flex items-center gap-2 font-extrabold"><AlertTriangle className="size-5 shrink-0" aria-hidden="true" />Se creará una orden real en Rappi Cargo</p>
+            <p>BOLT solicitará la cancelación cuando el estado de la orden lo permita. Puede haber cargos. Si el repartidor ya recogió el paquete, Rappi podría rechazar la cancelación.</p>
+            <p>Solo Turbo desde Kennedy, una unidad sin receta ni cadena de frío. Sin propina.</p>
+            {trialBlocked && <p className="font-bold">{!deliveryQuote
+              ? 'Verificando la cotización de prueba…'
+              : !quotedTrial
+              ? 'La prueba está bloqueada. Vuelve a la tienda para abrir tu invitación o salir de la prueba.'
+              : 'Revisa la modalidad, la sede y el producto antes de enviar la prueba.'}</p>}
+          </div>}
+          {!privateTrial && deliveryQuote?.cargoDuringPreparation && !scheduled && canConfirmDelivery && !cartBlockReason && (
+            <p role="status" className="text-sm font-medium text-slate-700">
+              Al confirmar, BOLT solicitará un repartidor de Rappi Cargo mientras la sede prepara tu pedido.
+            </p>
+          )}
           {cartBlockReason && <p role="status" className="text-sm text-amber-800">{cartBlockReason} {demoCashReview && <button type="button" className="font-bold underline" onClick={onRefreshCatalog}>Actualizar cotización</button>}</p>}
           {asPage && !cartBlockReason && !cartItems.length && <p role="status" className="text-sm text-slate-700">Tu carrito está vacío.</p>}
-          {scheduled && deliveryQuote?.availableModes.scheduled && !selectedSlot && <p className="text-sm text-slate-700">Selecciona una franja para continuar.</p>}
-          {errorMessage && <button type="button" className="text-sm font-bold text-red-600 underline" onClick={onRefreshCatalog}>Actualizar carrito y volver a confirmar</button>}
+          {!privateTrial && scheduled && deliveryQuote?.availableModes.scheduled && !selectedSlot && <p className="text-sm text-slate-700">Selecciona una franja para continuar.</p>}
           <button
             type="submit"
+            aria-describedby={shippingOnly ? 'shipping-only-notice' : ownerTrial ? 'cargo-trial-warning' : undefined}
             disabled={isSubmitting || !!reviewAttempt || !canConfirmDelivery || !!cartBlockReason || !cartItems.length}
             className="w-full bg-red-600 hover:bg-red-700 disabled:bg-slate-400 text-white font-black py-4 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-500/30 transition active:scale-98 disabled:cursor-not-allowed"
           >
             {isSubmitting ? (
-              <span>Confirmando pedido…</span>
+              <span>{ownerTrial ? 'Enviando prueba…' : 'Confirmando pedido…'}</span>
             ) : (
               <>
-                <span>Confirmar pedido</span>
+                <span>{shippingOnly ? (trialBlocked ? 'Revisar cotización' : `Confirmar pedido por ${formatCOP(total)}`) : ownerTrial ? 'Enviar prueba a Rappi' : 'Confirmar pedido'}</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}

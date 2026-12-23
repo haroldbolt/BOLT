@@ -2,7 +2,7 @@ import React, {createContext, useContext, useEffect, useRef, useState} from 'rea
 import type {Product} from '../../types';
 import type {DeliveryQuote, QuoteRequest} from '../../lib/deliveryService';
 import {api} from '../../lib/api';
-import {hasSalePrice, presentationAvailability, prospectiveItems, selectedPresentation} from '../../lib/presentationSelection';
+import {singleUnitOnly, hasSalePrice, pendingCommercialTransport, presentationAvailability, prospectiveItems, selectedPresentation} from '../../lib/presentationSelection';
 import {CartActionGate, validateCartAddition} from '../../lib/catalogPurchase';
 
 type Feedback={productId:string;variantId?:string;text:string;error:boolean};
@@ -54,9 +54,10 @@ export function usePresentation(product:Product, detail?: {draft?: {productId:st
   if(!ctx) throw new Error('PresentationProvider is required');
   const selectorRef=useRef<HTMLFieldSetElement>(null);
   const [visible,setVisible]=useState(false);
-  const selected=selectedPresentation(product,ctx.choices[product.id]);
+  const selected=selectedPresentation(product,ctx.choices[product.id],ctx.storeId);
   const quantity=selected ? ctx.quantities[selected.id] || 0 : 0;
-  const desiredQuantity=selected && detail
+  const singleUnit=singleUnitOnly(selected);
+  const desiredQuantity=singleUnit ? 1 : selected && detail
     ? (detail.draft?.productId===selected.id ? detail.draft.quantity : Math.max(1,quantity))
     : undefined;
   const [result,setResult]=useState<{key:string;quote:DeliveryQuote|null}>();
@@ -64,7 +65,7 @@ export function usePresentation(product:Product, detail?: {draft?: {productId:st
   const hasDestination=!!ctx.request.destination.address.trim() && Number.isFinite(ctx.request.destination.coordinates?.lat) && Number.isFinite(ctx.request.destination.coordinates?.lng);
   const request:QuoteRequest | null=ctx.request.destination.coordinates ? {...ctx.request,destination:{...ctx.request.destination,coordinates:ctx.request.destination.coordinates},items:selected ? prospectiveItems(ctx.request.items || [],selected,desiredQuantity) : []} : null;
   const key=JSON.stringify(request);
-  const quoteVisible=!!detail || visible;
+  const quoteVisible=(!!detail || visible) && !!selected && !pendingCommercialTransport(selected);
   useEffect(()=>{
     const el=selectorRef.current;
     if(!el) return;
@@ -84,7 +85,9 @@ export function usePresentation(product:Product, detail?: {draft?: {productId:st
     return()=>{cancelled=true;clearTimeout(timer);document.removeEventListener('visibilitychange',refresh);};
   },[key,selected?.commerceRevision,quoteVisible,hasDestination,revision,ctx.quote]);
   const current=result?.key===key ? result : undefined;
-  const availability=presentationAvailability(selected,current?.quote || null,!current,hasDestination);
+  const availability=singleUnit && quantity > 0
+    ? {canAdd:false, message:'Ya tienes una unidad en el carrito. Máximo una por pedido.', available:0}
+    : presentationAvailability(selected,current?.quote || null,!current,hasDestination);
   const focusSelector=()=>{selectorRef.current?.scrollIntoView({block:'nearest',behavior:'smooth'});selectorRef.current?.querySelector<HTMLInputElement>('input:checked, input')?.focus();};
   return {selected,selectedId:selected?.variantId,select:(id:string)=>ctx.select(product.id,id),selectorRef,focusSelector,availability,quantity,desiredQuantity,hasDestination,retry:()=>retry(v=>v+1),storeId:current?.quote?.assignedStoreId || ctx.storeId,busy:!!ctx.busyId,adding:!!selected && ctx.busyId===selected.id,feedback:ctx.feedback?.productId===product.id && ctx.feedback.variantId===selected?.variantId ? ctx.feedback : undefined,add:async(commit:(product:Product)=>void)=>{if(!selected){focusSelector();return;}await ctx.add(selected,commit,desiredQuantity);retry(v=>v+1);}};
 }

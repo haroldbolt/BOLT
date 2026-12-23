@@ -80,6 +80,18 @@ assert.equal(week.series.length, 7);
 assert.deepEqual(week.stores.map(store => [store.id, store.orderCount]), [[suba.id, 5], [kennedy.id, 1]]);
 assert.equal(week.products[0].changePercent, null);
 
+const transferTrial = testOrder('kennedy-trial', '2026-11-13T06:10:00Z', {
+  storeId: kennedy.id,
+  fulfillmentStatus: 'ENTREGADO',
+  payment: { method: 'KENNEDY_TRIAL_TRANSFER', status: 'PENDIENTE', cashToCollect: 0, cashSettled: false },
+  totals: { ...seed.totals, total: 1_000 },
+  items: [{ ...item, price: 1_000, quantity: 1 }],
+});
+assert.deepEqual(buildBoltAdminSalesReport({
+  ...inputs, stores: [suba, kennedy], period: '7d', orders: [...orders, transferTrial],
+  runs: [...inputs.runs, { orderId: transferTrial.id, cashCollected: 0, deliveredAt: collectedAt, status: 'DELIVERED' }],
+}), week, 'La transferencia de prueba no suma ventas, recaudo ni unidades vendidas.');
+
 const demo = buildBoltAdminSalesReport({ ...inputs, period: '30d', demo: true });
 assert.equal(demo.from, '2026-10-15');
 assert.equal(demo.series.length, 30);
