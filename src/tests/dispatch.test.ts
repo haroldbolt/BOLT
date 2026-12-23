@@ -100,11 +100,11 @@ function setup(
         sku: product.sku,
         name: product.name,
         brand: "TEST",
-        presentation: "20kg",
+        presentation: product.presentation,
         price: 10000,
         quantity: 1,
         image: "",
-        weightKg: 20,
+        weightKg: product.weightKg,
         requiresPrescription: false,
       };
     Object.assign(base, {
@@ -137,7 +137,7 @@ function setup(
         tip: 0,
         discount: 0,
         total: count * 10000 + 10000,
-        totalWeightKg: count * 20,
+        totalWeightKg: count * product.weightKg,
       },
       payment: {
         method: cash ? "CASH_ON_DELIVERY" : "CARD",
@@ -155,8 +155,8 @@ function setup(
             parentOrderId: id,
             storeId: "HUB_SUBA",
             items: [{ ...item }],
-            weightKg: 20,
-            weightGrams: 20000,
+            weightKg: product.weightKg,
+            weightGrams: product.transport!.weightGrams,
             subtotal: 10000,
             cashToCollect: 0,
             fulfillmentStatus: "LISTO_PARA_DESPACHO",
@@ -720,22 +720,20 @@ test("Mixed own/external grouped purchase and own tie priority", async () => {
     true,
   );
 });
-test("Physics still enforce 50kg base, light margin and vehicle capacity", async () => {
-  const x = setup();
-  x.provision();
-  x.product.transport!.weightGrams = 50000;
-  x.product.transport!.packagingGrams = 0;
-  x.product.weightKg = 50;
-  const r = x.runs(x.order())[0];
-  await x.service.search(r.id);
-  assert(r.offerId);
-  const y = setup();
-  y.provision();
-  y.product.transport!.weightGrams = 53000;
-  y.product.transport!.packagingGrams = 0;
-  const ry = y.runs(y.order())[0];
-  await y.service.search(ry.id);
-  assert.equal(ry.offerId, undefined);
+test("Dispatch accepts 50 kg gross including packaging and rejects one gram over", async () => {
+  for (const extraGrams of [0, 1]) {
+    const x = setup();
+    const driverId = x.provision();
+    const vehicle = x.config.vehicles.find(v => v.driverId === driverId)!;
+    const transport = x.product.transport!;
+    transport.weightGrams = 50000 - vehicle.packagingGrams - transport.packagingGrams + extraGrams;
+    x.product.weightKg = transport.weightGrams / 1000;
+    x.product.presentation = x.product.weightKg + " kg";
+    const [run] = x.runs(x.order());
+    await x.service.search(run.id);
+    if (extraGrams === 0) assert(run.offerId);
+    else assert.equal(run.offerId, undefined);
+  }
 });
 
 test("First-party driver migration clears legacy sessions, caps lifetime and preserves active custody through restart and reauthentication", async () => {
