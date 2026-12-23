@@ -1,7 +1,9 @@
+import { CUSTOMER_SHIPPING, MAX_GROSS_GRAMS } from '../types/transport';
 import type { DeliveryQuote, QuoteRequest } from './deliveryService';
 import type { Product, Store } from '../types';
 import { planTransport, type TransportContext } from './transportPlanner';
 import {externalAvailability} from './externalDelivery';
+import { allocateCashCOP } from './orderAmounts';
 export function applyTransportQuote(q: DeliveryQuote, req: QuoteRequest, stores: Store[], products: Product[], context: TransportContext): DeliveryQuote {
   if(!req.items?.length || ['ADDRESS_NEEDS_CONFIRMATION','OUT_OF_COVERAGE','INSUFFICIENT_STOCK','STORE_CLOSED'].includes(q.eligibilityStatus) || !q.assignedStoreId) return q;
   // Preserve the geographical/slot rejection instead of replacing it with a capacity success.
@@ -13,7 +15,7 @@ export function applyTransportQuote(q: DeliveryQuote, req: QuoteRequest, stores:
   const subtotal=req.items.reduce((a,i)=>a+(products.find(p=>p.id===i.productId)?.price || 0)*i.quantity,0);
   const pricing=context.config.pricing;
   const provisionalMode=(q.recommendedMode || q.effectiveMode || req.requestedMode)==='PROGRAMADO' ? 'PROGRAMADO' : 'TURBO';
-  const provisionalPricing=provisionalMode==='PROGRAMADO' ? pricing : pricing.turbo || pricing;
+  const provisionalPricing=CUSTOMER_SHIPPING;
   const provisionalShipping=subtotal>=provisionalPricing.freeShippingFrom?0:provisionalPricing.shipping;
   q.charges={mode:provisionalMode,subtotal,freeShippingFrom:provisionalPricing.freeShippingFrom,shipping:provisionalShipping,serviceFee:pricing.serviceFee,total:subtotal+provisionalShipping+pricing.serviceFee};
   q.inventoryValidated=q.basketValidated;
@@ -71,26 +73,25 @@ export function applyTransportQuote(q: DeliveryQuote, req: QuoteRequest, stores:
     q.availableModes.turbo=false; q.availableModes.turboDividido=false; return q;
   }
   q.transportPlan=plan; q.reasonCode=plan.reasonCode; q.message=plan.message;
-  const turboPricing=q.recommendedMode!=='PROGRAMADO' ? pricing.turbo : undefined;
-  const effectivePricing=turboPricing || pricing;
-  // Provider operating costs stay in the transport plan. A Turbo customer pays the
-  // configured flat tariff once, regardless of the number or source of vehicles.
-  const ownShipping=turboPricing
-    ? (subtotal>=turboPricing.freeShippingFrom?0:turboPricing.shipping)
-    : (plan.shipments.some(s=>!s.vehicle.externalOffer) && subtotal<pricing.freeShippingFrom ? pricing.shipping : 0);
-  const externalShipping=turboPricing?0:plan.shipments.reduce((sum,s)=>sum+(s.vehicle.externalOffer?.shippingCOP || 0),0);
-  q.charges={mode:q.recommendedMode==='PROGRAMADO'?'PROGRAMADO':'TURBO',subtotal,freeShippingFrom:effectivePricing.freeShippingFrom,ownShipping,externalShipping,shipping:ownShipping+externalShipping,serviceFee:pricing.serviceFee,total:subtotal+ownShipping+externalShipping+pricing.serviceFee};
+  // The carrier's per-leg cost is operational. Charge the customer only once.
+  q.charges={...q.charges,mode:q.recommendedMode==='PROGRAMADO'?'PROGRAMADO':'TURBO',
+    ownShipping:provisionalShipping,externalShipping:0};
   if(q.recommendedMode!=='PROGRAMADO') q.estimatedMinutes=Math.max(...plan.shipments.map(s=>s.vehicle.externalOffer?.estimatedMinutes || q.estimatedMinutes || 25));
   q.basketValidated=!!q.inventoryValidated;
   q.totalWeightGrams=plan.shipments.reduce((a,s)=>a+s.productWeightGrams,0); q.totalWeightKg=q.totalWeightGrams/1000;
   // Reuse the existing split presentation contract. Proposal IDs are deterministic, not dispatch orders or PINs.
   q.turboDividido={totalWeightGrams:q.totalWeightGrams,totalWeightKg:q.totalWeightKg,thresholdGrams:context.config.baseLimitGrams,
-    shipmentCount:plan.shipments.length,maxWeightPerVehicleKg:Math.max(...plan.shipments.map(s=>s.vehicle.maxLoadGrams))/1000,
+    shipmentCount:plan.shipments.length,maxWeightPerVehicleKg:Math.min(MAX_GROSS_GRAMS,context.config.baseLimitGrams,Math.max(...plan.shipments.map(s=>s.vehicle.maxLoadGrams)))/1000,
     feasible:true,explanation:plan.message,commonDeadlineSeconds:1500,allShipmentsMeetDeadline:q.recommendedMode==='PROGRAMADO' || (q.estimatedMinutes || 26)<=25,
     shipments:plan.shipments.map((s,index)=>{
       const items=s.items.map(i=>{const p=products.find(p=>p.id===i.productId)!;return {...i,name:`${p.name} · ${p.presentation}`,unitWeightKg:p.transport!.weightGrams/1000,totalWeightKg:p.transport!.weightGrams*i.quantity/1000,totalWeightGrams:p.transport!.weightGrams*i.quantity,price:p.price};});
       const subtotal=items.reduce((a,i)=>a+i.price*i.quantity,0);
       return {shipmentIndex:index+1,shipmentId:`proposal-${index+1}`,items,weightGrams:s.productWeightGrams,weightKg:s.productWeightGrams/1000,subtotal,cashToCollect:subtotal,estimatedArrivalSeconds:(s.vehicle.externalOffer?.estimatedMinutes || q.estimatedMinutes || 0)*60,secretDeliveryCode:''};
     })};
+  const legs=q.turboDividido.shipments;
+  if (subtotal>0) {
+    const amounts=allocateCashCOP(q.charges.total,legs.map(s=>s.subtotal));
+    legs.forEach((leg,i)=>{ leg.cashToCollect=amounts[i]; });
+  }
   return q;
 }

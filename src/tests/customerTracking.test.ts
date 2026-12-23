@@ -282,10 +282,119 @@ test('split-order selection does not expose a sibling GPS or PIN; hidden warehou
   assert.equal(wrongChild.secretDeliveryCode, sibling.secretDeliveryCode);
 });
 
-test('external GPS is read from the selected Cargo shipment only and never projected as fleet telemetry', () => {
-  const externalRun: DispatchRun = {...run, shipmentId:'cargo-child', driverId:undefined, providerId:'rappi-cargo',
-    external:{key:run.id,reference:run.id,providerId:'rappi-cargo',status:'ASSIGNED',simulation:false,
-      quoteId:'private-quote',startedAt:started,updatedAt:now,costCOP:0,driver:{id:'private-id',name:'private-name'}}};
+const courier = { id: 'private-id', name: 'private-name', firstName: 'María Paula', phone: 'private-phone' };
+const booking: NonNullable<DispatchRun['external']> = {
+  key: run.id, reference: run.id, providerId: 'rappi-cargo', status: 'ASSIGNED', simulation: false,
+  cargoOrderId: 'private-cargo-id', quoteId: 'private-quote', startedAt: started, updatedAt: now, costCOP: 0, driver: courier,
+};
+const assigned: DispatchRun = {
+  ...run, driverId: undefined, providerId: booking.providerId, external: booking,
+  status: 'ASSIGNED', assignedAt: started + 1000, pickedUpAt: undefined,
+};
+
+const cargoTrackingUrl = 'https://cargo-tracking.rappi.com.co/eta/' + 'a'.repeat(18);
+test('Cargo usa únicamente el código del proveedor para la transferencia aprobada del comprador en ruta', () => {
+  const order: Order = { ...fixtureOrder, driver: undefined, secretDeliveryCode: '9999',
+    payment: { method: 'WOMPI_BANCOLOMBIA', status: 'APROBADO' } };
+  const external: NonNullable<DispatchRun['external']> = { ...booking, providerStage: 'PICKED_UP', cargoHandshakeCode: '0023' };
+  const picked: DispatchRun = { ...assigned, status: 'PICKED_UP', pickedUpAt: run.pickedUpAt, external };
+  const buyer = { ...fixture, order, authorizedBuyer: true, run: picked };
+  assert.equal(buildCustomerTracking(buyer).secretDeliveryCode, '0023');
+  for (const payment of [
+    { method: 'CASH_ON_DELIVERY', status: 'PENDIENTE' }, { method: 'CASH_ON_DELIVERY', status: 'APROBADO' },
+    { method: 'WOMPI_PSE', status: 'PENDIENTE' }, { method: 'WOMPI_PSE', status: 'REEMBOLSADO' },
+    { method: 'WOMPI_CARD', status: 'APROBADO' },
+  ] satisfies Order['payment'][]) {
+    assert.equal(buildCustomerTracking({ ...buyer, order: { ...order, payment } }).secretDeliveryCode, undefined);
+  }
+  for (const changes of [
+    { authorizedBuyer: false }, { run: assigned }, { run: { ...picked, orderId: 'other' } },
+    { run: { ...picked, cashDue: 10 } }, { run: { ...picked, pickedUpAt: undefined } },
+    ...([{ cargoHandshakeCode: undefined }, { cargoHandshakeCode: 'ApiToken' }, { reference: 'wrong' },
+      { providerStage: 'PENDING_REVIEW' }, { providerStage: 'DELIVERED' }, { cancellationPending: true },
+    ] satisfies Partial<typeof external>[]).map(fields => ({ run: { ...picked, external: { ...external, ...fields } } })),
+  ]) assert.equal(buildCustomerTracking({ ...buyer, ...changes }).secretDeliveryCode, undefined);
+});
+
+test('only the verified buyer can see the active shipment link', () => {
+  const external = { ...booking, cargoTrackingUrl };
+  const order: Order = { ...fixtureOrder, driver: undefined, fulfillmentStatus: 'EN_ALISTAMIENTO', timestamps: { confirmedAt: iso(confirmed) } };
+  const evidence = { ...fixture, order, run: { ...assigned, external } };
+  assert.equal(buildCustomerTracking(evidence).cargoTrackingUrl, undefined);
+  const buyer = { ...evidence, authorizedBuyer: true };
+  assert.equal(buildCustomerTracking(buyer).cargoTrackingUrl, cargoTrackingUrl);
+  for (const changes of [
+    { simulation: true }, { authorizedBuyer: false }, { order: { ...order, fulfillmentStatus: 'CANCELADO' as const } },
+    { run: { ...buyer.run, releaseRequested: true } }, { run: { ...buyer.run, orderId: 'other' } },
+    ...([{ reference: 'wrong' }, { key: 'wrong' }, { simulation: true }, { cargoOrderId: undefined },
+      { cancellationPending: true }, { status: 'CANCELLED' }, { status: 'REJECTED' }, { providerStage: 'FAILED' },
+      { providerStage: 'PENDING_REVIEW' }, { providerStage: 'DELIVERED' }, { providerStage: 'RETURNED' },
+      { cargoTrackingUrl: 'https://invalid.example/eta/' + 'b'.repeat(18) },
+    ] satisfies Partial<typeof booking>[]).map(fields => ({ run: { ...assigned, external: { ...external, ...fields } } })),
+  ]) {
+    assert.equal(buildCustomerTracking({ ...buyer, ...changes }).cargoTrackingUrl, undefined);
+  }
+});
+
+test('confirmed Cargo assignment shows only a safe first name during preparation without starting Turbo', () => {
+  const order: Order = { ...fixtureOrder, driver: undefined, fulfillmentStatus: 'EN_ALISTAMIENTO', timestamps: { confirmedAt: iso(confirmed) } };
+  const evidence = { ...fixture, order, run: assigned };
+  const result = buildCustomerTracking(evidence);
+  assert.equal(result.cargoCourierFirstName, 'María');
+  assert.equal(result.driver, null);
+  assert.equal(result.timing.startedAt, null);
+  assert.doesNotMatch(JSON.stringify(result), /private-|Paula/);
+  for (const firstName of [undefined, '', 'NOMBRE-PRIVADO', 'Nombre 3000000000', 'Nombre@example.org', '<nombre>', 'Juan\nOtro']) {
+    const external = { ...booking, driver: { ...courier, firstName } };
+    assert.equal(buildCustomerTracking({ ...evidence, run: { ...assigned, external } }).cargoCourierFirstName, undefined);
+  }
+  for (const changes of [
+    { assignedAt: undefined }, { assignedAt: now + 1 }, { releaseRequested: true }, { status: 'INCIDENT' as const },
+    { id: 'another' }, { driverId: 'own-driver' }, { transfer: { from: 'old', to: 'new', requestedBy: 'fixture' } },
+    ...([{ reference: 'another' }, { cancellationPending: true }, { cargoOrderId: undefined }, { simulation: true },
+      { driver: undefined }, { status: 'ACCEPTED' }, { providerStage: 'PICKED_UP' }, { providerStage: 'FAILED' },
+    ] satisfies Partial<typeof booking>[]).map(fields => ({ external: { ...booking, ...fields } })),
+  ]) {
+    assert.equal(buildCustomerTracking({ ...evidence, run: { ...assigned, ...changes } }).cargoCourierFirstName, undefined);
+  }
+});
+
+test('la fase de Cargo y el vehículo activo requieren un comprador y una reserva coherente, sin depender del enlace', () => {
+  const order: Order = { ...fixtureOrder, driver: undefined, fulfillmentStatus: 'EN_ALISTAMIENTO', timestamps: { confirmedAt: iso(confirmed) } };
+  const external = { ...booking, driver: { ...courier, firstName: undefined, vehicleType: 'motorbike' as const } };
+  const buyer = { ...fixture, order, run: { ...assigned, external }, authorizedBuyer: true, cargoMapEnabled: false };
+  const result = buildCustomerTracking(buyer);
+  assert.equal(result.cargoPhase, 'ASSIGNED');
+  assert.equal(result.cargoCourierVehicleType, 'motorbike');
+  assert.equal(result.cargoCourierFirstName, undefined);
+  assert.equal(result.cargoTrackingUrl, undefined);
+  assert.equal(result.timing.startedAt, null);
+  assert.doesNotMatch(JSON.stringify(result), /private-/);
+  const searching: DispatchRun = { ...assigned, status: 'SEARCHING', assignedAt: undefined,
+    external: { ...booking, status: 'ACCEPTED', driver: undefined } };
+  assert.equal(buildCustomerTracking({ ...buyer, run: searching }).cargoPhase, 'SEARCHING');
+  const picked: DispatchRun = { ...buyer.run, status: 'PICKED_UP', pickedUpAt: run.pickedUpAt,
+    external: { ...external, providerStage: 'PICKED_UP' } };
+  const route = buildCustomerTracking({ ...buyer, order: fixtureOrder, run: picked });
+  assert.equal(route.cargoPhase, 'PICKED_UP');
+  assert.equal(route.cargoCourierVehicleType, 'motorbike');
+  for (const changes of [
+    { authorizedBuyer: false }, { simulation: true }, { order: { ...order, demoCustomerCheckout: true as const } },
+    { run: { ...assigned, status: 'SEARCHING' as const, external } }, { run: picked },
+    { run: { ...buyer.run, releaseRequested: true } }, { run: { ...buyer.run, orderId: 'other' } },
+    ...([{ reference: 'other' }, { cancellationPending: true }, { status: 'ACCEPTED' },
+      { driver: undefined }, { providerStage: 'DELIVERED' }, { cargoCourierConflict: true },
+    ] satisfies Partial<typeof booking>[]).map(fields => ({ run: { ...assigned, external: { ...external, ...fields } } })),
+  ]) {
+    const hidden = buildCustomerTracking({ ...buyer, ...changes });
+    assert.equal(hidden.cargoPhase, undefined);
+    assert.equal(hidden.cargoCourierVehicleType, undefined);
+  }
+});
+
+test('external GPS and courier are read from the selected Cargo shipment only and never projected as fleet telemetry', () => {
+  const externalRun: DispatchRun = { ...assigned, shipmentId: 'cargo-child', status: 'PICKED_UP',
+    pickedUpAt: run.pickedUpAt, external: { ...booking, cargoTrackingUrl, providerStage: 'PICKED_UP' } };
   const child: ChildShipment = {...fixtureOrder, parentOrderId:fixtureOrder.id, shipmentId:'cargo-child', shipmentIndex:1,
     shipmentCount:2,weightKg:1,weightGrams:1000,subtotal:0,cashToCollect:0,secretDeliveryCode:'fixture-only'};
   const sibling = {...child,shipmentId:'sibling',shipmentIndex:2,assignmentId:'own-assignment'};
@@ -296,18 +405,27 @@ test('external GPS is read from the selected Cargo shipment only and never proje
     reads.push([orderId, shipmentId]);
     return location;
   };
-  const evidence = {...fixture,order,child,run:externalRun,getCargoLocation};
+  const evidence = {...fixture,order,child,run:externalRun,getCargoLocation,authorizedBuyer:true};
   const result = buildCustomerTracking(evidence);
+  assert.equal(result.cargoTrackingUrl, cargoTrackingUrl);
   assert.deepEqual(result.cargoLocation, location);
+  assert.equal(result.cargoCourierFirstName, 'María');
   assert.equal(result.telemetry, null);
   assert.equal(result.driver, null);
-  assert.doesNotMatch(JSON.stringify(result), /private-id|private-name|private-quote/);
+  assert.doesNotMatch(JSON.stringify(result), /private-|Paula/);
   for (const changes of [
     {child:undefined}, {child:sibling}, {run}, {run:{...externalRun,orderId:'other-order'}},
     {child:{...child,parentOrderId:'other-order'}}, {child:{...child,fulfillmentStatus:'ENTREGADO' as const}},
     {order:{...order,deliveryMode:'PROGRAMADO' as const}},
   ]) {
-    assert.equal(buildCustomerTracking({...evidence,...changes}).cargoLocation, undefined);
+    const hidden = buildCustomerTracking({...evidence,...changes});
+    assert.equal(hidden.cargoTrackingUrl, undefined);
+    assert.equal(hidden.cargoLocation, undefined);
+    assert.equal(hidden.cargoCourierFirstName, undefined);
   }
   assert.deepEqual(reads, [[order.id, child.shipmentId]]);
+  for (const providerStage of ['DELIVERED', 'FAILED', 'RETURNED', undefined] as const) {
+    const updated = { ...externalRun, external: { ...booking, providerStage } };
+    assert.equal(buildCustomerTracking({ ...evidence, run: updated }).cargoCourierFirstName, undefined);
+  }
 });

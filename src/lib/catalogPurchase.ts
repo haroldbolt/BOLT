@@ -1,6 +1,6 @@
 import type {Product} from '../types';
 import type {DeliveryQuote, QuoteRequest} from './deliveryService';
-import {hasSalePrice, presentationAvailability, prospectiveItems} from './presentationSelection';
+import {singleUnitOnly, hasSalePrice, presentationAvailability, prospectiveItems} from './presentationSelection';
 
 // One in-flight cart action across duplicate cards, categories and the detail sheet.
 export class CartActionGate {
@@ -29,6 +29,8 @@ export async function validateCartAddition({product,request,quote,isCurrent,comm
   isCurrent:()=>boolean; commit:(product:Product)=>void; quantity?:number;
 }) {
   if(!hasSalePrice(product)) throw new Error('Precio pendiente de confirmar');
+  if(singleUnitOnly(product) && ((quantity !== undefined && quantity !== 1) ||
+    request.items?.some(line => line.productId === product.id))) throw new Error('Máximo una unidad por pedido.');
   const result=await quote({...request,items:prospectiveItems(request.items || [],product,quantity)});
   if(!isCurrent()) throw new Error('Tu selección o carrito cambió. Revisa y vuelve a agregar.');
   const available=presentationAvailability(product,result,false,!!request.destination.address.trim());

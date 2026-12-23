@@ -69,6 +69,13 @@ test('Web Push descarta estimaciones vencidas y envíos fuera de orden, y conser
   now += 1000;
   run.external!.updatedAt = now;
   run.external!.providerStage = 'DELIVERED';
+  // Reconciling a historical closure must not send a fresh delivery alert.
+  run.external!.cargoDeliveredAt = now;
+  now += 601_000;
+  run.external!.updatedAt = now;
+  await worker.tick();
+  assert.equal(attempts.length, 3);
+  delete run.external!.cargoDeliveredAt;
   result = 410;
   await worker.tick();
   assert.equal(attempts.at(-1), 'Pedido entregado');

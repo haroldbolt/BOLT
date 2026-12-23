@@ -3,6 +3,7 @@ import React from 'react';
 import { Product } from '../../types';
 import { X, Scale, Plus, Minus, Check, AlertCircle, ShoppingBag, Trash2, FileText, Snowflake } from 'lucide-react';
 import { formatCOP } from '../../lib/formatters';
+import { selectedPresentation } from '../../lib/presentationSelection';
 
 interface ProductCompareModalProps {
   isOpen: boolean;
@@ -102,9 +103,10 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                 </div>
 
                 {compareProducts.map((prod) => {
-                  const inCartQty = cartQuantities[prod.id] || 0;
-                  const stock = prod.stockByStore[selectedStoreId] || 0;
-                  const reserved = prod.reservedStockByStore[selectedStoreId] || 0;
+                  const sale = prod.variantId ? prod : selectedPresentation(prod);
+                  const inCartQty = sale ? cartQuantities[sale.id] || 0 : 0;
+                  const stock = sale?.stockByStore[selectedStoreId] || 0;
+                  const reserved = sale?.reservedStockByStore[selectedStoreId] || 0;
                   const available = Math.max(0, stock - reserved);
                   const isOut = available <= 0;
 
@@ -159,15 +161,16 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
 
                       {/* Add to cart / Quantity controller */}
                       <div className="pt-2">
-                        {isOut ? (
+                        {sale && isOut && !inCartQty ? (
                           <div className="w-full py-2 bg-slate-200 text-slate-500 font-bold text-xs rounded-xl text-center">
                             Agotado en sede
                           </div>
-                        ) : inCartQty > 0 ? (
+                        ) : sale && inCartQty > 0 ? (
                           <div className="flex items-center justify-between bg-amber-400 rounded-xl px-2 py-1.5 text-slate-950 font-bold text-xs shadow-xs">
                             <button
                               type="button"
-                              onClick={() => onUpdateQuantity(prod, inCartQty - 1)}
+                              aria-label="Quitar una unidad"
+                              onClick={() => onUpdateQuantity(sale, inCartQty - 1)}
                               className="w-6 h-6 rounded-lg bg-black/10 hover:bg-black/20 flex items-center justify-center transition cursor-pointer"
                             >
                               <Minus className="w-3 h-3 stroke-[3]" />
@@ -175,7 +178,9 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                             <span className="tabular-nums font-black text-sm">{inCartQty}</span>
                             <button
                               type="button"
-                              onClick={() => onUpdateQuantity(prod, inCartQty + 1)}
+                              aria-label="Agregar una unidad"
+                              disabled={inCartQty >= available}
+                              onClick={() => onUpdateQuantity(sale, inCartQty + 1)}
                               className="w-6 h-6 rounded-lg bg-black/10 hover:bg-black/20 flex items-center justify-center transition cursor-pointer"
                             >
                               <Plus className="w-3 h-3 stroke-[3]" />
@@ -184,11 +189,15 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => onAddToCart(prod)}
+                            onClick={() => {
+                              // El catálogo abre el detalle si faltan opciones por elegir.
+                              if (!sale) onClose();
+                              onAddToCart(sale ?? prod);
+                            }}
                             className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
                           >
                             <ShoppingBag className="w-3.5 h-3.5" />
-                            <span>Agregar</span>
+                            <span>{sale ? 'Agregar' : 'Elegir presentación'}</span>
                           </button>
                         )}
                       </div>
@@ -218,7 +227,7 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                   <div key={p.id} className="font-semibold text-slate-800">
                     <div>{p.presentation}</div>
                     <div className="text-[11px] text-slate-400 tabular-nums">
-                      {p.weightKg} kg {p.unitPriceText && `· ${p.unitPriceText}`}
+                      {p.weightKg>0 ? p.weightKg.toLocaleString('es-CO')+' kg' : 'Peso por verificar'} {p.unitPriceText && `· ${p.unitPriceText}`}
                     </div>
                   </div>
                 ))}

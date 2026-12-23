@@ -32,9 +32,9 @@ try {
   assert.ok(split.transportPlan.shipments.every(shipment => shipment.grossWeightGrams <= 50_000));
   const largeBasket = [{ productId: sack.id, quantity: 3 }];
   const fallback = await quote(largeBasket);
-  assert.equal(fallback.recommendedMode, 'PROGRAMADO', fallback.message);
+  assert.equal(fallback.recommendedMode, 'TURBO_DIVIDIDO', fallback.message);
   assert.equal(fallback.transportPlan?.shipments.length, 3);
-  assert.equal(fallback.availableModes.turboDividido, false);
+  assert.equal(fallback.availableModes.turboDividido, true);
   assert.equal((await quote([{ productId: oversize.id, quantity: 1 }])).reasonCode, 'UNIT_EXCEEDS_CAPACITY');
 
   const slot = fallback.scheduledSlots.find(candidate => candidate.availableCapacity >= 3 && !candidate.cutoffPassed);
@@ -52,6 +52,8 @@ try {
       })),
     };
     const page = renderToStaticMarkup(createElement(CheckoutModal, props));
+    assert.match(page, /Por el peso de tu pedido, lo enviaremos con más de un conductor/);
+    assert.doesNotMatch(page, /repartidor asignado/i);
     assert.match(page, /Cada repartidor cobrará el monto correspondiente a su entrega/);
     assert.match(page, /<button type="submit"[^>]*><span>Confirmar pedido<\/span>/);
     assert.doesNotMatch(page, /<button type="submit"[^>]* disabled=""|Con embalaje:|Flota propia|Enviar solicitud/);

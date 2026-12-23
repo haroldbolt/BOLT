@@ -1,4 +1,5 @@
-import { fulfillmentLabels as statusLabels } from '../common/fulfillmentLabels';
+import {referenceSummary} from '../../lib/variantReference';
+import { deliveryLabels as statusLabels, isDeliveryClosed as isClosed, visibleDeliveryStatus } from '../common/fulfillmentLabels';
 import { cookieStaffWorkspace } from '../../lib/adminRecentVerification';
 import { firstPartySessions } from '../../lib/browserSessionPolicy';
 import { useStaffActivity } from '../../hooks/useStaffActivity';
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { FulfillmentStatus } from '../../types';
 import { formatCOP, formatDateBogota, formatTimeBogota } from '../../lib/formatters';
+import { ShipmentTimes } from './AdminShipmentTimes';
 import { api } from '../../lib/api';
 import { subscribeOrderChanges } from '../../lib/orderUpdatesClient';
 import { ProductImage } from '../common/ProductImage';
@@ -64,9 +66,9 @@ function landingFromUrl(): AdminLanding {
 }
 
 const isPending = (order: AdminOrder) => order.fulfillmentStatus === 'PENDIENTE_CONFIRMACION';
-const isClosed = (order: AdminOrder) => order.fulfillmentStatus === 'ENTREGADO' || order.fulfillmentStatus === 'CANCELADO';
 const orderLabel = (order: AdminOrder) => order.purchaseCode || order.orderNumber || order.id;
 const orderMode = (order: AdminOrder) => order.deliveryMode ?? order.deliveryReview?.requestedMode;
+const trialTransferLabel = 'Transferencia de prueba · Sin recaudo';
 
 function orderTab(order: AdminOrder): OrderTab {
   const mode = orderMode(order);
@@ -99,8 +101,12 @@ function Brand() {
   return <div className="ba-brand"><span className="ba-brand-icon"><Zap size={23} fill="currentColor" aria-hidden="true" /></span><span>BOLT<small>ADMIN</small></span></div>;
 }
 
-function Status({ status, cargoStatus }: { status: FulfillmentStatus; cargoStatus?: AdminOrder['cargoStatus'] }) {
-  status = cargoStatus ?? status;
+function Status({ status: fulfillmentStatus, cargoStatus, dispatch }: {
+  status: FulfillmentStatus; cargoStatus?: AdminOrder['cargoStatus']; dispatch?: AdminOrder['dispatch'];
+}) {
+  const status = cargoStatus ?? fulfillmentStatus;
+  if (status === 'REPARTIDOR_ASIGNADO' && dispatch?.providerId === 'rappi-cargo' && dispatch.status === 'SEARCHING')
+    return <span className="ba-status ba-status-neutral">Buscando repartidor</span>;
   const tone = status === 'PENDIENTE_CONFIRMACION' ? 'warning' : status === 'CON_INCIDENCIA' ? 'danger'
     : status === 'ENTREGADO' || status === 'CONFIRMADO' ? 'success' : 'neutral';
   return <span className={`ba-status ba-status-${tone}`}>{cargoStatus === 'ENTREGADO' ? 'Entregado por Cargo' : statusLabels[status] || status}</span>;
@@ -246,6 +252,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   const [orderFilters, setOrderFilters] = useState<Partial<Record<OrderTab, OrderFilters>>>({});
   const [inventorySearch, setInventorySearch] = useState('');
   const [inventoryQuery, setInventoryQuery] = useState('');
+  const [reviewOnly,setReviewOnly] = useState(false);
   const [inventoryScope, setInventoryScope] = useState<InventoryScope>(actor.canAdjustPrices && session.stores.length === 0 ? 'catalog' : 'store');
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -268,11 +275,10 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   const orderView = tab === 'orders' || tab === 'turbo' || tab === 'scheduled' ? tab : null;
   const orderFiltersForView = orderFilters[orderView ?? 'orders'] ?? defaultOrderFilters;
   const scopedOrders = orderView && orders ? (orderView === 'orders' ? orders : orders.filter(order => orderTab(order) === orderView)) : null;
-  const detail = scopedOrders?.find(order => order.id === selectedOrder);
-  const demoTrackingPath = detail && isDemo ? trackingPathFor(detail) : undefined;
   const demoCheckoutPath = '/demo/efectivo-suba';
   const demoDispatchOrders = isDemo ? orders?.filter(order => order.dispatch || order.demoCustomerCheckout) : undefined;
   const selectedDemoDispatchOrder = demoDispatchOrders?.find(order => order.id === selectedOrder);
+  const showReview = tab === 'inventory' && reviewOnly;
   const inventoryScopeForView = tab === 'inventory' ? inventoryScope : 'store';
   const inventory = inventoryResult?.scope === inventoryScopeForView ? inventoryResult : null;
   const showInventoryAdjustments = inventoryEditor?.mode === 'stock';
@@ -341,11 +347,11 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
     if (!storeId && inventoryScopeForView !== 'catalog') return;
     const controller = new AbortController();
     setInventoryError('');
-    void boltAdmin.inventory(token, storeId, inventoryQuery, offset, inventoryScopeForView, controller.signal).then(result => {
+    void boltAdmin.inventory(token, storeId, inventoryQuery, offset, inventoryScopeForView, controller.signal, showReview).then(result => {
       if (!controller.signal.aborted) setInventory({ ...result, scope: inventoryScopeForView });
     }).catch(failure => { if (!controller.signal.aborted) setInventoryError(errorText(failure)); });
     return () => controller.abort();
-  }, [storeId, token, revision, inventoryQuery, offset, inventoryScopeForView]);
+  }, [storeId, token, revision, inventoryQuery, offset, inventoryScopeForView, showReview]);
 
   function changeStore(id: string) {
     activeStore.current = id;
@@ -459,6 +465,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
 
   function returnToInventoryOrder() {
     if (!inventoryOrder) return;
+    if (inventoryOrder.tab !== 'dispatch') updateOrderFilters(inventoryOrder.tab, defaultOrderFilters);
     navigate(inventoryOrder.tab);
     setSelectedOrder(inventoryOrder.id);
   }
@@ -475,9 +482,12 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   const visibleOrders = scopedOrders?.filter(order => {
     const { status } = orderFiltersForView;
     const matchesStatus = status === 'all' || (status === 'active'
-      ? !isPending(order) && !isClosed(order) : (order.cargoStatus ?? order.fulfillmentStatus) === status);
+      ? !isPending(order) && !isClosed(order) : visibleDeliveryStatus(order) === status);
     return matchesStatus && (!query || normalize(`${orderLabel(order)} ${order.items.map(item => item.name).join(' ')}`).includes(query));
   });
+
+  const detail = visibleOrders?.find(order => order.id === selectedOrder);
+  const demoTrackingPath = detail && isDemo ? trackingPathFor(detail) : undefined;
 
   return <div className="bolt-admin ba-shell">
     {token && <AdminMfaStepUp token={token} method={session.mfaMethod} onVerified={() => setNotice('Identidad verificada. Puedes volver a guardar el cambio.')} />}
@@ -615,7 +625,10 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
           </aside>}
           <section className="ba-panel ba-inventory-list">
             <div className="ba-filters">
-              <SearchBox label="Buscar por SKU, producto o presentación" value={inventorySearch} change={setInventorySearch} />
+              <label className="ba-field"><span><input type="checkbox" checked={reviewOnly} onChange={event=>{
+                setReviewOnly(event.target.checked); setInventory(null); setOffset(0);
+              }} /> Solo pendientes de revisión de entrega</span></label>
+              <SearchBox label="Buscar por SKU, ID, producto o presentación" value={inventorySearch} change={setInventorySearch} />
               {actor.canAdjustPrices && <label className="ba-field ba-inventory-scope"><span className="ba-sr">Presentaciones visibles</span>
                 <select value={inventoryScope} onChange={event => changeInventoryScope(event.target.value === 'catalog' ? 'catalog' : 'store')}>
                   <option value="store" disabled={!storeId}>Presentaciones de la sede</option><option value="catalog">Todo el catálogo</option>
@@ -634,6 +647,11 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
                           <div aria-hidden="true"><ProductImage src={item.image} className="ba-inventory-thumbnail" loading="lazy" /></div>
                           <div className="ba-inventory-product-text">
                             <strong>{item.name}</strong><small>{[item.presentation, item.sku].filter(Boolean).join(' · ')}</small>
+                            {item.catalogReference && <>
+                              <small>ID de variante {item.variantId.split('/').pop()}</small>
+                              <small>{referenceSummary(item.catalogReference)}</small>
+                            </>}
+                            {item.deliveryReviewRequired && <small>Revisar peso, embalaje o restricciones antes del despacho</small>}
                             {!item.assignedToStore && <small>Sin asignación en esta sede</small>}
                             {item.demoReadOnly && <small>Solo consulta en la demo</small>}
                             {item.status && item.status !== 'ACTIVE' && <small>Inactivo</small>}
@@ -763,12 +781,14 @@ function OrderRows({ orders, selected, onSelect }: { orders: AdminOrder[]; selec
       return <tr key={order.id} data-selected={selected === order.id ? 'true' : undefined}>
         <th scope="row">
           <div className="ba-order-identity"><strong>{orderLabel(order)}</strong>
+            {order.cargoTrialState && <strong>Prueba de Cargo · No alistar ni entregar</strong>}
             {mode && <span className={`ba-status ${scheduled ? 'ba-mode-scheduled' : 'ba-mode-turbo'}`}>{deliveryModeLabel(mode)}</span>}
           </div>
           {scheduled && <p className="ba-order-schedule"><DeliverySchedule window={order.scheduledWindow} showLabel /></p>}
+          {order.payment?.method === 'KENNEDY_TRIAL_TRANSFER' && <small>{trialTransferLabel}</small>}
           <small>Recibido · {timeLabel(order.createdAt)}</small>
         </th>
-        <td><Status status={order.fulfillmentStatus} cargoStatus={order.cargoStatus} /></td><td>{number.format(order.items.reduce((sum, item) => sum + item.quantity, 0))} ud.</td>
+        <td><Status status={order.fulfillmentStatus} cargoStatus={order.cargoStatus} dispatch={order.dispatch} /></td><td>{number.format(order.items.reduce((sum, item) => sum + item.quantity, 0))} ud.</td>
         <td><button type="button" className="ba-icon-btn" aria-label={`Ver pedido ${orderLabel(order)}`} onClick={() => onSelect(order)}><ChevronRight size={19} /></button></td>
       </tr>;
     })}
@@ -778,7 +798,7 @@ function OrderRows({ orders, selected, onSelect }: { orders: AdminOrder[]; selec
 function AdminTurboTime({ order, shipment }: { order: ReceivedOrder; shipment?: NonNullable<AdminOrder['childShipments']>[number] }) {
   const mode = order.deliveryMode;
   const delivery = shipment ?? order;
-  const status = delivery.cargoStatus ?? delivery.fulfillmentStatus;
+  const status = visibleDeliveryStatus(delivery);
   const timing = shipment ? shipment.timing : order.timing;
   const [, tick] = useState(0);
   const running = status === 'EN_CAMINO' && timing?.source === 'PHYSICAL_PICKUP';
@@ -810,10 +830,13 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
-  const canPrepare = actor.canConfirm && (!order.demoReadOnly || (isDemo && order.demoCanPrepare));
+  const canPrepare = !order.cargoTrialState && actor.canConfirm && (!order.demoReadOnly || (isDemo && order.demoCanPrepare));
   const canOpenDispatch = isDemo ? !!order.dispatch || (!!order.demoCustomerCheckout && !isClosed(order))
-    : !!order.dispatch || (!isPending(order) && !isClosed(order));
+    : !!order.dispatch || (!isPending(order) && (!isClosed(order) || order.cargoStatus === 'ENTREGADO'));
   const cashToCollect = order.payment?.cashToCollect ?? 0;
+  const reviewCollection = [order, ...order.childShipments ?? []].some(
+    delivery => delivery.cargoStatus === 'PENDIENTE_REVISION' || delivery.cargoStatus === 'ENTREGADO',
+  );
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
     if (window.matchMedia('(max-width: 1050px)').matches) heading.current?.scrollIntoView({ block: 'start' });
@@ -826,7 +849,8 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
         const result = await boltAdmin.startPreparation(token, order.id, shipmentId);
         changed(result, 'Preparación iniciada.');
       } else {
-        const result = await boltAdmin.readyForDispatch(token, order.id, shipmentId);
+        if (order.cargoPackageCheck && !window.confirm('Antes de marcar el pedido como preparado, confirma que hay inventario, el paquete cerrado pesa como máximo 1 kg y cabe en 43 × 43 × 43 cm. ¿Cumple las tres condiciones?')) return;
+        const result = await boltAdmin.readyForDispatch(token, order.id, shipmentId, order.cargoPackageCheck);
         changed(result, shipmentId ? 'Entrega preparada para recoger.' : 'Pedido preparado para recoger.');
       }
     } catch (failure) { setError(errorText(failure)); }
@@ -841,7 +865,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
     } catch (failure) { setError(errorText(failure)); }
     finally { setPreparing(false); }
   };
-  function preparationButton(status: FulfillmentStatus, shipmentId?: string) {
+  function preparationButton(status: keyof typeof statusLabels, shipmentId?: string) {
     if (!canPrepare || (status !== 'CONFIRMADO' && status !== 'EN_ALISTAMIENTO')) return null;
     if (status === 'CONFIRMADO' && order.preparationStartsAt) return null;
     return <button type="button" className="ba-btn ba-btn-primary" disabled={preparing} onClick={() => void prepare(status, shipmentId)}>
@@ -851,7 +875,7 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
   return <section className="ba-panel ba-order-detail" aria-label="Detalle del pedido">
     <div className="ba-panel-head"><div><p>Detalle del pedido</p><h2 ref={heading} tabIndex={-1}>{orderLabel(order)}</h2></div><button className="ba-icon-btn" type="button" aria-label="Cerrar detalle del pedido" onClick={close}><X size={19} /></button></div>
     <div className="ba-order-body">
-      <Status status={order.fulfillmentStatus} cargoStatus={order.cargoStatus} />
+      <Status status={order.fulfillmentStatus} cargoStatus={order.cargoStatus} dispatch={order.dispatch} />
       {!order.isSplitOrder && <AdminTurboTime order={order} />}
       <dl className="ba-order-meta"><div><dt>Sede</dt><dd>{order.storeName}</dd></div><div><dt>Recibido</dt><dd>{timeLabel(order.createdAt)}</dd></div>
         <div><dt>Modalidad</dt><dd>{deliveryModeLabel(orderMode(order))}</dd></div>
@@ -861,19 +885,27 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
         </div>}
         {order.customer?.name && <div><dt>Cliente</dt><dd>{order.customer.name}{order.customer.phone && <> · {order.customer.phone}</>}</dd></div>}
         {order.deliveryAddress?.address && <div><dt>Destino</dt><dd>{order.deliveryAddress.address}</dd></div>}
+        {typeof order.deliveryAddress?.details === 'string' && order.deliveryAddress.details.trim() &&
+          <div><dt>Detalles de entrega</dt><dd>{order.deliveryAddress.details.trim()}</dd></div>}
       </dl>
       <section className="ba-order-items"><h3>Productos</h3><ul>{order.items.map(item => <li key={`${item.productId}:${item.sku}`}><span>{item.name}<small>{item.presentation}</small></span><strong>×{number.format(item.quantity)}</strong></li>)}</ul>
         <div><span>{isPending(order) ? 'Subtotal de productos' : 'Total del pedido'}</span><strong>{formatCOP(isPending(order) ? order.totals.subtotal : order.totals.total)}</strong></div>
       </section>
-      {!order.demoCustomerCheckout && order.payment?.status === 'PENDIENTE' && cashToCollect > 0 &&
+      {order.payment?.method === 'KENNEDY_TRIAL_TRANSFER' &&
+        <p className="ba-info"><FlaskConical size={16} aria-hidden="true" /> {trialTransferLabel}</p>}
+      {!order.demoCustomerCheckout && order.payment?.method === 'CASH_ON_DELIVERY' && order.payment.status === 'PENDIENTE' && cashToCollect > 0 &&
       <p className="ba-info">{order.demoCashCheckout ? 'Efectivo de prueba' :
-        order.cargoStatus === 'ENTREGADO' ? 'Recaudo por verificar' : 'Efectivo por recaudar'} · {formatCOP(cashToCollect)}</p>}
+        reviewCollection ? 'Recaudo por verificar' : 'Efectivo por recaudar'} · {formatCOP(cashToCollect)}</p>}
       {order.demoCustomerCheckout && <p className="ba-info"><FlaskConical size={16} aria-hidden="true" /> Pedido de prueba{order.payment?.cashToCollect === 0 && <> · Recaudo {formatCOP(order.payment.cashToCollect)}</>}</p>}
       {order.deliveryReview?.status === 'SIMULATED' && <p className="ba-info">Entrega simulada sin cobro.</p>}
       {isDemo && actor.role === 'COORDINACION' && order.canSimulateDelivery &&
         <button type="button" className="ba-btn ba-btn-primary" disabled={preparing} onClick={() => void simulateDelivery()}>
           Simular entrega sin cobro
         </button>}
+      {order.cargoTrialState && <p role="status"><strong>Prueba de Cargo · No alistar ni entregar.</strong>{' '}
+        {order.cargoTrialState === 'CANCELLED' ? 'Cancelación confirmada.' :
+          order.cargoTrialState === 'REVIEW' ? 'Verifica la orden en Cargo.' :
+          order.cargoTrialState === 'PENDING' ? 'Pendiente de solicitar la cancelación. Verifica la orden en Cargo.' : 'Cancelación solicitada.'}</p>}
       {order.demoReadOnly && !order.demoCanPrepare && !order.canSimulateDelivery && order.deliveryReview?.status !== 'SIMULATED' &&
         <p className="ba-info">Pedido recibido desde BOLT Cliente. Disponible para consulta en la demo.</p>}
       {!order.demoReadOnly && isPending(order) && (actor.canConfirm ? <DeliveryReviewPanel order={order} token={token} isDemo={isDemo}
@@ -883,8 +915,10 @@ function OrderDetail({ order, trackingPath, token, actor, isDemo, close, viewDis
         <h3>Entrega {child.shipmentIndex}</h3><Status status={child.fulfillmentStatus} cargoStatus={child.cargoStatus} />
         <AdminTurboTime order={order} shipment={child} />
         <ul>{child.items.map(item => <li key={`${item.productId}:${item.presentation}`}><span>{item.name}<small>{item.presentation}</small></span><strong>×{number.format(item.quantity)}</strong></li>)}</ul>
-        {preparationButton(child.fulfillmentStatus, child.shipmentId)}
-      </section>) : preparationButton(order.fulfillmentStatus)}
+        {preparationButton(visibleDeliveryStatus(child), child.shipmentId)}
+        <ShipmentTimes times={child.shipmentTimes} />
+      </section>) : preparationButton(visibleDeliveryStatus(order))}
+      {!order.isSplitOrder && <ShipmentTimes times={order.shipmentTimes} />}
       {(!isDemo || order.demoCustomerCheckout || order.demoCashCheckout) && order.items.length === 1 && !isClosed(order) && <button type="button" className="ba-btn ba-btn-secondary" onClick={viewInventory}><Box size={16} aria-hidden="true" /> Ver reserva en Inventario</button>}
       {canOpenDispatch && <button type="button" className="ba-btn ba-btn-secondary" onClick={viewDispatch}><Truck size={16} aria-hidden="true" /> Ver despacho</button>}
       {error && <p className="ba-error" role="alert"><CircleAlert size={16} />{error}</p>}
@@ -938,17 +972,22 @@ function DemoDispatchPanel({ order, actor, token, close, openOrder, viewInventor
   }
 
   return <section className="ba-panel ba-order-detail" aria-label="Detalle del despacho">
-    <div className="ba-panel-head"><div><p>Despacho de prueba</p><h2>{dispatch?.code || orderLabel(order)}</h2></div>
+    <div className="ba-panel-head"><div><p>{order.demoCustomerCheckout || order.demoCashCheckout ? 'Despacho de prueba' : 'Despacho'}</p><h2>{dispatch?.code || orderLabel(order)}</h2></div>
       <button className="ba-icon-btn" type="button" aria-label="Cerrar detalle del despacho" onClick={close}><X size={19} /></button>
     </div>
     <div className="ba-order-body">
-      <Status status={order.fulfillmentStatus} />
+      <Status status={order.fulfillmentStatus} cargoStatus={order.cargoStatus} dispatch={order.dispatch} />
       <dl className="ba-order-meta">
         <div><dt>Pedido</dt><dd>{orderLabel(order)}</dd></div>
         <div><dt>Sede</dt><dd>{order.storeName}</dd></div>
         <div><dt>Modalidad</dt><dd>{deliveryModeLabel(orderMode(order))}</dd></div>
-        {order.demoCashCheckout && dispatchStatus && <div><dt>Estado del despacho</dt><dd>{dispatchStatus}</dd></div>}
-        {dispatch?.driverName && <div><dt>Repartidor de prueba</dt><dd>{dispatch.driverName}</dd></div>}
+        {(order.demoCashCheckout || (dispatch?.providerId === 'rappi-cargo' && !order.cargoStatus &&
+          ['EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(order.fulfillmentStatus))) &&
+          dispatchStatus && <div><dt>Estado del despacho</dt><dd>{dispatchStatus}</dd></div>}
+        {dispatch?.providerId === 'rappi-cargo' && <div><dt>Primer aviso de Rappi Cargo</dt><dd>
+          {dispatch.cargoWebhookReceivedAt ? timeLabel(new Date(dispatch.cargoWebhookReceivedAt).toISOString()) : 'Sin aviso registrado'}
+        </dd></div>}
+        {dispatch?.driverName && <div><dt>{dispatch.providerId === 'rappi-cargo' ? 'Repartidor de Rappi Cargo' : 'Repartidor de prueba'}</dt><dd>{dispatch.driverName}</dd></div>}
         {orderMode(order) === 'PROGRAMADO' && <div><dt>Franja</dt><dd><DeliverySchedule window={order.scheduledWindow} /></dd></div>}
         {order.demoCashCheckout && order.payment?.cashToCollect !== undefined && <div><dt>Efectivo de prueba</dt><dd>{formatCOP(order.payment.cashToCollect)}</dd></div>}
         {!order.demoCashCheckout && order.payment?.cashToCollect === 0 && <div><dt>Recaudo</dt><dd>{formatCOP(order.payment.cashToCollect)}</dd></div>}

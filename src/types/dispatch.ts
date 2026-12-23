@@ -54,12 +54,34 @@ export interface DispatchOffer {
   estimate: PickupEstimate;
   vehicle: TransportVehicle;
 }
+/** Cargo's actual transport_media_type, distinct from the requested BIKE category. */
+export type CargoCourierVehicleType = "motorbike" | "bicycle" | "car" | "cargo_van" | "truck";
 export interface ExternalRequest {
   key: string;
   providerId: string;
   reference?: string;
   cargoOrderId?: string;
+  /** Private to a single booking. UNKNOWN also covers a crash while the POST is in flight. */
+  cargoReady?: {
+    rappiOrderId?: string;
+    state: 'WAITING' | 'UNKNOWN' | 'ACKNOWLEDGED' | 'REJECTED' | 'CONFLICT';
+    attempts: number;
+    retryAt?: number;
+    acknowledgedAt?: number;
+  };
+  /** Private recipient link. Omit from staff, public dispatches, logs and notifications. */
+  cargoTrackingUrl?: string;
+  /** Private to the buyer of this exact prepaid shipment, cleared when transit ends. */
+  cargoHandshakeCode?: string | null;
   cargoUpdatedAt?: number;
+  /** Dated events for this Cargo order. Store arrival differs from arrival at the customer. */
+  courierTimes?: { searchStartedAt?: number; assignedAt?: number; arrivedAtStore?: number };
+  /** Do not restore a previous courier's times from a full history after reassignment. */
+  previousCourierLastAt?: number;
+  /** Provider event time, distinct from when BOLT reconciled the report. */
+  cargoDeliveredAt?: number;
+  /** Both Cargo and BOLT identifiers were checked on the actual delivery event. */
+  cargoDeliveryMatched?: true;
   cargoArrivalReportedAt?: number;
   status:
     | "REQUESTING"
@@ -74,12 +96,20 @@ export interface ExternalRequest {
   costCOP: number;
   startedAt: number;
   updatedAt: number;
-  driver?: { id: string; name: string };
+  driver?: { id: string; name: string; firstName?: string; vehicleType?: CargoCourierVehicleType };
+  /** A conflicting rider was reported in transit. Preserve custody but withhold the profile and GPS. */
+  cargoCourierConflict?: true;
+  /** A newer, dated search withdrew the previous courier, without cancelling the reservation. */
+  cargoCourierReleasedAt?: number;
   estimate?: PickupEstimate;
   simulation: boolean;
   collected?: number;
   cancellationPending?: boolean;
-  providerStage?: 'PICKED_UP' | 'DELIVERED' | 'FAILED' | 'RETURNED';
+  /** A history entry showed custody even though the current status omitted the stage. */
+  trialCustodyReported?: true;
+  /** First authenticated status event matched to this exact Cargo booking. */
+  cargoWebhookReceivedAt?: number;
+  providerStage?: 'PICKED_UP' | 'PENDING_REVIEW' | 'DELIVERED' | 'FAILED' | 'RETURNED';
   pickupEvidence?: { pickedUpAt: string; sourceReference: string };
   cashCollectionIndicated?: boolean;
   cashCollectionReference?: string;

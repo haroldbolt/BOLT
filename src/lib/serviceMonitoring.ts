@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { RequestHandler } from 'express';
 import type { GeocodingDirection, GeocodingOutcome } from './geocodingProvider';
 
@@ -159,7 +160,7 @@ export function createServiceMonitoring(options: Options = {}) {
     recordGeocoding(direction: GeocodingDirection, outcome: GeocodingOutcome) {
       geocoding[direction] = {outcome, at:new Date(now()).toISOString()};
     },
-    observeDispatchEvents(events: readonly {id: string; type: string}[]) {
+    observeDispatchEvents(events: readonly {id: string; type: string; dispatchId?: string; detail?: string}[]) {
       const length = events.length;
       const lastId = length ? events[length - 1].id : undefined;
       const prior = dispatchCursor;
@@ -168,7 +169,19 @@ export function createServiceMonitoring(options: Options = {}) {
       // array with equal history; its stable last ID still identifies the cursor.
       if (!prior || length < prior.length || (prior.length && events[prior.length - 1].id !== prior.lastId)) return;
       for (let i = prior.length; i < length; i++) {
-        const { type } = events[i];
+        const { type, dispatchId, detail } = events[i];
+        if (type === 'CARGO_USER_CANCELLED' && dispatchId) {
+          // Only committed closures appear here. Do not log the order, courier or payment.
+          const fingerprint = createHash('sha256').update(dispatchId).digest('hex').slice(0, 16);
+          try { log(JSON.stringify({ event: 'cargo_user_cancelled', fingerprint })); }
+          catch { /* logging must not interrupt operations */ }
+        }
+        if (type === 'CARGO_CLOSING_STATE_RECOVERED' && dispatchId && (detail === 'PENDING_REVIEW' || detail === 'DELIVERED')) {
+          // Audit the one-time repair after commit. Never forward IDs, callback contents or payment data to alerts.
+          const fingerprint = createHash('sha256').update(dispatchId).digest('hex').slice(0, 16);
+          try { log(JSON.stringify({ event: 'cargo_closing_recovered', stage: detail, fingerprint })); }
+          catch { /* logging must not interrupt operations */ }
+        }
         if (type === 'INCIDENT') {
           ++dispatchSignals.incidents;
           incident({ signal: 'dispatch_incident', area: 'dispatch' }, now());

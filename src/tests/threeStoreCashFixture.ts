@@ -35,13 +35,24 @@ export const testStores = storeIds.map(id => {
   return { id, destination: { address, coordinates, municipality: 'Bogotá' } };
 });
 const source = fileURLToPath(new URL('../../', import.meta.url));
-type RequestOptions = { method?: string; body?: unknown; token?: string; key?: string; guest?: string; status?: number };
+type RequestOptions = { method?: string; body?: unknown; token?: string; key?: string; guest?: string; cookie?: string; status?: number };
 
 /** Empty temporary installation using the Express checkout and real auth, without demo orders or dispatch shortcuts. */
 export async function createThreeStoreCashFixture(options: {
   respondAsCargo?: boolean; cargoWebhookSecret?: string; webPush?: DeliveryPushConfig; simulation?: boolean;
-  ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[];
+  cargoCreateTrackingUrl?: string;
+  cargoRappiOrderId?: number;
+  fixturePrice?: number; ownFleetOnly?: boolean; cargoOnly?: boolean; splitSuba?: boolean; pickupReview?: boolean; catalogProducts?: Product[];
   kennedyCode?: string;
+  engativaVariant?: string;
+  cadastre?: boolean;
+  ownerTrial?: boolean;
+  shippingOnlyTrial?: boolean;
+  assumedTransfer?: boolean;
+  shopifyPilot?: object;
+  shopifyCatalog?: object;
+  googleMaps?: { apiKey: string; addressMapId: string; trackingMapId: string };
+  autoRequestTurbo?: boolean;
   kennedyPrice?: number;
   kennedyGrams?: number;
 } = {}) {
@@ -54,6 +65,7 @@ export async function createThreeStoreCashFixture(options: {
   const edge: Record<string, string> = options.kennedyCode ? { 'X-Forwarded-Proto': 'https' } : {};
   const runtime = fs.mkdtempSync(path.join(os.tmpdir(), options.simulation ? 'bolt-dispatch-simulation-rdi-' : 'bolt-rdi-checkout-'));
   const privateDir = path.join(runtime, '.bolt-private');
+  const catalogFile = path.resolve(privateDir, 'shopify-catalog.json');
   const dataDir = path.join(privateDir, 'orders');
   const localData = path.join(runtime, 'src/data');
   const egressLog = path.join(runtime, 'egress.log');
@@ -69,10 +81,13 @@ export async function createThreeStoreCashFixture(options: {
   async function request<T>(route: string, options: RequestOptions = {}): Promise<T> {
     assert.ok(route.startsWith('/') && !route.startsWith('//'));
     const method = options.method ?? (options.body === undefined ? 'GET' : 'POST');
-    const response = await checkoutFetch(origin + '/api/v1' + route, {
+    const send = options.cookie ? fetch : checkoutFetch;
+    const response = await send(origin + '/api/v1' + route, {
       method,
       headers: {
+        ...edge,
         'Content-Type': 'application/json',
+        ...(options.cookie && { Cookie: options.cookie }),
         ...(options.token && { Authorization: 'Bearer ' + options.token }),
         ...(options.guest && { 'X-Order-Token': options.guest }),
         ...(options.key && { 'Idempotency-Key': options.key }),
@@ -96,9 +111,15 @@ export async function createThreeStoreCashFixture(options: {
   async function start(checkoutEnabled: boolean) {
     assert.ok(!child || child.exitCode !== null || child.signalCode !== null);
     let startupLog = '';
+    const limits = options.shopifyPilot
+      ? { maxCashCOP: 29_600, externalBudgetCOP: 10_000 }
+      : { maxCashCOP: 200_000, externalBudgetCOP: 20_000 };
+    const capacity = options.shopifyPilot
+      ? { maxLoadGrams: 1_000, packagingGrams: 0, maxVolumeCm3: 79_507, cargoDimensionsCm: [43, 43, 43] }
+      : { maxLoadGrams: 55_000, packagingGrams: 500, maxVolumeCm3: 288_000, cargoDimensionsCm: [80, 60, 60] };
     const fakeSites = Object.fromEntries(storeIds.map(storeId => [storeId, {
-      pickingPointId: 'FIXTURE-' + storeId, vehicleType: 'BIKE', maxLoadGrams: 55_000,
-      packagingGrams: 500, maxVolumeCm3: 288_000, cargoDimensionsCm: [80, 60, 60],
+      pickingPointId: options.engativaVariant && storeId === 'HUB_ALAMOS' ? 88888 : (options.ownerTrial || options.shippingOnlyTrial) && storeId === 'HUB_KENNEDY' ? 16959 : 'FIXTURE-' + storeId,
+      vehicleType: 'BIKE', ...capacity, ...(options.engativaVariant && {maxLoadGrams:1000}),
     }]));
     child = spawn(process.execPath, ['--import', path.join(source, 'src/tests/threeStoreCashNetworkGuard.mjs'),
       '--import', 'tsx', path.join(source, 'server.ts')], {
@@ -106,8 +127,23 @@ export async function createThreeStoreCashFixture(options: {
       env: {
         PATH: process.env.PATH, NODE_ENV: 'production', BOLT_BIND_LOOPBACK_ONLY: '1', PORT: String(port),
         BOLT_DATA_DIR: dataDir, BOLT_TEST_EGRESS_LOG: egressLog,
+        ...(options.cadastre && { BOLT_TEST_CADASTRE: '1' }),
         ...(options.simulation ? { BOLT_DISPATCH_SIMULATION: '1' } : { BOLT_PILOT_STORE_IDS: storeIds.join(',') }),
         ...(options.respondAsCargo && { BOLT_TEST_CARGO_LOG: cargoLog, BOLT_CARGO_TRACKING_MAP_ENABLED: '1' }),
+        ...(options.cargoCreateTrackingUrl && { BOLT_TEST_CARGO_CREATE_TRACKING_URL: options.cargoCreateTrackingUrl }),
+        ...(options.cargoRappiOrderId && { BOLT_TEST_RAPPI_ORDER_ID: String(options.cargoRappiOrderId) }),
+        ...(options.ownerTrial && { BOLT_TEST_CARGO_OWNER_TRIAL: '1' }),
+        ...((options.shippingOnlyTrial || options.shopifyCatalog) && { BOLT_TEST_CARGO_AMOUNTS: '1' }),
+        ...(options.shopifyPilot && { BOLT_SHOPIFY_PILOT: JSON.stringify(options.shopifyPilot) }),
+        ...(options.shopifyCatalog && !options.kennedyCode && { BOLT_RELEASE_MODE:'commercial' }),
+        ...(options.shopifyCatalog && { BOLT_SHOPIFY_CATALOG_FILE: catalogFile, BOLT_TEST_CARGO_UNITS: '1' }),
+        ...(options.googleMaps && {
+          VITE_GOOGLE_MAPS_API_KEY: options.googleMaps.apiKey,
+          VITE_GOOGLE_MAPS_ADDRESS_MAP_ID: options.googleMaps.addressMapId,
+          VITE_GOOGLE_MAPS_TRACKING_MAP_ID: options.googleMaps.trackingMapId,
+          GOOGLE_MAPS_SERVER_API_KEY: 'fixture-server-only',
+        }),
+        ...(process.env.TSX_DISABLE_CACHE === '1' && { TSX_DISABLE_CACHE: '1' }),
         ...(options.cargoWebhookSecret && { BOLT_RAPPI_CARGO_WEBHOOK_SECRET: options.cargoWebhookSecret }),
         ...(options.webPush && {
           BOLT_TEST_PUSH_LOG: pushLog, BOLT_WEB_PUSH_SUBJECT: options.webPush.subject,
@@ -120,17 +156,28 @@ export async function createThreeStoreCashFixture(options: {
         ...(!options.simulation && checkoutEnabled && !options.ownFleetOnly ? {
           BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: randomUUID(),
           BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify({ cashCollectionApproved: true,
-            cashApprovalReference: 'FICTICIO-SOLO-PRUEBA-LOCAL', maxCashCOP: 200_000, externalBudgetCOP: 20_000, sites: fakeSites }),
+            cashApprovalReference: 'FICTICIO-SOLO-PRUEBA-LOCAL', ...limits, sites: fakeSites }),
         } : {}),
-        ...(options.kennedyCode && {
+        ...(options.kennedyCode && options.engativaVariant && {
+          BOLT_PUBLIC_ORIGIN: origin.replace('http:', 'https:'), BOLT_TRUSTED_PROXY_CIDRS: '127.0.0.0/8',
+          BOLT_ENGATIVA_TRIAL: JSON.stringify({variantId:options.engativaVariant,pickingPointId:88888,
+            inviteHash:createHash('sha256').update(options.kennedyCode).digest('hex'),expiresAt:new Date(Date.now()+3600000).toISOString()}),
+        }),
+        ...(options.kennedyCode && !options.engativaVariant && {
           BOLT_PUBLIC_ORIGIN: origin.replace('http:', 'https:'), BOLT_TRUSTED_PROXY_CIDRS: '127.0.0.0/8',
           BOLT_RAPPI_CARGO_ENABLED: '1', BOLT_RAPPI_CARGO_USER_TOKEN: randomUUID(),
           BOLT_KENNEDY_CHECKOUT: JSON.stringify({
+            ownerTrial: options.ownerTrial,
+            shippingOnlyTrial: options.shippingOnlyTrial,
+            assumedTransfer: options.assumedTransfer,
+            autoRequestTurbo: options.autoRequestTurbo,
             inviteHash: createHash('sha256').update(options.kennedyCode).digest('hex'),
-            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sku: kennedyCabanosSku, priceCOP: options.kennedyPrice ?? testPrice,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            sku: options.shippingOnlyTrial ? 'SHOPIFY-PILOT' : options.ownerTrial ? testSku : kennedyCabanosSku,
+            priceCOP: options.kennedyPrice ?? testPrice,
             parcel: fixtureProduct(testSku, options.kennedyGrams ?? 1000).transport,
-            cargoSettings: { cashCollectionApproved: true, cashApprovalReference: 'SIMULADO', maxCashCOP: 200_000,
-              externalBudgetCOP: 20_000, sites: { HUB_KENNEDY: { ...fakeSites.HUB_KENNEDY, pickingPointId: 16959, maxLoadGrams: 50_000 } } },
+            cargoSettings: { cashCollectionApproved: true, cashApprovalReference: 'SIMULADO', ...limits,
+              sites: { HUB_KENNEDY: { ...fakeSites.HUB_KENNEDY, pickingPointId: 16959, maxLoadGrams: Math.min(50_000, capacity.maxLoadGrams) } } },
           }),
         }),
       },
@@ -167,11 +214,19 @@ export async function createThreeStoreCashFixture(options: {
     return tokens;
   }
 
-  function cargoCalls(): { operation: string; reference?: string }[] {
+  function cargoCalls(): {
+    operation: string; reference?: string; preparationMinutes?: number; rappiOrderId?: string; requiresHandshake?: boolean;
+    amounts?: { total: number; tip: number; prices: number[]; method: string };
+    units?: number[];
+  }[] {
     return fs.existsSync(cargoLog) ? fs.readFileSync(cargoLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   }
   function pushCalls(): { encrypted: boolean; authenticated: boolean; topic: string; ttl: number }[] {
     return fs.existsSync(pushLog) ? fs.readFileSync(pushLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  }
+  function setCargoQuote(response: Record<string, unknown>) {
+    assert.ok(options.respondAsCargo);
+    fs.writeFileSync(cargoLog + '.quote.json', JSON.stringify(response));
   }
   function setCargoStatus(response: Record<string, unknown>) {
     assert.ok(options.respondAsCargo);
@@ -184,6 +239,7 @@ export async function createThreeStoreCashFixture(options: {
     for (const folder of ['catalogo-local', 'geography']) fs.symlinkSync(path.join(source, 'src/data', folder), path.join(localData, folder), 'dir');
     fs.symlinkSync(fs.realpathSync(path.join(source, 'node_modules')), path.join(runtime, 'node_modules'), 'dir');
     new FulfillmentStorage(dataDir).commit({ orders: [], drivers: [], audit: [], telemetry: {}, dispatch: newDispatchState() });
+    if (options.shopifyCatalog) fs.writeFileSync(catalogFile, JSON.stringify(options.shopifyCatalog), {mode:0o600});
     if (options.simulation) fs.writeFileSync(path.join(privateDir, 'dispatch-simulation.json'), JSON.stringify({
       kind: 'DISPATCH_SIMULATION', version: 1, initialized: true, admin: adminCredentials, drivers: [],
     }));
@@ -194,8 +250,8 @@ export async function createThreeStoreCashFixture(options: {
     }
     fs.writeFileSync(path.join(privateDir, 'transport-config.json'), JSON.stringify({ config, revision: 'rdi-fixture-only', audit: [] }));
     const product = {
-      ...fixtureProduct(testSku, 1_000), name: 'Alimento de prueba RDI', price: testPrice, bodegaIds: storeIds,
-      stockByStore: Object.fromEntries(storeIds.map(id => [id, testStock])),
+      ...fixtureProduct(testSku, 1_000), name: 'Alimento de prueba RDI', price: options.fixturePrice ?? testPrice, bodegaIds: storeIds,
+      stockByStore: Object.fromEntries(storeIds.map(id => [id, options.ownerTrial ? 1 : testStock])),
     };
     const customProducts = options.simulation ? [] : [product, ...(options.catalogProducts ?? [])];
     if (options.pickupReview) {
@@ -207,6 +263,6 @@ export async function createThreeStoreCashFixture(options: {
       }
     }
     fs.writeFileSync(path.join(localData, 'persisted-catalog-overrides.json'), JSON.stringify({ version: 1, overrides: {}, customProducts }));
-    return { origin, edge, adminCredentials, start, stop, request, login, registerFleet, driverTokens, cargoCalls, pushCalls, setCargoStatus, verifyNoEgress, dispose };
+    return { origin, edge, adminCredentials, start, stop, request, login, registerFleet, driverTokens, cargoCalls, pushCalls, setCargoStatus, setCargoQuote, verifyNoEgress, dispose };
   } catch (error) { await dispose(); throw error; }
 }

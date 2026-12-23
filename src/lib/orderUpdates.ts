@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Response } from 'express';
 import type { Order } from '../types';
 import type { OrdersRepository } from './ordersRepository';
@@ -19,7 +20,16 @@ export class OrderUpdates {
       const stage = (item: Pick<Order, 'fulfillmentStatus' | 'assignmentId' | 'timestamps'>) => {
         const run = item.assignmentId ? this.repo.dispatchState.runs[item.assignmentId] : undefined;
         return [item.fulfillmentStatus, item.timestamps?.prepCompletedAt, item.assignmentId,
-          run?.status, run?.driverId, run?.providerId, run?.external?.status, run?.external?.providerStage, run?.external?.cargoArrivalReportedAt];
+          run?.status, run?.driverId, run?.providerId, run?.external?.status, run?.external?.providerStage,
+          run?.external?.cargoArrivalReportedAt, run?.external?.cargoWebhookReceivedAt,
+          run?.arrivedAt, run?.external?.courierTimes,
+          // The same stage may be enriched later without a new timestamp.
+          run?.external && createHash('sha256').update(JSON.stringify([
+            run.external.driver?.id, run.external.driver?.firstName, run.external.driver?.vehicleType,
+            run.external.cargoCourierConflict, run.external.cargoCourierReleasedAt,
+          ])).digest('hex'),
+          run?.external?.cargoHandshakeCode && createHash('sha256').update(run.external.cargoHandshakeCode).digest('hex'),
+          run?.external?.cargoTrackingUrl && createHash('sha256').update(run.external.cargoTrackingUrl).digest('hex')];
       };
       const version = JSON.stringify([order.storeId, order.statusHistory?.length, order.deliveryReview?.status,
         stage(order), order.childShipments?.map(stage)]);

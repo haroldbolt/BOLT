@@ -1,3 +1,4 @@
+import { allocateCashCOP } from './orderAmounts';
 import crypto from "node:crypto";
 import { demoDriverPassword, isReviewDriver } from "./demoDriverSession";
 import { driverLifetimeMs, firstPartySessionsEnabled, sessionCookieName } from "./firstPartySession";
@@ -27,8 +28,11 @@ import type {
   ProviderQuote,
   ProviderResult,
 } from "./dispatchProviders";
-import { DISABLED_LIVE_PROVIDERS, providerShipment } from "./dispatchProviders";
+import { DISABLED_LIVE_PROVIDERS, cargoCourierVehicleType, kennedyFastPreparation, providerShipment, visibleDispatchStatus } from "./dispatchProviders";
 import { CargoLocationCache, type CargoCustody, type CargoLocationView } from "./cargoLocation";
+import { mergeCourierTimes } from "./adminShipmentTimes";
+import { cargoTrackingLink } from "./cargoTrackingLink";
+import { allowsCargoPrepaidDelivery, cargoHandshakeCode, isKennedyTrialTransfer } from "./cargoPayment";
 import { DispatchError } from "./dispatchError";
 export { DispatchError } from "./dispatchError";
 const fail = (code: string, message: string, status = 409): never => {
@@ -41,6 +45,8 @@ const passwordHash = (password: string, salt: string) =>
 const equal = (a: string, b: string) =>
   a.length === b.length &&
   crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const bookingDriver = ({ id, name, firstName, vehicleType }: NonNullable<ProviderResult["driver"]>) =>
+  ({ id, name, ...(firstName && { firstName }), ...(vehicleType && { vehicleType }) });
 const terminal = (s: string) => ["ENTREGADO", "CANCELADO"].includes(s);
 const isTurbo = (order: Order) => order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO';
 const actor = (id: string): OrderActor => ({ role: "CONDUCTOR", id });
@@ -233,7 +239,7 @@ export class DispatchService {
       ? order.childShipments
       : [order];
     // The confirmed checkout is the authority for amounts. Never charge total to every driver.
-    let remaining =
+    const remaining =
       order.payment.method === "CASH_ON_DELIVERY"
         ? (order.payment.cashToCollect ?? order.totals.total)
         : 0;
@@ -243,6 +249,8 @@ export class DispatchService {
       remaining > order.totals.total
     )
       fail("CASH_INVALID", "Saldo contraentrega inválido");
+    const amounts = remaining && !legacy ? allocateCashCOP(remaining,
+      shipments.map(s=>"subtotal" in s ? s.subtotal : order.totals.subtotal)) : [];
     shipments.forEach((s, i) => {
       const id = s.assignmentId!;
       if (!id)
@@ -252,18 +260,7 @@ export class DispatchService {
         );
       const code = `${order.purchaseCode}-E${String(i + 1).padStart(2, "0")}`;
       s.dispatchCode = code;
-      const cash =
-        i === shipments.length - 1
-          ? remaining
-          : Math.min(
-              remaining,
-              Math.round(
-                (order.payment.cashToCollect || order.totals.total) *
-                  (("subtotal" in s ? s.subtotal : order.totals.subtotal) /
-                    Math.max(1, order.totals.subtotal)),
-              ),
-            );
-      remaining -= cash;
+      const cash = amounts[i] ?? 0;
       // Quoted capacity is not an accepted driver assignment. Historical active drivers need explicit reconciliation.
       const legacyAssigned =
         legacy &&
@@ -783,12 +780,135 @@ export class DispatchService {
     return quote.estimate.kind === 'ROUTE' && Number.isFinite(quote.estimate.seconds) &&
       quote.estimate.seconds! >= 0 && this.ownTripFits(order, quote.estimate.seconds!);
   }
+  // A carrier booking and physical preparation are independent. Never infer readiness from a booking.
+  private preparingTurbo(order: Order, shipment: Order | ChildShipment) {
+    if (order.commercialAutoCargo === true) {
+      return !this.deps.simulation && this.deps.cargoOnly && order === shipment && !order.kennedyCheckoutInvite &&
+        !order.kennedyAutoCargo && !order.cargoTrialState && !order.kennedyShippingTrial && !order.cargoPackageCheck &&
+        order.deliveryMode === 'TURBO' && !order.isSplitOrder && !order.childShipments?.length &&
+        order.automaticPreparation === true && order.fulfillmentStatus === 'EN_ALISTAMIENTO' &&
+        order.payment.method === 'CASH_ON_DELIVERY' && order.items.length > 0 && !order.items.some(i=>i.requiresPrescription);
+    }
+    return !this.deps.simulation && order === shipment && order.kennedyAutoCargo === true &&
+      !!order.kennedyCheckoutInvite && (order.storeId === 'HUB_KENNEDY' || isKennedyTrialTransfer(order)) && order.deliveryMode === 'TURBO' &&
+      !order.isSplitOrder && !order.childShipments?.length && order.automaticPreparation === true &&
+      order.fulfillmentStatus === 'EN_ALISTAMIENTO' &&
+      (order.payment.method === 'CASH_ON_DELIVERY' || isKennedyTrialTransfer(order)) &&
+      order.items.length === 1 && order.items[0].quantity === 1 && !order.items[0].requiresPrescription;
+  }
+
+  // A restart without the invitation must not turn a ready trial into a public booking.
+  private transferTrialBlocked(order: Order) {
+    return (order.payment.method === 'KENNEDY_TRIAL_TRANSFER' || order.kennedyShippingTrial?.assumedTransfer === true) &&
+      (this.deps.simulation || !isKennedyTrialTransfer(order) || !this.deps.allowLiveProviderBooking?.(order));
+  }
+
+  // This flag is written only by the server at checkout. An invitation alone must
+  // never opt an existing purchase, a scheduled shipment or a split into the trial.
+  private cargoTrial(run: DispatchRun, order = this.repo.getOrderById(run.orderId)) {
+    if (!this.deps.simulation && order?.cargoTrialState && order.kennedyAutoCargo === true &&
+        order.kennedyCheckoutInvite && order.storeId === "HUB_KENNEDY" && order.deliveryMode === "TURBO" &&
+        !order.isSplitOrder && !order.childShipments?.length && !run.shipmentId &&
+        order.id === run.orderId && order.assignmentId === run.id && order.payment.method === "CASH_ON_DELIVERY" &&
+        order.items.length === 1 && order.items[0].quantity === 1 && !order.items[0].requiresPrescription) return order;
+  }
+
+  // Only the authenticated trial receipt needs the number shown in Cargo's history.
+  trialCargoNumber(order: Order) {
+    const run = order.cargoTrialState && order.assignmentId ? this.state.runs[order.assignmentId] : undefined;
+    if (!run || !this.cargoTrial(run, order)) return;
+    const e = run.external;
+    if (e && !e.simulation && e.providerId === 'rappi-cargo' && e.reference === run.id && e.key === run.id &&
+        e.cargoOrderId && /^[1-9]\d{0,30}$/.test(e.cargoOrderId)) return e.cargoOrderId;
+  }
+
+  private trialBeforePickup(run: DispatchRun, order: Order) {
+    return !run.driverId && !run.transfer && run.pickedUpAt === undefined && !order.timestamps.pickedUpAt &&
+      !run.external?.providerStage && !run.external?.pickupEvidence && !run.external?.trialCustodyReported && !order.driver &&
+      run.cashCollected === 0 && !run.external?.collected && !order.payment.cashSettled &&
+      order.payment.status === "PENDIENTE" &&
+      ["EN_ALISTAMIENTO", "LISTO_PARA_DESPACHO", "REPARTIDOR_ASIGNADO"].includes(order.fulfillmentStatus);
+  }
+
+  private cancelledPrivateBooking(run: DispatchRun, order = this.repo.getOrderById(run.orderId)) {
+    const e = run.external;
+    return !this.deps.simulation && e?.simulation === false && e.providerId === 'rappi-cargo' &&
+      e.status === 'CANCELLED' && !run.shipmentId && !!order && order.id === run.orderId &&
+      order.assignmentId === run.id && kennedyFastPreparation(order, order);
+  }
+
+  private cancellationCandidate(run: DispatchRun) {
+    const e = run.external;
+    const order = this.repo.getOrderById(run.orderId);
+    if (!order || order.deliveryReview?.status === 'PENDING' || !e || !this.cancelledPrivateBooking(run, order) ||
+        !this.deps.allowLiveProviderBooking?.(order) ||
+        e.key !== run.id || e.reference !== run.id || !e.cargoOrderId || e.cancellationPending ||
+        e.cargoReady?.state === 'CONFLICT' || e.cargoCourierConflict || e.cashCollectionReference || e.bankReceipt ||
+        e.cargoDeliveredAt || e.cargoDeliveryMatched || e.cargoArrivalReportedAt || e.returnReference ||
+        run.offerId || run.releaseRequested || run.deliveredAt || order.timestamps.deliveredAt ||
+        order.payment.transactionId || (order.payment.method !== 'CASH_ON_DELIVERY' && !isKennedyTrialTransfer(order)) ||
+        run.cashDue !== order.payment.cashToCollect || !this.trialBeforePickup(run, order) ||
+        (!['PENDING', 'SEARCHING', 'SEARCH_EXHAUSTED'].includes(run.status) &&
+          !(run.status === 'ASSIGNED' && run.providerId === e.providerId)) ||
+        Object.values(this.state.runs).some(other => other !== run && other.orderId === order.id)) return;
+    return order;
+  }
+
+  // Executed inside the repository transaction, including after a restart.
+  // Re-read custody and payment evidence after any asynchronous status request.
+  private closeUserCancellation(run: DispatchRun, result: ProviderResult, actorId: string) {
+    const e = run.external;
+    if (!e || !result.cargoUserCancelled || result.status !== 'CANCELLED' || result.reference !== run.id ||
+        !result.cargoOrderId || result.cargoOrderId !== e.cargoOrderId || !result.rappiOrderId ||
+        (e.cargoReady?.rappiOrderId && result.rappiOrderId !== e.cargoReady.rappiOrderId) ||
+        result.stage || result.cargoPickedUpAt !== undefined || result.cargoUpdatedAt === undefined ||
+        this.staleCargoResult(e, result)) return;
+    const order = this.cancellationCandidate(run);
+    if (!order) return;
+    this.checkResult(this.repo.transitionStatus(order.id, 'CANCELADO', { role: 'SISTEMA', id: actorId }, {
+      effectiveAt: result.cargoUpdatedAt, reason: 'Cancelación del usuario confirmada por Rappi Cargo antes de la recogida.',
+    }));
+    this.markCancelled(run, order);
+    run.reason = 'EXTERNAL_CANCELLED';
+    e.cargoUpdatedAt = result.cargoUpdatedAt;
+    delete run.assignedAt;
+    delete run.providerId;
+    delete e.driver;
+    delete e.cargoTrackingUrl;
+    delete e.cargoHandshakeCode;
+    this.event('CARGO_USER_CANCELLED', actorId, run.id);
+    return true;
+  }
+
+  private reviewTrial(run: DispatchRun, order: Order, reason: string) {
+    if (order.cargoTrialState === "REVIEW" || order.cargoTrialState === "CANCELLED") return;
+    order.cargoTrialState = "REVIEW";
+    this.event("CARGO_TRIAL_REVIEW", "SYSTEM", run.id, reason);
+  }
+
+  // Run inside the same transaction as the external result. Catalog reservations
+  // are projected from fulfillmentStatus, including any physical return hold.
+  private closeTrial(run: DispatchRun, order: Order, confirmed: boolean) {
+    this.checkResult(this.repo.transitionStatus(order.id, "CANCELADO", { role: "SISTEMA", id: "CARGO_TRIAL" }, {
+      reason: confirmed ? "Rappi Cargo confirmó la cancelación de la prueba privada."
+        : "Prueba privada cerrada sin reservar un despacho en Rappi Cargo.",
+    }));
+    this.markCancelled(run, order);
+    if (confirmed) order.cargoTrialState = "CANCELLED";
+    else this.reviewTrial(run, order, "NO_BOOKING");
+    run.reason = confirmed ? "CARGO_TRIAL_CANCELLED" : "CARGO_TRIAL_NOT_BOOKED";
+    this.event(run.reason, "SYSTEM", run.id);
+  }
+
   async search(id: string, adminId = "SYSTEM") {
     if (this.inFlight.has(id)) return;
     this.inFlight.add(id);
     try {
       const r = this.run(id),
         { order, shipment } = this.target(r);
+      if (order.cargoTrialState && (adminId !== "SYSTEM" || !this.cargoTrial(r, order) ||
+          order.cargoTrialState !== "PENDING" || r.external || !this.trialBeforePickup(r, order))) return;
+      if (this.cancelledPrivateBooking(r, order)) return;
       if (this.deps.simulation && this.deps.holdDispatch?.(order)) return;
       const cargoOnly = this.deps.cargoOnly || !!order.kennedyCheckoutInvite;
       const cargoScheduled = cargoOnly && order.deliveryMode === "PROGRAMADO";
@@ -812,8 +932,9 @@ export class DispatchService {
       )
         return;
       if (
-        !["PENDING", "SEARCHING"].includes(r.status) ||
-        shipment.fulfillmentStatus !== "LISTO_PARA_DESPACHO"
+        !["PENDING", "SEARCHING"].includes(r.status) || this.transferTrialBlocked(order) ||
+        (shipment.fulfillmentStatus !== "LISTO_PARA_DESPACHO" &&
+          !(this.preparingTurbo(order, shipment) && this.deps.allowLiveProviderBooking?.(order)))
       )
         return;
       if (this.holdForPrescription(r, order, shipment)) return;
@@ -914,8 +1035,9 @@ export class DispatchService {
           (r.cashDue > 0 && !p.capabilities.cashCollection)
         )
           continue;
+        const context = p.simulation ? undefined : providerShipment(order, shipment);
         if (!p.simulation) {
-          const vehicle = p.vehicleFor?.(order.storeId, order.deliveryMode || "TURBO", r.cashDue);
+          const vehicle = p.vehicleFor?.(order.storeId, order.deliveryMode || "TURBO", r.cashDue, context?.payment);
           if (!vehicle || !this.fit(r, vehicle, true)) continue;
         }
         try {
@@ -925,7 +1047,7 @@ export class DispatchService {
               storeId: order.storeId,
               mode: order.deliveryMode || "TURBO",
               cashCOP: r.cashDue,
-              ...(!p.simulation && { shipment: providerShipment(order, shipment) }),
+              ...(context && { shipment: context }),
             }),
           );
           if (
@@ -1019,6 +1141,15 @@ export class DispatchService {
       }
     } finally {
       this.inFlight.delete(id);
+      const run = this.state.runs[id];
+      // No booking record means requestExternal has not contacted the carrier.
+      // Never release a reservation after an ambiguous order-create.
+      if (adminId === "SYSTEM" && run && !run.external &&
+          (run.status === "SEARCH_EXHAUSTED" || run.reason === "CARGO_CAPACITY_UNAVAILABLE")) {
+        const trial = this.cargoTrial(run);
+        if (trial?.cargoTrialState === "PENDING" && this.trialBeforePickup(run, trial))
+          this.repo.transaction(() => this.closeTrial(run, trial, false));
+      }
     }
   }
   private externalCostAllowed(r: DispatchRun, cost: number, provider: DispatchProvider) {
@@ -1053,6 +1184,15 @@ export class DispatchService {
         !this.externalCostAllowed(r, q.costCOP, p)
       )
         return;
+      // A cancellation may arrive while the provider is quoting the trip.
+      const target = this.target(r);
+      if (this.transferTrialBlocked(target.order)) return;
+      if (target.order.cargoTrialState && (target.order.cargoTrialState !== "PENDING" ||
+          !this.cargoTrial(r, target.order) || !this.trialBeforePickup(r, target.order) ||
+          r.external || p.id !== "rappi-cargo" || p.simulation || !p.capabilities.cancel)) return;
+      if (target.shipment.fulfillmentStatus !== "LISTO_PARA_DESPACHO" &&
+          !(p.id === 'rappi-cargo' && this.preparingTurbo(target.order, target.shipment) &&
+            this.deps.allowLiveProviderBooking?.(target.order))) return;
       const confirmedLoad = this.fit(r, q.vehicle, !p.simulation);
       if (!confirmedLoad) return;
       const key = p.simulation ? `${r.id}:${crypto.randomUUID()}` : r.id;
@@ -1061,6 +1201,9 @@ export class DispatchService {
         key,
         providerId: p.id,
         status: "REQUESTING",
+        ...(!p.simulation && p.id === 'rappi-cargo' && kennedyFastPreparation(target.order, target.shipment) && {
+          cargoReady: { state: 'WAITING' as const, attempts: 0 },
+        }),
         quoteId: q.id,
         providerName: p.name,
         confirmedLoad,
@@ -1092,7 +1235,103 @@ export class DispatchService {
     } catch {
       this.applyExternal(r.id, key, { status: "UNKNOWN" });
     }
+    // Verify the new order now, without waiting for the normal polling interval.
+    // If the provider cannot identify it yet, tick() will keep reading the same key.
+    if (order.cargoTrialState === "PENDING") await this.reconcile(r.id);
+    if (order.kennedyShippingTrial?.packageConfirmed) await this.notifyCargoReady(r.id);
   }
+
+  /** A notification on the existing Rappi order, never a second booking. */
+  async notifyCargoReady(id: string) {
+    const run = this.state.runs[id];
+    const e = run?.external;
+    const ready = e?.cargoReady;
+    if (!e || !ready || ready.state !== 'WAITING' || !ready.rappiOrderId ||
+        (ready.retryAt ?? 0) > this.now() || this.deps.simulation || e.simulation ||
+        run.id !== id || (run.providerId && run.providerId !== e.providerId) ||
+        e.providerId !== 'rappi-cargo' || e.key !== id || e.reference !== id || !e.cargoOrderId ||
+        !['ACCEPTED', 'ASSIGNED'].includes(e.status) || !['SEARCHING', 'ASSIGNED'].includes(run.status) ||
+        run.shipmentId || run.driverId || run.transfer || run.releaseRequested || run.pickedUpAt !== undefined ||
+        run.deliveredAt !== undefined || e.providerStage || e.pickupEvidence || e.cancellationPending ||
+        e.cargoCourierConflict || this.externalCancellations.has(id)) return;
+    const { order, shipment } = this.target(run);
+    if (!kennedyFastPreparation(order, shipment) || order.id !== run.orderId || order.assignmentId !== id ||
+        !order.kennedyShippingTrial?.packageConfirmed || !order.timestamps.prepCompletedAt ||
+        !['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(order.fulfillmentStatus) ||
+        order.timestamps.pickedUpAt || !this.deps.allowLiveProviderBooking?.(order)) return;
+    const provider = this.providerEnabled(this.deps.providers?.find(p => p.id === e.providerId), false);
+    if (!provider?.markReady) return;
+
+    // Claim synchronously on disk before the network call. A crash or ambiguous
+    // response is reconciled via order_ready_at, never by replaying a possibly sent POST.
+    const rappiId = ready.rappiOrderId;
+    this.repo.transaction(() => {
+      ready.state = 'UNKNOWN';
+      ready.attempts++;
+      delete ready.retryAt;
+      this.event('CARGO_READY_REQUESTED', 'SYSTEM', id);
+    });
+    let result: Awaited<ReturnType<typeof provider.markReady>>;
+    try { result = await provider.markReady(rappiId); }
+    catch { result = 'UNKNOWN' as const; }
+    const current = this.state.runs[id]?.external;
+    const claim = current?.cargoReady;
+    if (!current || current.key !== id || current.startedAt !== e.startedAt || current.cargoOrderId !== e.cargoOrderId ||
+        claim?.rappiOrderId !== rappiId || claim.state !== 'UNKNOWN' || claim.attempts !== ready.attempts) return;
+    this.repo.transaction(() => {
+      if (result === 'NOT_SENT' && claim.attempts < 4) {
+        claim.state = 'WAITING';
+        claim.retryAt = this.now() + [5_000, 15_000, 60_000][claim.attempts - 1];
+      } else {
+        claim.state = result === 'NOT_SENT' ? 'REJECTED' : result;
+        if (result === 'ACKNOWLEDGED') claim.acknowledgedAt = this.now();
+      }
+      this.event('CARGO_READY_' + result, 'SYSTEM', id);
+    });
+  }
+
+  private staleCargoResult(booking: NonNullable<DispatchRun["external"]>, result: ProviderResult) {
+    const at = result.cargoUpdatedAt;
+    return !booking.simulation && at !== undefined && (!Number.isSafeInteger(at) ||
+      at < booking.startedAt || at > this.now() || at < (booking.cargoUpdatedAt ?? 0));
+  }
+
+  // Cargo has already accepted this exact booking. The local search deadline
+  // limits unconfirmed requests, not the time a courier may take to accept.
+  private cargoAwaitingCourier(run: DispatchRun) {
+    const e = run.external;
+    if (!e || e.simulation || e.providerId !== "rappi-cargo" || e.status !== "ACCEPTED" ||
+        e.key !== run.id || e.reference !== run.id || !e.cargoOrderId ||
+        e.cancellationPending || e.providerStage || e.driver || e.pickupEvidence || e.trialCustodyReported ||
+        run.driverId || run.transfer || run.releaseRequested || run.assignedAt !== undefined ||
+        run.pickedUpAt !== undefined || run.deliveredAt !== undefined || run.cashCollected !== 0) return false;
+    const { order, shipment } = this.target(run);
+    return order.id === run.orderId && shipment.assignmentId === run.id && !order.cargoTrialState &&
+      !terminal(order.fulfillmentStatus) && order.deliveryReview?.status !== "PENDING" &&
+      !this.prescriptionPending(order, shipment) && !shipment.timestamps?.pickedUpAt &&
+      (shipment.fulfillmentStatus === "LISTO_PARA_DESPACHO" || this.preparingTurbo(order, shipment));
+  }
+
+  private cargoClosingIncident(run: DispatchRun) {
+    const e = run.external;
+    return !!e && !e.simulation && e.providerId === "rappi-cargo" && e.key === run.id &&
+      e.reference === run.id && !!e.cargoOrderId && !e.cancellationPending &&
+      !run.driverId && !run.transfer && run.status === "INCIDENT" &&
+      (e.providerStage === "FAILED" || e.providerStage === "DELIVERED") &&
+      run.reason === "EXTERNAL_PROVIDER_" + e.providerStage + "_REQUIRES_RECONCILIATION";
+  }
+
+  private projectedCourierTimes(run: DispatchRun, result: ProviderResult) {
+    const e = run.external!;
+    if (!result.courierTimes || e.simulation || e.providerId !== "rappi-cargo" || run.driverId ||
+        (e.cargoCourierReleasedAt !== undefined && !result.cargoSearching) ||
+        e.cancellationPending || e.key !== run.id || (e.reference && e.reference !== run.id) ||
+        result.reference !== run.id || !result.cargoOrderId || result.cargoOrderId !== e.cargoOrderId ||
+        (result.status !== "ASSIGNED" && result.status !== "ACCEPTED")) return e.courierTimes;
+    return mergeCourierTimes(e, result.courierTimes, Math.min(this.now(), run.pickedUpAt ?? Infinity,
+      result.cargoPickedUpAt ?? Infinity, result.cargoUpdatedAt ?? Infinity));
+  }
+
   applyExternal(id: string, key: string, result: ProviderResult, actorId = "SYSTEM") {
     this.repo.transaction(() => {
       const r = this.run(id),
@@ -1101,19 +1340,161 @@ export class DispatchService {
         !e ||
         e.key !== key ||
         (!e.simulation && result.cargoOrderId && e.cargoOrderId && e.cargoOrderId !== result.cargoOrderId) ||
-        (!e.simulation && result.cargoUpdatedAt !== undefined &&
-          (result.cargoUpdatedAt < e.startedAt || result.cargoUpdatedAt > this.now() ||
-           result.cargoUpdatedAt < (e.cargoUpdatedAt ?? 0))) ||
+        (result.status === 'CANCELLED' && e.cargoReady?.rappiOrderId && result.rappiOrderId &&
+          result.rappiOrderId !== e.cargoReady.rappiOrderId) ||
+        this.staleCargoResult(e, result) ||
         ["CANCELLED", "REJECTED"].includes(e.status) ||
         ["DELIVERED", "CANCELLED"].includes(r.status)
       )
         return;
+      const trial = !e.simulation && e.providerId === "rappi-cargo" ? this.cargoTrial(r) : undefined;
+      if (trial) {
+        if (e.key !== r.id || (e.reference && e.reference !== r.id) ||
+            (result.reference && result.reference !== r.id)) return;
+        if (result.cargoPickedUpAt !== undefined && !result.stage) e.trialCustodyReported = true;
+        if (result.stage || result.cargoPickedUpAt !== undefined || !this.trialBeforePickup(r, trial)) {
+          this.reviewTrial(r, trial, "CUSTODY_OR_INCIDENT");
+          // A late pickup signal takes precedence over an in-flight cancellation.
+          if (result.stage) e.cancellationPending = false;
+          else return;
+        }
+        if (result.status === "CANCELLED" && (result.reference !== r.id || !result.cargoOrderId)) return;
+        if (result.status === "REJECTED" && (e.cargoOrderId || e.status !== "REQUESTING")) return;
+        if (trial.cargoTrialState === "REQUESTED" && !this.externalCancellations.has(key) && result.status !== "CANCELLED")
+          this.reviewTrial(r, trial, "CANCELLATION_UNCONFIRMED");
+      }
+      // A courier can release the order while Cargo keeps the same reservation.
+      // Without a newer dated change, a late poll must not erase or restore a profile.
+      if (!e.simulation && e.providerId === "rappi-cargo" && !trial && !r.driverId && !e.cancellationPending &&
+          e.key === r.id && e.reference === r.id && result.reference === r.id && result.cargoOrderId &&
+          result.cargoOrderId === e.cargoOrderId && e.status === "ASSIGNED" && result.cargoUpdatedAt !== undefined) {
+        if (result.cargoSearching && result.status === "ACCEPTED" && r.status === "ASSIGNED" &&
+            !r.pickedUpAt && !e.providerStage && !e.pickupEvidence && !r.transfer && !r.releaseRequested &&
+            result.cargoUpdatedAt > (e.cargoUpdatedAt ?? r.assignedAt ?? e.startedAt)) {
+          e.previousCourierLastAt = e.cargoUpdatedAt ?? r.assignedAt ?? e.startedAt;
+          delete e.courierTimes;
+          delete e.driver;
+          e.cargoCourierReleasedAt = e.cargoUpdatedAt = result.cargoUpdatedAt;
+        } else if (e.cargoCourierReleasedAt && result.cargoUpdatedAt > e.cargoCourierReleasedAt &&
+            result.status === "ASSIGNED" && result.driver &&
+            ((!result.stage && !e.providerStage && r.status === "ASSIGNED") || result.stage === "PICKED_UP")) {
+          e.driver = bookingDriver(result.driver);
+          delete e.cargoCourierReleasedAt;
+          this.event("DISPATCH_ASSIGNED", actorId, id, e.providerId);
+        }
+      }
+      // A fresh assignment may supersede the courier only before custody begins.
+      // After pickup a different ID must never inherit a customer's live tracking.
+      if (!e.simulation && e.providerId === "rappi-cargo" && !r.driverId && !e.cancellationPending &&
+          e.key === e.reference && result.reference === e.key && result.cargoOrderId &&
+          result.cargoOrderId === e.cargoOrderId && e.status === "ASSIGNED" && result.status === "ASSIGNED" &&
+          e.driver && result.driver && (!result.stage || result.stage === "PICKED_UP")) {
+        if (r.status === "ASSIGNED" && r.pickedUpAt === undefined && !e.providerStage &&
+            result.cargoUpdatedAt !== undefined && result.cargoUpdatedAt > (e.cargoUpdatedAt ?? r.assignedAt ?? e.startedAt) &&
+            e.driver.id !== result.driver.id) {
+          e.previousCourierLastAt = e.cargoUpdatedAt ?? r.assignedAt ?? e.startedAt;
+          delete e.courierTimes;
+          e.driver = bookingDriver(result.driver);
+          e.updatedAt = this.now();
+          this.event("DISPATCH_ASSIGNED", actorId, id, e.providerId);
+        } else if (e.driver.id !== result.driver.id && result.stage === "PICKED_UP") {
+          delete e.driver.firstName;
+          delete e.driver.vehicleType;
+          e.cargoCourierConflict = true;
+          this.cargoLocations.remove(r.id);
+        } else if (e.driver.id === result.driver.id && !e.cargoCourierConflict &&
+            ((!r.pickedUpAt && !e.providerStage) || (e.providerStage === "PICKED_UP" && result.stage === "PICKED_UP"))) {
+          // A matching poll or callback may complete a partial profile, even at the same event time.
+          if (!e.driver.firstName && result.driver.firstName) e.driver.firstName = result.driver.firstName;
+          const vehicleType = cargoCourierVehicleType(result.driver.vehicleType);
+          if (vehicleType && (!e.driver.vehicleType || (result.cargoUpdatedAt !== undefined &&
+              result.cargoUpdatedAt > (e.cargoUpdatedAt ?? e.startedAt)))) e.driver.vehicleType = vehicleType;
+        }
+      }
+      const knownCargoId = e.cargoOrderId;
+      if (!e.simulation && e.providerId === "rappi-cargo" && result.stage === "DELIVERED") {
+        if (e.key !== r.id || (e.reference && e.reference !== r.id) || result.reference !== r.id ||
+            !result.cargoOrderId || result.status !== "ASSIGNED") return;
+        e.cargoDeliveryMatched = true;
+      }
       e.cargoOrderId ??= result.cargoOrderId;
+      if (!trial && result.courierTimes) e.courierTimes = this.projectedCourierTimes(r, result);
+      if (!e.simulation && e.providerId === "rappi-cargo" && !trial && !e.cancellationPending &&
+          e.key === r.id && (!e.reference || e.reference === r.id) && result.reference === r.id &&
+          result.cargoOrderId && result.cargoOrderId === e.cargoOrderId &&
+          (!e.providerStage || e.providerStage === "PICKED_UP")) {
+        const ready = e.cargoReady;
+        if (ready && ready.state !== 'CONFLICT' && ready.state !== 'ACKNOWLEDGED') {
+          // Bind the write target only from a direct create/status response.
+          if (result.rappiOrderId && ready.rappiOrderId && result.rappiOrderId !== ready.rappiOrderId) {
+            ready.state = 'CONFLICT';
+            this.event('CARGO_READY_ID_CONFLICT', actorId, id);
+          } else {
+            if (actorId === 'SYSTEM' && result.rappiOrderId) ready.rappiOrderId ??= result.rappiOrderId;
+            const at = result.cargoReadyAt;
+            if (at !== undefined && (!Number.isSafeInteger(at) || at < Math.floor(e.startedAt / 1000) * 1000 || at > this.now())) {
+              ready.state = 'CONFLICT';
+              this.event('CARGO_READY_TIME_CONFLICT', actorId, id);
+            } else if (at !== undefined) {
+              ready.state = 'ACKNOWLEDGED';
+              ready.acknowledgedAt = at;
+              this.event('CARGO_READY_CONFIRMED', actorId, id);
+            } else if (result.cargoPickedUpAt !== undefined && !result.stage) {
+              // An inconsistent pre-pickup state must not invite a second pickup.
+              ready.state = 'CONFLICT';
+              this.event('CARGO_READY_PICKUP_CONFLICT', actorId, id);
+            }
+          }
+        }
+        const link = cargoTrackingLink(result.cargoTrackingUrl);
+        if (result.cargoHandshakeCode === null && e.cargoHandshakeCode) e.cargoHandshakeCode = null;
+        const code = cargoHandshakeCode(result.cargoHandshakeCode);
+        if (code && !r.driverId && r.cashDue === 0 &&
+            (result.status === "ACCEPTED" || result.status === "ASSIGNED") &&
+            (!result.stage || result.stage === "PICKED_UP") &&
+            (e.cargoHandshakeCode === undefined || (result.cargoUpdatedAt !== undefined &&
+              result.cargoUpdatedAt > (e.cargoUpdatedAt ?? e.startedAt)))) {
+          const { order, shipment } = this.target(r);
+          if (shipment.assignmentId === r.id && allowsCargoPrepaidDelivery(order)) e.cargoHandshakeCode = code;
+        }
+        if (link && (result.status === "ACCEPTED" || result.status === "ASSIGNED") &&
+            (!result.stage || result.stage === "PICKED_UP") &&
+            (!e.cargoTrackingUrl || (result.cargoUpdatedAt !== undefined &&
+              result.cargoUpdatedAt > (e.cargoUpdatedAt ?? e.startedAt)))) e.cargoTrackingUrl = link;
+      }
       if (!e.simulation && result.stage) {
         if ((e.providerStage === "DELIVERED" && result.stage !== "DELIVERED") || e.providerStage === "RETURNED" ||
-            (e.providerStage === "FAILED" && result.stage === "PICKED_UP")) return;
+            ((e.providerStage === "FAILED" || e.providerStage === "PENDING_REVIEW") && result.stage === "PICKED_UP")) return;
+        // Older releases stored pending_review as FAILED. Only a matching, dated report from Cargo
+        // can correct this incident. Keep physical custody, payment and any independent incident intact.
+        if ((e.providerStage === "FAILED" || (e.providerStage === "DELIVERED" && r.status === "INCIDENT")) &&
+            (result.stage === "PENDING_REVIEW" || result.stage === "DELIVERED")) {
+          if (trial || !this.cargoClosingIncident(r) || result.reference !== r.id ||
+              !knownCargoId || result.cargoOrderId !== knownCargoId || result.cargoUpdatedAt === undefined ||
+              result.status !== "ASSIGNED") return;
+          const { order, shipment } = this.target(r);
+          if (shipment.assignmentId !== r.id || order.deliveryReview?.status === "PENDING") return;
+          if (r.pickedUpAt === undefined) {
+            // A missed pickup can be recovered only from Cargo's dated on_the_route event.
+            this.applyCargoPickupEvidence(r, result);
+            if (r.status !== "PICKED_UP") return;
+          } else {
+            if (shipment.fulfillmentStatus !== "EN_CAMINO" || e.status !== "ASSIGNED" ||
+                r.pickedUpAt > result.cargoUpdatedAt || r.pickedUpAt < e.startedAt ||
+                Date.parse(shipment.timestamps?.pickedUpAt ?? "") !== r.pickedUpAt) return;
+            r.status = "PICKED_UP";
+          }
+          this.event("CARGO_CLOSING_STATE_RECOVERED", actorId, id, result.stage);
+        }
         if (e.providerStage !== result.stage) {
           e.providerStage = result.stage;
+          if (result.stage === "DELIVERED" && e.providerId === "rappi-cargo" &&
+              result.reference === r.id && result.cargoOrderId && result.cargoOrderId === e.cargoOrderId &&
+              result.cargoUpdatedAt !== undefined) e.cargoDeliveredAt = result.cargoUpdatedAt;
+          if (result.stage !== "PICKED_UP") {
+            delete e.cargoTrackingUrl;
+            delete e.cargoHandshakeCode;
+          }
           e.updatedAt = this.now();
           e.reference = result.reference || e.reference;
           if (result.stage === "FAILED" || result.stage === "RETURNED") r.status = "INCIDENT";
@@ -1126,17 +1507,25 @@ export class DispatchService {
         // Cargo can send the first courier identity after it has already confirmed pickup.
         // Fill the missing identity only for the same booking. Never replace an established courier here.
         if (result.stage === "PICKED_UP" && r.status === "PICKED_UP" && r.pickedUpAt !== undefined &&
-            !r.driverId && !e.driver && !e.cancellationPending && e.providerId === "rappi-cargo" &&
+            !r.driverId && !e.driver && !e.cargoCourierReleasedAt && !e.cancellationPending && e.providerId === "rappi-cargo" &&
             result.driver && result.cargoOrderId && result.cargoOrderId === e.cargoOrderId &&
             result.reference === e.key && e.reference === e.key) {
-          e.driver = { id: result.driver.id, name: result.driver.name };
+          e.driver = bookingDriver(result.driver);
         }
-        if (result.stage === "PICKED_UP" || result.stage === "DELIVERED") {
+        if (result.stage === "PICKED_UP" || result.stage === "PENDING_REVIEW" || result.stage === "DELIVERED") {
           this.applyCargoPickupEvidence(r, result);
         }
         return;
       }
-      if (!e.simulation && e.providerStage) return;
+      if (!e.simulation && e.providerStage) {
+        // The booking can end after pickup. Keep the custody evidence for reconciliation.
+        if (result.status === "CANCELLED" && result.reference === r.id &&
+            result.cargoOrderId && result.cargoOrderId === e.cargoOrderId) {
+          delete e.cargoTrackingUrl;
+          delete e.cargoHandshakeCode;
+        }
+        return;
+      }
       if (
         !["UNKNOWN", "ACCEPTED", "ASSIGNED", "REJECTED", "CANCELLED"].includes(
           result.status,
@@ -1151,7 +1540,14 @@ export class DispatchService {
         return;
       e.cargoUpdatedAt = result.cargoUpdatedAt ?? e.cargoUpdatedAt;
       if (e.status === "ASSIGNED" && result.status === "ASSIGNED") return;
-      if (result.status === "CANCELLED") e.cancellationPending = false;
+      if (result.status === "CANCELLED") {
+        e.cancellationPending = false;
+        if (result.cargoPickedUpAt !== undefined) e.trialCustodyReported = true;
+      }
+      if (result.status === "CANCELLED" || result.status === "REJECTED") {
+        delete e.cargoTrackingUrl;
+        delete e.cargoHandshakeCode;
+      }
       e.status =
         result.status === "ASSIGNED" && !result.driver
           ? "ACCEPTED"
@@ -1161,27 +1557,28 @@ export class DispatchService {
       if (result.status === "ASSIGNED" && result.driver) {
         const { order, shipment } = this.target(r);
         if (this.prescriptionPending(order, shipment)) {
-          e.driver = { id: result.driver.id, name: result.driver.name };
+          e.driver = bookingDriver(result.driver);
           r.status = "INCIDENT";
           r.reason = "EXTERNAL_ASSIGNMENT_REQUIRES_PRESCRIPTION_REVIEW";
           this.event("INCIDENT", "SYSTEM", id, r.reason);
           return;
         }
+        const duringPreparation = this.preparingTurbo(order, shipment);
         if (
-          shipment.fulfillmentStatus !== "LISTO_PARA_DESPACHO" &&
+          !duringPreparation && shipment.fulfillmentStatus !== "LISTO_PARA_DESPACHO" &&
           r.status !== "ASSIGNED"
         ) {
           r.status = "INCIDENT";
           r.reason = "LATE_EXTERNAL_ASSIGNMENT_REQUIRES_RECONCILIATION";
           return;
         }
-        e.driver = { id: result.driver.id, name: result.driver.name };
+        e.driver = bookingDriver(result.driver);
         if (e.confirmedLoad) shipment.transportLoad = e.confirmedLoad;
         r.providerId = e.providerId;
         r.estimate = e.estimate;
         r.status = "ASSIGNED";
         r.assignedAt ??= this.now();
-        this.checkResult(
+        if (!duringPreparation) this.checkResult(
           this.repo.transitionStatus(
             order.id,
             "REPARTIDOR_ASIGNADO",
@@ -1195,6 +1592,12 @@ export class DispatchService {
         result.status === "CANCELLED"
       ) {
         const { order, shipment } = this.target(r);
+        // Close directly from assignment. Do not add a fictitious return to the packing queue.
+        if (this.cancelledPrivateBooking(r, order) && (r.status === 'INCIDENT' ||
+            (knownCargoId && this.closeUserCancellation(r, result, actorId)))) {
+          this.event('EXTERNAL_CANCELLED', actorId, id);
+          return;
+        }
         if (r.pickedUpAt) {
           r.status = "INCIDENT";
           r.reason = "EXTERNAL_CUSTODY_REQUIRES_RECONCILIATION";
@@ -1208,13 +1611,25 @@ export class DispatchService {
                 { shipmentId: r.shipmentId },
               ),
             );
-          if (shipment.fulfillmentStatus === "CANCELADO") this.markCancelled(r, order);
+          if (trial) this.closeTrial(r, trial, result.status === "CANCELLED");
+          else if (shipment.fulfillmentStatus === "CANCELADO") this.markCancelled(r, order);
           else r.status = "PENDING";
           r.providerId = undefined;
           r.assignedAt = undefined;
-          r.reason = "EXTERNAL_" + result.status;
+          if (!trial) r.reason = "EXTERNAL_" + result.status;
         }
         this.event("EXTERNAL_" + result.status, actorId, id);
+      } else if (r.status === "INCIDENT") {
+        // Earlier versions marked a confirmed, still searching booking as an
+        // incident after 180s. Restore it only on a matched live update.
+        if ((r.reason === "EXTERNAL_PENDING_RECONCILIATION" || r.reason === "EXTERNAL_ACCEPTED_AWAITING_DRIVER") &&
+            result.status === "ACCEPTED" && result.reference === r.id && result.cargoOrderId &&
+            result.cargoOrderId === knownCargoId && result.cargoPickedUpAt === undefined &&
+            !result.driver && this.cargoAwaitingCourier(r)) {
+          r.status = "SEARCHING";
+          r.reason = "EXTERNAL_ACCEPTED_AWAITING_DRIVER";
+          this.event("CARGO_SEARCH_RECOVERED", actorId, id);
+        }
       } else {
         r.reason =
           result.status === "UNKNOWN"
@@ -1231,7 +1646,14 @@ export class DispatchService {
     if (this.deps.simulation || !run || !booking || booking.simulation || booking.providerId !== "rappi-cargo" ||
         booking.key !== reference || result.reference !== reference ||
         run.driverId || ["DELIVERED", "CANCELLED"].includes(run.status) ||
-        ["REJECTED", "CANCELLED"].includes(booking.status)) return;
+        booking.status === "REJECTED") return;
+    if (booking.status === 'CANCELLED') {
+      // A complete callback can follow a sparse poll. Never revive a stopped booking.
+      if (result.cargoUserCancelled && this.cancellationCandidate(run)) this.repo.transaction(() => {
+        if (this.closeUserCancellation(run, result, 'RAPPI_CARGO_WEBHOOK')) booking.cargoWebhookReceivedAt ??= this.now();
+      });
+      return;
+    }
     const order = this.repo.getOrderById(run.orderId);
     const shipment = run.shipmentId ? order?.childShipments?.find(item => item.shipmentId === run.shipmentId) : order;
     if (shipment?.assignmentId !== run.id || order?.deliveryReview?.status === "PENDING" ||
@@ -1243,13 +1665,35 @@ export class DispatchService {
     const current = this.state.runs[reference];
     const external = current?.external;
     if (!external || external.startedAt !== booking.startedAt || !result.cargoOrderId ||
-        external.cargoOrderId !== result.cargoOrderId) return;
+        ["CANCELLED", "DELIVERED"].includes(current.status) || ["CANCELLED", "REJECTED"].includes(external.status) ||
+        result.status === "UNKNOWN" ||
+        external.cargoOrderId !== result.cargoOrderId || this.staleCargoResult(external, result) ||
+        (result.status === 'CANCELLED' && external.cargoReady?.rappiOrderId && result.rappiOrderId &&
+          result.rappiOrderId !== external.cargoReady.rappiOrderId)) return;
     const repeatedStage = external.providerStage && external.providerStage === result.stage &&
+        !(result.cashCollectionIndicated === false && external.cashCollectionIndicated !== false) &&
+        !(result.stage === "DELIVERED" && !external.cargoDeliveryMatched) &&
+        !(result.cargoTrackingUrl && !external.cargoTrackingUrl && result.stage === "PICKED_UP") &&
+        !(result.cargoHandshakeCode === null && external.cargoHandshakeCode) &&
+        !(result.cargoHandshakeCode && external.cargoHandshakeCode === undefined && result.stage === "PICKED_UP" &&
+          order && allowsCargoPrepaidDelivery(order)) &&
+        !(result.stage === "DELIVERED" && this.cargoClosingIncident(current)) &&
         (result.cargoUpdatedAt ?? 0) <= (external.cargoUpdatedAt ?? 0) &&
-        !(result.stage === "PICKED_UP" && result.driver && !external.driver) &&
+        !(result.stage === "PICKED_UP" && result.driver && !external.cargoCourierConflict &&
+          (result.driver.id !== external.driver?.id || (result.driver.firstName && !external.driver.firstName) ||
+            (result.driver.vehicleType && !external.driver.vehicleType))) &&
         (result.cargoPickedUpAt === undefined || current.pickedUpAt !== undefined) &&
         (!result.cargoArrived || external.cargoArrivalReportedAt !== undefined);
-    if (!repeatedStage) this.applyExternal(current.id, reference, result, "RAPPI_CARGO_WEBHOOK");
+    // A poll may have won the race. Record the first authenticated, matched callback even
+    // in that case, without replaying the business transition or retaining the payload.
+    const times = repeatedStage && !order?.cargoTrialState ? this.projectedCourierTimes(current, result) : external.courierTimes;
+    if (!repeatedStage || external.cargoWebhookReceivedAt === undefined || times !== external.courierTimes) {
+      this.repo.transaction(() => {
+        if (!repeatedStage) this.applyExternal(current.id, reference, result, "RAPPI_CARGO_WEBHOOK");
+        else if (times !== external.courierTimes) external.courierTimes = times;
+        external.cargoWebhookReceivedAt ??= this.now();
+      });
+    }
     if (result.cargoLocation && this.tracksCargoLocations()) {
       const custody = this.cargoCustody(this.state.runs[reference]);
       if (custody) this.cargoLocations.record(custody, custody, result, this.now(), this.state.config.locationMaxAgeSeconds);
@@ -1265,9 +1709,10 @@ export class DispatchService {
         run.pickedUpAt !== undefined || run.driverId || booking.cancellationPending) return;
     const { order, shipment } = this.target(run);
     if (shipment.assignmentId !== run.id || order.deliveryReview?.status === "PENDING" ||
-        !["LISTO_PARA_DESPACHO", "REPARTIDOR_ASIGNADO"].includes(shipment.fulfillmentStatus) ||
+        (!this.preparingTurbo(order, shipment) &&
+          !["LISTO_PARA_DESPACHO", "REPARTIDOR_ASIGNADO"].includes(shipment.fulfillmentStatus)) ||
         this.prescriptionPending(order, shipment)) return;
-    booking.driver ??= result.driver;
+    if (!booking.driver && !booking.cargoCourierReleasedAt && result.driver) booking.driver = bookingDriver(result.driver);
     booking.pickupEvidence = { pickedUpAt: new Date(at).toISOString(), sourceReference: "RAPPI_CARGO:" + result.cargoOrderId };
     this.completeCargoPickup(run, order, shipment, { role: "SISTEMA", id: "RAPPI_CARGO" }, at,
       "Recogida física reportada en el historial verificado de Rappi Cargo.");
@@ -1316,8 +1761,9 @@ export class DispatchService {
 
   cargoLocationForRun(run: DispatchRun, order: Order) {
     const custody = this.cargoCustody(run, order);
-    if (!custody) {
+    if (!custody || run.external?.cargoCourierConflict) {
       this.cargoLocations.remove(run.id);
+      if (custody) return { status: 'UNAVAILABLE' as const, measuredAt: null };
       return;
     }
     return this.cargoLocations.view(custody, this.now(), this.state.config.locationMaxAgeSeconds);
@@ -1326,7 +1772,9 @@ export class DispatchService {
   async reconcile(id: string) {
     const r = this.run(id),
       e = r.external;
-    if (!e || ["CANCELLED", "REJECTED"].includes(e.status)) return;
+    if (!e || e.status === "REJECTED") return;
+    const recovering = e.status === 'CANCELLED';
+    if (recovering && !this.cancellationCandidate(r)) return;
     const p = this.providerEnabled(this.deps.providers?.find(provider => provider.id === e.providerId), e.simulation);
     if (!p?.capabilities.status || this.providerPolls.has(id)) return;
     this.providerPolls.add(id);
@@ -1343,16 +1791,54 @@ export class DispatchService {
           current.external.providerId !== providerId || current.external.simulation !== simulation ||
           current.external.reference !== reference) return;
       if (current.external.cargoOrderId && result.cargoOrderId && current.external.cargoOrderId !== result.cargoOrderId) return;
-      if (custody && this.tracksCargoLocations()) {
-        // Coordinates are independent of the operational transition, even on a repeated state.
-        this.cargoLocations.record(custody, this.cargoCustody(current), result, this.now(), this.state.config.locationMaxAgeSeconds);
+      // A newer webhook can arrive while order-status is in flight. Do not let an
+      // obsolete courier or timestamp invalidate a newer, already verified GPS fix.
+      if (this.staleCargoResult(current.external, result)) return;
+      if (recovering) {
+        if (result.cargoUserCancelled) this.repo.transaction(() => this.closeUserCancellation(current, result, 'SYSTEM'));
+        return;
       }
-      this.applyExternal(id, e.key, result);
-      if (custody && !this.cargoCustody(this.state.runs[id])) this.cargoLocations.remove(id);
+      // An undated pre-pickup read can lag a route webhook. It is not a
+      // second custody report, even if it mentions a different courier.
+      if (current.pickedUpAt !== undefined && !result.stage && result.status === "ASSIGNED" &&
+          !result.cargoLocation && !simulation) return;
+      const tracking = this.tracksCargoLocations();
+      const alreadyInTransit = tracking && !custody && this.cargoCustody(current);
+      this.applyExternal(id, key, result);
+      const trial = !simulation && providerId === "rappi-cargo" ? this.cargoTrial(current) : undefined;
+      // A booking can be accepted before Cargo permits cancellation. Keep polling without claiming the one shot.
+      if (trial?.cargoTrialState === "PENDING" && result.cargoTrialCancellationAllowed === true &&
+          !result.stage && result.cargoPickedUpAt === undefined &&
+          result.reference === id && result.cargoOrderId && result.cargoOrderId === current.external.cargoOrderId &&
+          (result.status === "ACCEPTED" || result.status === "ASSIGNED")) {
+        await this.cancelBooking(id, "CARGO_TRIAL", result);
+        return;
+      }
+      if (!tracking || alreadyInTransit) return;
+      const after = this.cargoCustody(this.state.runs[id]);
+      if (custody) {
+        this.cargoLocations.record(custody, after, result, this.now(), this.state.config.locationMaxAgeSeconds);
+      } else if (after && result.stage === 'PICKED_UP' && result.cargoOrderId &&
+          result.cargoOrderId === current.external.cargoOrderId && result.driver?.id === after.courierId &&
+          result.cargoLocation) {
+        // This very response proved pickup or first identified its courier. Use
+        // its first fresh post-pickup location without waiting another interval.
+        this.cargoLocations.record(after, after, result, this.now(), this.state.config.locationMaxAgeSeconds);
+      }
     } catch {
       /* Keep unknown/pending. Never book a second service on timeout. */
     } finally {
-      if (pollFailed && !p.simulation && this.tracksCargoLocations()) {
+      // An eventual-consistency gap after order-create must not consume the whole
+      // search window. Leave headroom for create/status/cancel within the read quota.
+      const current = this.state.runs[id];
+      if (recovering) {
+        // Bound retries for a sparse callback or a stale read. Never rebook a cancelled trial.
+        const delayMs = previousDelay * 2;
+        this.nextProviderPoll.set(id, {nextAt: delayMs > 120_000 ? Infinity : this.now() + delayMs, delayMs});
+      } else if (!p.simulation && current?.external?.startedAt === e.startedAt &&
+          this.now() - e.startedAt < 30_000 && this.cargoTrial(current)?.cargoTrialState === "PENDING") {
+        this.nextProviderPoll.set(id, {nextAt: this.now() + 8_000, delayMs: 8_000});
+      } else if (pollFailed && !p.simulation && this.tracksCargoLocations()) {
         // Status/quotas use the same upstream request; a failing map never starts its own retry loop.
         const delayMs = Math.min(previousDelay * 2, 120_000);
         this.nextProviderPoll.set(id, {nextAt: this.now() + delayMs, delayMs});
@@ -1393,6 +1879,12 @@ export class DispatchService {
           "El conductor, vehículo o ventana ya no son elegibles",
         );
       shipment.transportLoad = this.fit(r, candidate!.vehicle)!;
+      // An order created under a Cargo-only configuration can move to our fleet
+      // later. Generate the local credential only when a driver accepts it.
+      if (!shipment.secretDeliveryCode) {
+        const used = new Set([order.secretDeliveryCode, ...(order.childShipments ?? []).map(s => s.secretDeliveryCode)]);
+        do { shipment.secretDeliveryCode = crypto.randomInt(1000, 10000).toString(); } while (used.has(shipment.secretDeliveryCode));
+      }
       this.checkResult(
         this.repo.assignDriver(order.id, id, { role: "SISTEMA" }, r.shipmentId),
       );
@@ -1463,25 +1955,25 @@ export class DispatchService {
     });
   }
   deliver(id: string, dispatchId: string, pin: string, amount: number) {
-    return this.finishDelivery(dispatchId, pin, amount, id, false);
+    return this.finishDelivery(dispatchId, amount, id, { kind: "OWN", pin });
   }
   private finishDelivery(
     dispatchId: string,
-    pin: string,
     amount: number,
     id: string,
-    external: boolean,
-    cashCollectionReference?: string,
+    proof: { kind: "OWN" | "SIMULATION"; pin: string } | { kind: "CARGO"; reference: string },
   ) {
     const result = this.repo.transaction(() => {
       const r = this.run(dispatchId);
+      const external = proof.kind !== "OWN";
       if (!external) this.assertOwned(r, id);
       else if (!r.external || r.external.status !== "ASSIGNED")
         fail("INVALID_STATE", "Servicio externo no asignado");
       if (r.status === "DELIVERED") return { ok: true };
       if (r.status !== "PICKED_UP" || (r.transfer && !r.transfer.acceptedAt))
         fail("INVALID_STATE", "Confirma recogida y custodia antes de entregar");
-      if (r.pinLockedUntil && r.pinLockedUntil > this.now())
+      const cargo = proof.kind === "CARGO";
+      if (!cargo && r.pinLockedUntil && r.pinLockedUntil > this.now())
         return { ok: false, status: 429 };
       if (
         !Number.isSafeInteger(amount) ||
@@ -1493,10 +1985,7 @@ export class DispatchService {
           400,
         );
       const { order, shipment } = this.target(r);
-      if (
-        !/^\d{4}$/.test(String(pin)) ||
-        !equal(String(pin), shipment.secretDeliveryCode)
-      ) {
+      if (!cargo && (typeof proof.pin !== "string" || !/^\d{4}$/.test(proof.pin) || !equal(proof.pin, shipment.secretDeliveryCode))) {
         r.pinFailures++;
         if (r.pinFailures >= this.state.config.pinAttempts)
           r.pinLockedUntil = this.now() + 15 * 60_000;
@@ -1505,25 +1994,26 @@ export class DispatchService {
       }
       // Inventory is derived from existing persisted order state by CatalogOperations, not adjusted a second time.
       const deliveredAt = this.now();
-      this.checkResult(
-        this.repo.verifyDelivery(
-          order.id,
-          pin,
-          external ? { role: "ADMINISTRADOR", id } : actor(id),
-          r.shipmentId, undefined, deliveredAt,
-        ),
-      );
+      this.checkResult(cargo
+        ? this.repo.transitionStatus(order.id, "ENTREGADO", { role: "ADMINISTRADOR", id }, {
+            shipmentId: r.shipmentId, effectiveAt: deliveredAt,
+            cargoProof: { dispatchId: r.id, amount, reference: proof.reference },
+            reason: "Entrega confirmada por Rappi Cargo y verificada por coordinación.",
+          })
+        : this.repo.verifyDelivery(order.id, proof.pin, external ? { role: "ADMINISTRADOR", id } : actor(id),
+            r.shipmentId, undefined, deliveredAt));
       r.status = "DELIVERED";
       r.deliveredAt = deliveredAt;
       r.cashCollected += amount;
-      if (cashCollectionReference && r.external) {
-        r.external.cashCollectionReference = cashCollectionReference;
+      if (cargo && r.external) {
+        if (proof.reference) r.external.cashCollectionReference = proof.reference;
         r.reason = undefined;
       }
       if (!external) this.repo.getDriverById(id)!.cashBalance += amount;
       this.reduceCollection(order, amount);
       // Delivered != settled at warehouse. Separate settlement ledger is explicit.
-      order.payment.cashSettled = order.payment.method !== "CASH_ON_DELIVERY";
+      order.payment.cashSettled = order.payment.method !== "CASH_ON_DELIVERY" &&
+        order.payment.method !== "KENNEDY_TRIAL_TRANSFER";
       this.releaseDriver(r);
       this.event("DELIVERED", id, r.id);
       return { ok: true };
@@ -1609,6 +2099,10 @@ export class DispatchService {
     });
   }
   async cancelExternal(id: string, adminId: string) {
+    if (this.cargoTrial(this.run(id))) fail("CARGO_TRIAL_MANAGED", "La prueba gestiona su propia cancelación.");
+    return this.cancelBooking(id, adminId);
+  }
+  private async cancelBooking(id: string, adminId: string, observed?: ProviderResult) {
     const r = this.run(id);
     if (r.pickedUpAt || r.external?.providerStage)
       fail(
@@ -1624,25 +2118,36 @@ export class DispatchService {
       );
     const key = e!.key;
     if (["CANCELLED", "REJECTED"].includes(e!.status) || this.externalCancellations.has(key)) return;
+    const trial = observed && this.cargoTrial(r);
+    if (observed && (!trial || trial.cargoTrialState !== "PENDING" || !this.trialBeforePickup(r, trial) ||
+        e!.cancellationPending || e!.simulation || e!.providerId !== "rappi-cargo" || key !== r.id ||
+        e!.reference !== key || !e!.cargoOrderId || e!.cargoOrderId !== observed.cargoOrderId)) return;
     this.externalCancellations.add(key);
     try {
       this.repo.transaction(() => {
+        // Durable one-shot claim. A restart or a timeout must only trigger status reads.
+        if (trial) trial.cargoTrialState = "REQUESTED";
         e!.cancellationPending = true;
         r.reason = "EXTERNAL_CANCELLATION_PENDING";
         this.event("EXTERNAL_CANCELLATION_REQUESTED", adminId, id);
       });
       let result: ProviderResult;
       try {
-        result = await this.bounded(p!.cancel(e!.simulation ? e!.reference || key : key));
+        result = await this.bounded(p!.cancel(e!.simulation ? e!.reference || key : key,
+          observed && { cargoOrderId: e!.cargoOrderId!, observed }));
       } catch {
         result = { status: "UNKNOWN" };
       }
       const current = this.run(id);
-      if (current.external?.key !== key || ["CANCELLED", "REJECTED"].includes(current.external.status)) return;
+      if (current.external?.key !== key || current.external.startedAt !== e!.startedAt ||
+          ["CANCELLED", "REJECTED"].includes(current.external.status)) return;
       if (result.stage || result.status === "CANCELLED") {
         this.applyExternal(id, key, result, adminId);
-      } else {
+      }
+      if (trial && (current.external.providerStage || current.status === "CANCELLED")) return;
+      if (trial || (!result.stage && result.status !== "CANCELLED")) {
         this.repo.transaction(() => {
+          if (trial) this.reviewTrial(current, this.target(current).order, "CANCELLATION_UNCONFIRMED");
           current.reason = "EXTERNAL_CANCELLATION_UNCONFIRMED";
           this.event("CANCELLATION_UNCONFIRMED", adminId, id);
         });
@@ -1654,6 +2159,8 @@ export class DispatchService {
   restart(id: string, adminId: string) {
     this.repo.transaction(() => {
       const r = this.run(id);
+      if (this.cargoTrial(r) || this.cancelledPrivateBooking(r))
+        fail("CARGO_TRIAL_MANAGED", "La prueba no permite repetir el despacho.");
       if (r.status !== "SEARCH_EXHAUSTED")
         fail(
           "INVALID_STATE",
@@ -1670,6 +2177,7 @@ export class DispatchService {
   } = {}) {
     return this.repo.transaction(() => {
       const r = this.run(id);
+      if (this.cargoTrial(r)) fail("CARGO_TRIAL_MANAGED", "La prueba no admite recogida manual.");
       const e = this.requireCargo(r);
       const evidence = input.pickupEvidence;
       if (r.pickedUpAt !== undefined) {
@@ -1682,9 +2190,10 @@ export class DispatchService {
       const { order, shipment } = this.target(r);
       const reported = e.providerStage === 'PICKED_UP' || e.providerStage === 'DELIVERED';
       if (r.driverId || ['DELIVERED', 'CANCELLED'].includes(r.status) || e.cancellationPending ||
-          ['FAILED', 'RETURNED'].includes(e.providerStage ?? '') || ['REJECTED', 'CANCELLED'].includes(e.status) ||
+          ['PENDING_REVIEW', 'FAILED', 'RETURNED'].includes(e.providerStage ?? '') || ['REJECTED', 'CANCELLED'].includes(e.status) ||
           (!reported && !['ACCEPTED', 'ASSIGNED'].includes(e.status)) ||
-          !['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(shipment.fulfillmentStatus) ||
+          (!this.preparingTurbo(order, shipment) &&
+            !['LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(shipment.fulfillmentStatus)) ||
           this.prescriptionPending(order, shipment)) {
         fail("INVALID_STATE", "Revisa la custodia del despacho antes de confirmar la recogida.");
       }
@@ -1715,6 +2224,12 @@ export class DispatchService {
   private completeCargoPickup(run: DispatchRun, order: Order, shipment: Order | ChildShipment,
     actor: OrderActor, pickedUpAt: number, reason: string) {
     const booking = run.external!;
+    if (this.preparingTurbo(order, shipment)) {
+      // Verified physical pickup proves the bag was prepared by this instant, not at checkout.
+      this.checkResult(this.repo.transitionStatus(order.id, "LISTO_PARA_DESPACHO", {role: "SISTEMA", id: "RAPPI_CARGO"}, {
+        effectiveAt: pickedUpAt, reason: "Alistamiento acreditado por la recogida física verificada de Cargo.",
+      }));
+    }
     if (shipment.fulfillmentStatus === "LISTO_PARA_DESPACHO") {
       this.checkResult(this.repo.transitionStatus(order.id, "REPARTIDOR_ASIGNADO", actor, {
         shipmentId: run.shipmentId, effectiveAt: pickedUpAt, reason,
@@ -1725,21 +2240,23 @@ export class DispatchService {
     booking.status = "ASSIGNED";
     run.providerId = booking.providerId;
     run.assignedAt ??= pickedUpAt;
-    run.reason = booking.providerStage === "DELIVERED" ? "EXTERNAL_PROVIDER_DELIVERED_REQUIRES_RECONCILIATION" : undefined;
+    run.reason = booking.providerStage === "DELIVERED" || booking.providerStage === "PENDING_REVIEW"
+      ? "EXTERNAL_PROVIDER_" + booking.providerStage + "_REQUIRES_RECONCILIATION" : undefined;
     this.event("PICKUP_CONFIRMED", actor.id ?? "RAPPI_CARGO", run.id, "RAPPI_CARGO");
   }
-  confirmCargoDelivery(id: string, pin: string, amountCOP: number, collectionReference: string, adminId: string) {
+  confirmCargoDelivery(id: string, amountCOP: number, collectionReference: string, adminId: string) {
     const r = this.run(id);
     const e = this.requireCargo(r);
     const reference = typeof collectionReference === "string" ? collectionReference.trim() : "";
-    if (e.providerStage !== "DELIVERED" || e.cashCollectionIndicated === false ||
+    if (e.providerStage !== "DELIVERED" || (!e.cargoDeliveryMatched && !e.cargoDeliveredAt) ||
+        (r.cashDue > 0 && e.cashCollectionIndicated === false) ||
         (r.cashDue > 0 && (!reference || reference.length > 100))) {
       fail("CARGO_PROOF_PENDING", "Verifica la entrega y registra la referencia del comprobante de recaudo de Cargo.");
     }
     if (r.status === "DELIVERED" && (e.cashCollectionReference ?? "") !== reference) {
       fail("RECEIPT_CONFLICT", "El despacho ya tiene otro comprobante de recaudo.");
     }
-    return this.finishDelivery(id, pin, amountCOP, adminId, true, reference);
+    return this.finishDelivery(id, amountCOP, adminId, { kind: "CARGO", reference });
   }
   recordCargoSettlement(id: string, reference: string, netCOP: number, deductionsCOP: number, adminId: string) {
     const receipt = typeof reference === "string" ? reference.trim() : "";
@@ -1816,7 +2333,7 @@ export class DispatchService {
     )
       fail("SIMULATION_ONLY", "Acción disponible solo para servicio simulado");
     if (action === "delivered")
-      return this.finishDelivery(id, String(pin), amount, adminId, true);
+      return this.finishDelivery(id, amount, adminId, { kind: "SIMULATION", pin: String(pin) });
     return this.repo.transaction(() => {
       if (action === 'pickup' && r.pickedUpAt !== undefined) return { ok: true };
       if (action !== "pickup" || r.status !== "ASSIGNED")
@@ -2156,17 +2673,23 @@ export class DispatchService {
         this.nextProviderPoll.delete(r.id);
         continue;
       }
+      if (r.external?.status === 'CANCELLED' && this.cancelledPrivateBooking(r)) {
+        if (this.now() >= (this.nextProviderPoll.get(r.id)?.nextAt ?? 0)) await this.reconcile(r.id);
+        continue;
+      }
       if (
         r.external &&
         (["REQUESTING", "UNKNOWN", "ACCEPTED"].includes(r.external.status) ||
           r.external.cancellationPending || (!r.external.simulation && r.external.status === "ASSIGNED"))
       ) {
-        if (r.external.providerStage === "DELIVERED" || r.external.providerStage === "RETURNED") continue;
+        if ((r.external.providerStage === "DELIVERED" && !this.cargoClosingIncident(r)) ||
+            r.external.providerStage === "RETURNED") continue;
         if (
           this.now() - r.external.startedAt >
             this.state.config.searchSeconds * 1000 &&
           r.status !== "INCIDENT" && !r.external.providerStage &&
-          r.external.status !== "ASSIGNED"
+          r.external.status !== "ASSIGNED" &&
+          !(r.status === "SEARCHING" && this.cargoAwaitingCourier(r))
         )
           this.repo.transaction(() => {
             r.status = "INCIDENT";
@@ -2176,6 +2699,7 @@ export class DispatchService {
         if (r.external.simulation || this.now() >= (this.nextProviderPoll.get(r.id)?.nextAt ?? 0)) {
           await this.reconcile(r.id);
         }
+        if (r.external.cargoReady?.state === 'WAITING') await this.notifyCargoReady(r.id);
         continue;
       }
       if (["PENDING", "SEARCHING"].includes(r.status)) await this.search(r.id);
@@ -2287,53 +2811,62 @@ export class DispatchService {
     const runs = Object.values(this.state.runs).filter(
       (r) => r.orderId === orderId,
     );
+    if (runs.some(r => r.status !== 'CANCELLED' && this.cancelledPrivateBooking(r, order)))
+      return "Rappi Cargo canceló el despacho. La sede está verificando el estado de tu pedido.";
+    if (runs.some(r => r.external?.providerStage === "PENDING_REVIEW" && !["CANCELLED", "DELIVERED"].includes(r.status)))
+      return "Rappi Cargo está revisando el cierre de la entrega.";
     if (runs.some((r) => ["SEARCH_EXHAUSTED", "INCIDENT"].includes(r.status)))
       return "Estamos coordinando tu entrega. Te informaremos cuando tengamos una opción confirmada.";
-    if (runs.some((r) => ["SEARCHING", "OFFER_PENDING"].includes(r.status)))
+    if (runs.some((r) => ["SEARCHING", "OFFER_PENDING"].includes(visibleDispatchStatus(r, this.now()))))
       return "Estamos confirmando un repartidor para tu entrega.";
     if (runs.some((r) => r.status === "PENDING"))
       return "Estamos preparando tu entrega; el repartidor aún no está confirmado.";
     if(runs.some(r=>r.status==='ASSIGNED'))return 'Repartidor confirmado. Estamos coordinando la recogida en la sede.';
-    if(runs.some(r=>r.status==='PICKED_UP'))return 'Tu entrega está en camino. Consulta el avance de cada despacho.';
+    if(runs.some(r=>r.status==='PICKED_UP' && r.external?.providerStage !== 'DELIVERED'))return 'Tu entrega está en camino. Consulta el avance de cada despacho.';
     return undefined;
   }
   customerDispatches(orderId: string) {
     return Object.values(this.state.runs)
       .filter((r) => r.orderId === orderId)
-      .map((r) => ({
-        id: r.id,
-        code: r.code,
-        shipmentId: r.shipmentId,
-        status:
-          r.status === "SEARCH_EXHAUSTED" || r.status === "INCIDENT"
-            ? "REQUIERE_ATENCION"
-            : r.status === "OFFER_PENDING" || r.status === "SEARCHING"
-              ? "BUSCANDO_REPARTIDOR"
-              : r.status,
-        provider:
-          r.providerId === "OWN"
-            ? "Flota propia BOLT"
-            : r.external?.status === "ASSIGNED"
-              ? r.external.providerName || r.external.providerId
-              : undefined,
-        driverConfirmed: !!r.assignedAt,
-        pickupEstimate: r.assignedAt ? this.estimateView(r.estimate) : undefined,
-        cashToCollect: r.status === "CANCELLED" ? 0 : r.cashDue - r.cashCollected,
-        events: this.state.events
-          .filter(
-            (e) =>
-              e.dispatchId === r.id &&
-              [
-                "DISPATCH_ASSIGNED",
-                "PICKUP_CONFIRMED",
-                "DELIVERED",
-                "INCIDENT",
-                "RELEASE_CONFIRMED",
-                "CUSTODY_ACCEPTED",
-              ].includes(e.type),
-          )
-          .map(({ id, at, type }) => ({ id, at, type })),
-      }));
+      .map((r) => {
+        const status = visibleDispatchStatus(r, this.now());
+        const driverConfirmed = !!r.assignedAt && status !== "SEARCHING" &&
+          (r.providerId !== "rappi-cargo" || !r.external?.cargoCourierConflict);
+        return {
+          id: r.id,
+          code: r.code,
+          shipmentId: r.shipmentId,
+          status:
+            status === "SEARCH_EXHAUSTED" || status === "INCIDENT"
+              ? "REQUIERE_ATENCION"
+              : status === "OFFER_PENDING" || status === "SEARCHING"
+                ? "BUSCANDO_REPARTIDOR"
+                : status,
+          provider:
+            r.providerId === "OWN"
+              ? "Flota propia BOLT"
+              : driverConfirmed && r.external?.status === "ASSIGNED"
+                ? r.external.providerName || r.external.providerId
+                : undefined,
+          driverConfirmed,
+          pickupEstimate: driverConfirmed ? this.estimateView(r.estimate) : undefined,
+          cashToCollect: r.status === "CANCELLED" ? 0 : r.cashDue - r.cashCollected,
+          events: this.state.events
+            .filter(
+              (e) =>
+                e.dispatchId === r.id &&
+                [
+                  "DISPATCH_ASSIGNED",
+                  "PICKUP_CONFIRMED",
+                  "DELIVERED",
+                  "INCIDENT",
+                  "RELEASE_CONFIRMED",
+                  "CUSTODY_ACCEPTED",
+                ].includes(e.type),
+            )
+            .map(({ id, at, type }) => ({ id, at, type })),
+        };
+      });
   }
   historicalOrders() {
     return this.repo.getAllOrders().filter(order=>!order.deliveryReview).map(order=>{
@@ -2369,7 +2902,8 @@ export class DispatchService {
       external:external && {
         key:external.key, reference:external.reference, providerId:external.providerId, providerName:external.providerName,
         status:external.status, simulation:external.simulation, startedAt:external.startedAt, updatedAt:external.updatedAt,
-        providerStage:external.providerStage, costCOP:external.costCOP, cancellationPending:external.cancellationPending,
+        providerStage:external.providerStage, cargoWebhookReceivedAt:external.cargoWebhookReceivedAt,
+        costCOP:external.costCOP, cancellationPending:external.cancellationPending,
         cashCollectionIndicated:external.cashCollectionIndicated, cashCollectionReference:external.cashCollectionReference,
         returnReference:external.returnReference,
         driver:external.driver && {id:external.driver.id, name:external.driver.name},

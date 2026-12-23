@@ -10,7 +10,7 @@ export function presentationLabel(product: Product, id: string): string {
   const variants = product.presentaciones || [];
   const variant = variants.find(v => v.varianteId === id);
   if (!variant) return product.presentation || 'Presentación por confirmar';
-  const labelFor = (option: typeof variant) => verifiedPresentationLabel(product, option) ?? option.nombre.trim();
+  const labelFor = (option: typeof variant) => option.catalogReference?.unitLabel ? '1 unidad' : verifiedPresentationLabel(product, option) ?? option.nombre.trim();
   const rawTitle = labelFor(variant);
   const title = rawTitle || 'Presentación por confirmar';
   const duplicates = variants.filter(v => labelFor(v) === rawTitle);
@@ -28,7 +28,8 @@ export function saleVariant(product: Product, variantId?: string): Product {
   const exactWeight = variant.nombre.trim().match(/^(\d+(?:[.,]\d+)?)\s*(kg|g)$/i);
   const weightKg = exactWeight ? Number(exactWeight[1].replace(',','.')) / (exactWeight[2].toLowerCase()==='g'?1000:1) : product.weightKg;
   const price = variant.price ?? (isFirst ? product.price : 0);
-  const reference = variant.originalPrice === undefined && isFirst ? product.originalPrice : variant.originalPrice;
+  // A commercial card can feature a different in-stock size than the first slot.
+  const reference = variant.originalPrice === undefined && isFirst && !product.commercialCatalog ? product.originalPrice : variant.originalPrice;
   const originalPrice = validOriginalPrice(price, reference);
   return {
     ...product,
@@ -37,7 +38,10 @@ export function saleVariant(product: Product, variantId?: string): Product {
     variantId: variant.varianteId,
     sku: variant.sku || (isFirst ? product.sku : ''),
     presentation: presentationLabel(product,variant.varianteId),
-    weightKg: variant.transport ? variant.transport.weightGrams / 1000 : weightKg,
+    // Commercial variants do not inherit the parent or another size's weight.
+    catalogReference:variant.catalogReference,
+    weightKg: variant.transport ? variant.transport.weightGrams / 1000 :
+      variant.catalogReference ? (variant.catalogReference.shopifyGrams ?? 0) / 1000 : weightKg,
     transport: variant.transport,
     image: Object.hasOwn(product.variantImages || {},variant.varianteId) ? product.variantImages![variant.varianteId] : (variant.foto || product.image),
     price,

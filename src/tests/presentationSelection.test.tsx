@@ -3,7 +3,7 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {Product} from '../types';
 import type {DeliveryQuote} from '../lib/deliveryService';
-import {selectedPresentation, presentationLabel, presentationAvailability, prospectiveItems} from '../lib/presentationSelection';
+import {selectedPresentation, presentationOptions, presentationLabel, presentationAvailability, prospectiveItems} from '../lib/presentationSelection';
 import {PresentationProvider} from '../components/customer/PresentationContext';
 import {ProductCard} from '../components/customer/ProductCard';
 import {presentationChip, productDescription} from '../lib/presentationDisplay';
@@ -18,6 +18,27 @@ const product={id:'fixture-product',name:'Fixture alimento',price:30000,sku:'P',
 const quote={assignedStoreId:'A',basketValidated:true,recommendedMode:'PROGRAMADO',availableModes:{turbo:false,turboDividido:false,scheduled:true},eligibilityStatus:'SCHEDULED_ONLY',message:'Programado',reasonCode:'SCHEDULED'} as DeliveryQuote;
 let passed=0;const check=(name:string,fn:()=>void)=>{fn();passed++;console.log('PASS',name);};
 const a=selectedPresentation(product,'fixture-v1')!, b=selectedPresentation(product,'fixture-v2')!;
+check('Comercial oculta los espacios sin precio sin cambiar el ID de la segunda presentación',()=>{
+  const [first, second, third] = product.presentaciones!;
+  const card: Product = {...product, commercialCatalog:true, presentaciones:[
+    {...first,price:0,stockByStore:{},reservedStockByStore:{},bodegaIds:[]}, second, third,
+  ]};
+  assert.deepEqual(presentationOptions(card),[second]);
+  assert.equal(selectedPresentation(card)?.id,second.varianteId);
+  assert.equal(selectedPresentation(card,first.varianteId),null);
+  assert.equal(selectedPresentation(card,third.varianteId),null);
+  assert.equal(presentationOptions({...card,commercialCatalog:undefined}).length,3);
+});
+check('La presentación comercial sin medidas muestra el precio y bloquea la compra incluso con una cotización anterior',()=>{
+  const card={...b,commercialCatalog:true as const,transport:undefined};
+  const missing={...quote,inventoryValidated:true,reasonCode:'TRANSPORT_DATA_PENDING',transportPlan:undefined};
+  assert.equal(presentationAvailability(b,missing,false,true).canAdd,true);
+  for(const result of [quote, missing, null]){
+    const availability=presentationAvailability(card,result,false,true);
+    assert.equal(availability.canAdd,false);
+    assert.match(availability.message,/entrega/);
+  }
+});
 check('Una presentación se selecciona automáticamente sin cambiar su ID',()=>assert.equal(selectedPresentation({...product,presentaciones:[product.presentaciones![0]]})!.variantId,'fixture-v1'));
 check('Varias presentaciones: ninguna seleccionada inicialmente; ID inválido no cae a la primera',()=>{assert.equal(selectedPresentation(product),null);assert.equal(selectedPresentation(product,'invalid'),null);});
 check('Selección conserva ID contractual, SKU, presentación, precio, imagen y stock propios',()=>{assert.equal(a.id,'fixture-product');assert.equal(b.id,'fixture-v2');assert.equal(b.sku,'SALMON');assert.equal(b.presentation,'3 kg / Salmón');assert.equal(b.price,45000);assert.equal(b.image,'/salmon.jpg');assert.equal(b.stockByStore.A,2);});

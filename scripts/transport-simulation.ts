@@ -11,7 +11,7 @@ fs.cpSync(source,target,{recursive:true,filter:entry=>{
  return !parts.some(p=>['node_modules','.git','.bolt-private','dist'].includes(p)) && !name.startsWith('persisted-') && !name.startsWith('.env') && name!=='server.js';
 }});
 if(fs.existsSync(path.join(source,'node_modules'))) fs.symlinkSync(path.join(source,'node_modules'),path.join(target,'node_modules'),'dir');
-const products=[fixtureProduct('sim-comida-20kg',20000),fixtureProduct('sim-comida-36kg',36000),fixtureProduct('sim-comida-50kg',50000),fixtureProduct('sim-snack-1kg',1000,'Snacks',true),fixtureProduct('sim-arena-20kg',20000,'Arenas'),fixtureProduct('sim-cama',1000,'Accesorios',true),fixtureProduct('sim-sin-datos',1000),fixtureProduct('sim-unidad-60kg',60000)];
+const products=[fixtureProduct('sim-comida-20kg',20000),fixtureProduct('sim-comida-36kg',36000),fixtureProduct('sim-comida-50kg',49400),fixtureProduct('sim-snack-1kg',1000,'Snacks',true),fixtureProduct('sim-arena-20kg',20000,'Arenas'),fixtureProduct('sim-cama',1000,'Accesorios',true),fixtureProduct('sim-sin-datos',1000),fixtureProduct('sim-unidad-60kg',60000)];
 products[5].transport!.bulky=true;products[5].transport!.dimensionsCm=[100,100,100];delete products[6].transport;
 const privateDir=path.join(target,'.bolt-private');fs.mkdirSync(privateDir,{recursive:true,mode:0o700});
 fs.writeFileSync(path.join(target,'src/data/persisted-catalog-overrides.json'),JSON.stringify({version:'1.0.0',lastUpdated:new Date().toISOString(),customProducts:products,overrides:{},auditLog:[]}));

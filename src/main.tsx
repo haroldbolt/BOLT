@@ -5,6 +5,7 @@ import { BoltLoading } from './components/common/BoltLoading';
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense } from 'react';
 import App from './App.tsx';
+import { GoogleMapsConfigProvider } from './components/customer/GoogleMapsConfig';
 import { DemoCashReview } from './components/customer/DemoCashReview';
 import { CHECKOUT_PREVIEW_PATH, CheckoutPreview } from './components/customer/CheckoutPreview';
 import {CustomerProvider} from './customer/client';
@@ -40,7 +41,8 @@ const page = cargoPreview
   ? <CheckoutPreview />
   : path === '/conductor' ? <DriverPanel />
   : path === '/simulacion' ? <DispatchSimulation />
-  : <CustomerProvider>{validLegal?<LegalPage kind={legalKind as LegalKind}/>:path==='/cuenta'?<AccountPage/>:<App/>}</CustomerProvider>;
+  : <CustomerProvider>{validLegal ? <LegalPage kind={legalKind as LegalKind}/> : path === '/cuenta' ? <AccountPage/>
+      : <GoogleMapsConfigProvider><App/></GoogleMapsConfigProvider>}</CustomerProvider>;
 createRoot(document.getElementById('root')!).render(
   cargoPreview || path === CHECKOUT_PREVIEW_PATH || validLegal
     ? page

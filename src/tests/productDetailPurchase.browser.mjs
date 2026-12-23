@@ -71,6 +71,9 @@ try {
   }
 
   await plus.click();
+  // A failed optional map chunk must not take down the checkout or submit the order.
+  await page.route(app.origin + '/assets/LiveDeliveryMap-*.js', route =>
+    route.fulfill({ status: 503, contentType: 'text/javascript', body: '' }), { times: 1 });
   await buy.click();
   await page.waitForURL('**/checkout');
   const summary = page.getByRole('list', {name: 'Productos del pedido'});
@@ -78,6 +81,15 @@ try {
   await line.getByText(product.name, {exact: true}).waitFor();
   assert.equal(await line.count(), 1);
   await line.getByText(/^3 × /).waitFor();
+  assert.deepEqual(await readCart(), savedCart);
+  const retry = page.getByRole('button', {name: 'Reintentar cargar el mapa'});
+  await retry.waitFor();
+  assert.ok(await page.getByRole('button', {name: 'Confirmar pedido', exact: true}).isVisible());
+  const phone = page.getByLabel('Teléfono móvil', {exact: true});
+  await phone.fill('3000000000');
+  await retry.click();
+  await page.getByRole('region', {name: 'Mapa de entrega'}).waitFor();
+  assert.equal(await phone.inputValue(), '3000000000');
   assert.deepEqual(await readCart(), savedCart);
   assert.equal(orderPosts, 0);
   await page.goBack();

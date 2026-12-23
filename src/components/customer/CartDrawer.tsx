@@ -7,6 +7,7 @@ import { X, Trash2, Plus, Minus, FileText, ArrowRight, ShoppingBag, ShieldAlert,
 import { CartItem, Product, Store } from '../../types';
 import { CartReference, cartReferenceKey } from '../../lib/guestCart';
 import { formatCOP } from '../../lib/formatters';
+import {singleUnitOnly} from '../../lib/presentationSelection';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -138,8 +139,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       {item.quantity}
                     </span>
                     <button
+                      disabled={singleUnitOnly(item.product)}
                       aria-label={`Agregar una unidad de ${item.product.presentation}`} onClick={() => onUpdateQuantity(item.product, item.quantity + 1)}
-                      className="w-6 h-6 rounded-full bg-white flex items-center justify-center text-slate-700 shadow-xs hover:bg-slate-200 transition"
+                      className="w-6 h-6 rounded-full bg-white flex items-center justify-center text-slate-700 shadow-xs hover:bg-slate-200 transition disabled:opacity-40"
                     >
                       <Plus className="w-3 h-3" />
                     </button>

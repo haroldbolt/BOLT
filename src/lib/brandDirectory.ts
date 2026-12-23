@@ -24,8 +24,17 @@ export function matchesBrand(product:Product, entry:Pick<BrandEntry,'match'>) {
 export function activeCatalog(products:Product[], store?:Store|null) {
   return products.filter(p=>(!p.status||p.status==='ACTIVE') && (!store || !p.bodegaIds || p.bodegaIds.includes(store.id) || !!store.shopifyLocationGid && p.bodegaIds.includes(store.shopifyLocationGid)));
 }
+export function orderablePresentation(p:Product, storeId?:string) {
+  return p.presentaciones?.some(v=>v.transport && (v.price ?? 0)>0 &&
+    (storeId ? [storeId] : Object.keys(v.stockByStore ?? {})).some(id=>
+      (v.stockByStore?.[id] ?? 0) > (v.reservedStockByStore?.[id] ?? 0)));
+}
 export function customerCatalog(products:Product[], store?:Store|null) {
-  return withoutRedundantCatalogCards(activeCatalog(products,store),store?.id);
+  const cards = withoutRedundantCatalogCards(activeCatalog(products,store),store?.id);
+  if (!cards.some(p=>p.commercialCatalog)) return cards;
+  const ready: Product[] = [], pending: Product[] = [];
+  for (const p of cards) (orderablePresentation(p,store?.id) ? ready : pending).push(p);
+  return [...ready,...pending];
 }
 export function catalogBrands(products:Product[], store?:Store|null):BrandEntry[] {
   const visible=customerCatalog(products,store);

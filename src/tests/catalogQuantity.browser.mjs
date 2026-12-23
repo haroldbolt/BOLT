@@ -79,6 +79,23 @@ try {
   await deliveryBadge.getByText(subaMinutes, {exact: true}).waitFor();
   await selectAddress('Kennedy de prueba');
   await deliveryBadge.getByText(kennedyMinutes, {exact: true}).waitFor();
+  // Only the second presentation is in this price range. Combining it
+  // with the first presentation's weight must not match either option.
+  await search.fill(product.name);
+  await page.getByRole('article', {name: product.name}).waitFor();
+  await page.getByRole('button', {name: 'Filtros', exact: true}).click();
+  await page.getByRole('button', {name: '$40.000 – $80.000', exact: true}).click();
+  const results = page.getByRole('button', {name: /^Ver [0-9]+ productos?$/});
+  await results.waitFor();
+  assert.equal((await results.innerText()).trim(), 'Ver 1 producto');
+  const maximum = page.locator('input[placeholder="Sin límite"]:visible').last();
+  await maximum.fill('0.5');
+  assert.equal((await results.innerText()).trim(), 'Ver 0 productos');
+  await maximum.fill('1');
+  assert.equal((await results.innerText()).trim(), 'Ver 1 producto');
+  await page.getByRole('button', {name: 'Limpiar todo', exact: true}).click();
+  await results.click();
+  console.log('PASS filtros de precio y peso por presentación en móvil');
   await search.fill(pendingProduct.name);
   const pendingCard = page.getByRole('article', {name: pendingProduct.name});
   await pendingCard.getByRole('button', {name: `Agregar ${pendingProduct.name}, 3 kg`, exact: true}).click();

@@ -110,19 +110,19 @@ export const Header: React.FC<HeaderProps> = ({
     return () => controller.abort();
   }, []);
   useEffect(() => {
+    setKennedyPilotAvailable(false);
     if (!showAccountMenu || isBoltSplitDeployment()) return;
     const standalone = window.matchMedia?.('(display-mode: standalone)').matches ||
       (navigator as Navigator & { standalone?: boolean }).standalone === true;
     if (!standalone) return;
     const controller = new AbortController();
-    setKennedyPilotAvailable(false);
     void backendFetch('/api/v1/kennedy-checkout', { signal: controller.signal, cache: 'no-store' }).then(async response => {
       if (!response.ok) return;
       const result = await response.json();
       if (!controller.signal.aborted) setKennedyPilotAvailable(result.available === true);
     }).catch(() => {});
     return () => controller.abort();
-  }, [showAccountMenu]);
+  }, [showAccountMenu, customerIdentity?.email]);
 
   const deliveryState = deliveryStateFor(customerAddress, addressCoverage, coverageFailed, !!selectedScheduledWindow);
   const [turboActivated, setTurboActivated] = useState(false);
@@ -257,7 +257,7 @@ export const Header: React.FC<HeaderProps> = ({
                       <span>{customerIdentity?'Mi cuenta':'Crear cuenta o iniciar sesión'}</span>
                     </button>}
 
-                    {kennedyPilotAvailable && <a href="/prueba-kennedy"
+                    {kennedyPilotAvailable && <a href="/prueba-kennedy" referrerPolicy="no-referrer"
                       className="flex min-h-11 items-center gap-2.5 px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-50">
                       <Zap className="h-4 w-4 text-red-600" aria-hidden="true" />
                       <span>Código de prueba Kennedy</span>

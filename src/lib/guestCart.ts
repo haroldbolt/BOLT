@@ -1,4 +1,5 @@
 import type { CartItem, Product } from '../types';
+import { hasSalePrice, pendingCommercialTransport } from './presentationSelection';
 import { saleVariant } from './variantCommerce';
 
 export const GUEST_CART_KEY = 'bolt_pets_guest_cart_v1';
@@ -55,7 +56,13 @@ export function resolveGuestCart(references: CartReference[], catalog: Product[]
     const exact = product && (!product.status || product.status === 'ACTIVE') &&
       (ref.variantId ? variants.some(v => v.varianteId === ref.variantId) : variants.length === 0);
     if (!exact) { unavailable.push(ref); continue; }
-    items.push({ product: ref.variantId ? saleVariant(product!, ref.variantId) : product!, quantity: ref.quantity });
+    const sale = ref.variantId ? saleVariant(product!, ref.variantId) : product!;
+    // Keep the saved reference recoverable if the next commercial snapshot restores the variant.
+    if (sale.commercialCatalog && (!hasSalePrice(sale) || pendingCommercialTransport(sale))) {
+      unavailable.push(ref);
+      continue;
+    }
+    items.push({ product: sale, quantity: ref.quantity });
   }
   return { items, unavailable };
 }

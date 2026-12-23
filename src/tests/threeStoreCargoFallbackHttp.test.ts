@@ -136,7 +136,11 @@ try {
   await httpResponse.arrayBuffer();
   app.setCargoStatus({ state: 'delivered_to_user', storeKeeper: courier });
   await reconcile();
+  assert.equal((await app.request<CustomerTracking>(route, guestCredentials)).cargoStatus, 'EN_CAMINO');
+  app.setCargoStatus({ state: 'delivered_to_user', cargo_order_id: 1, storeKeeper: courier });
+  await reconcile();
   const closed = await app.request<CustomerTracking>(route, guestCredentials);
+  assert.equal(closed.cargoStatus, 'ENTREGADO');
   assert.equal(closed.cargoLocation, undefined);
   assert.equal((await app.request<Order>('/orders/' + created.id, { token })).payment.status, 'PENDIENTE');
   app.verifyNoEgress();

@@ -40,6 +40,25 @@ await check('Almacenamiento bloqueado permite operar en memoria y avisa',()=>{co
 await check('No altera otras claves, inventario ni reservas al restaurar o editar',()=>{const before=JSON.stringify(fixture),disk=memory(),cart=new GuestCartStore(disk);cart.add(a);cart.setQuantity(productReference(a,1),3);resolveGuestCart(cart.getSnapshot().references,[fixture]);cart.clear();assert.equal(JSON.stringify(fixture),before);assert.equal(disk.data.get('bolt_admin_token'),'keep-admin');assert.equal(disk.data.get('addresses'),'keep-address');});
 await check('Precios y existencias actualizados en la restauración sin reducir cantidad silenciosamente',()=>{const refs=[productReference(b,3)],changed={...fixture,presentaciones:fixture.presentaciones!.map(v=>({...v,price:22000,stockByStore:{HUB_SUBA:0}}))};const line=resolveGuestCart(refs,[changed]).items[0];assert.equal(line.product.price,22000);assert.equal(line.product.stockByStore.HUB_SUBA,0);assert.equal(line.quantity,3);});
 await check('Panel muestra variante retirada y bloquea checkout, sin datos inventados',()=>{const html=renderToStaticMarkup(<CartDrawer isOpen onClose={()=>{}} cartItems={[]} unavailableItems={[productReference(b,2)]} blockReason="Revisa tu carrito" onClearCart={()=>{}} onUpdateQuantity={()=>{}} onProceedToCheckout={()=>{}} currentStore={INITIAL_STORES[0]} />);assert.match(html,/Presentación guardada no disponible/);assert.match(html,/No la hemos sustituido/);assert.ok(!html.includes('Tu carrito está vacío'));assert.ok(!html.includes('Continuar con el pedido'));});
+await check('Una presentación comercial sin precio o transporte queda pendiente sin sustituir ni perder la cantidad',()=>{
+  const refs = [productReference(a, 1), productReference(b, 2)];
+  const raw = snapshot(refs);
+  const disk = memory(raw);
+  const saved = new GuestCartStore(disk).getSnapshot().references;
+  const transport = {weightGrams:3000,packagingGrams:50,dimensionsCm:[25,20,10] as [number,number,number],bulky:false,lightMarginEligible:false};
+  const card = {...fixture,commercialCatalog:true as const,presentaciones:fixture.presentaciones!.map(v=>({...v,transport}))};
+  const [first,second] = card.presentaciones;
+  for (const missing of [{price:0},{transport:undefined}]) {
+    const result = resolveGuestCart(saved,[{...card,presentaciones:[{...first,...missing},second]}]);
+    assert.deepEqual(result.unavailable,[refs[0]]);
+    assert.deepEqual(result.items.map(i=>[i.product.id,i.quantity]),[['fixture-b',2]]);
+  }
+  const recovered = resolveGuestCart(saved,[card]);
+  assert.deepEqual(recovered.unavailable,[]);
+  assert.deepEqual(recovered.items.map(i=>[i.product.id,i.quantity]),[[fixture.id,1],['fixture-b',2]]);
+  assert.equal(disk.writes,0);
+  assert.equal(disk.getItem(GUEST_CART_KEY),raw);
+});
 await check('Catálogo autoritativo rechaza fallos y no restaura contra semillas',async()=>{
   const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window'), previousFetch=globalThis.fetch;
   Object.defineProperty(globalThis,'window',{configurable:true,value:{location:{origin:'http://fixture.test'}}});

@@ -28,6 +28,7 @@ export function operationalMetrics({orders, runs, demo, now = new Date()}: {
   const simulatedProviderOrders = new Set(runs.filter(run => run.external?.simulation).map(run => run.orderId));
   for (const order of purchases.values()) {
     if (demo || seedOrders.has(order.id) || order.creationRequestFingerprint === 'SIMULATION' ||
+        order.payment.method === 'KENNEDY_TRIAL_TRANSFER' ||
         order.deliveryReview?.status === 'SIMULATED' || simulatedProviderOrders.has(order.id) || isBoltAdminDemoOrder(order)) testIds.add(order.id);
   }
 

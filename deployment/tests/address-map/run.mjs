@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdir } from 'node:fs/promises';
 import { build } from 'esbuild';
+import { reviewOpenStreetMap } from './openStreetMap.mjs';
+import { reviewDeliveryMap } from './deliveryMap.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { outputFiles } = await build({
@@ -64,6 +66,8 @@ if (process.env.BOLT_BROWSER_SERVE !== '1') {
     await results.waitFor({ timeout: 60_000 });
     console.log(await results.innerText());
     if (await results.getAttribute('data-failures') !== '0') process.exitCode = 1;
+    await reviewOpenStreetMap(browser);
+    await reviewDeliveryMap(browser);
     if (process.env.BOLT_TEST_SCREENSHOTS) {
       const dir = resolve(process.env.BOLT_TEST_SCREENSHOTS);
       await mkdir(dir, { recursive: true });

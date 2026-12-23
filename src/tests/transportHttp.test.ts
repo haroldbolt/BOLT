@@ -15,7 +15,7 @@ const destination={address:'Calle 3 #78-20, Kennedy Central, Bogotá',coordinate
 const quote=async(items:any[],requestedMode='TURBO',scheduledWindow?:any)=>(await request('/api/v1/delivery/quote',{destination,items,requestedMode,scheduledWindow})).data;
 const cases:any[]=[];
 for(const [name,items,expected] of [
- ['36 kg',[['sim-comida-36kg',1]],1],['50 kg',[['sim-comida-50kg',1]],1],['50 + 2 ligeros',[['sim-comida-50kg',1],['sim-snack-1kg',2]],1],['50 + 3 ligeros',[['sim-comida-50kg',1],['sim-snack-1kg',3]],1],['50 + 4 ligeros',[['sim-comida-50kg',1],['sim-snack-1kg',4]],2],['3 bolsas 20 kg',[['sim-comida-20kg',3]],2],['Voluminoso',[['sim-cama',1]],0],['Datos ausentes',[['sim-sin-datos',1]],0]
+ ['36 kg',[['sim-comida-36kg',1]],1],['50 kg',[['sim-comida-50kg',1]],1],['50 + 2 ligeros',[['sim-comida-50kg',1],['sim-snack-1kg',2]],2],['50 + 3 ligeros',[['sim-comida-50kg',1],['sim-snack-1kg',3]],2],['50 + 4 ligeros',[['sim-comida-50kg',1],['sim-snack-1kg',4]],2],['3 bolsas 20 kg',[['sim-comida-20kg',3]],2],['Voluminoso',[['sim-cama',1]],0],['Datos ausentes',[['sim-sin-datos',1]],0]
 ] as any[]) {
  const q=await quote(items.map(([productId,quantity]:any)=>({productId,quantity})));
  assert.equal(q.transportPlan?.feasible?q.transportPlan.shipments.length:0,expected,name);cases.push({name,code:q.reasonCode,shipments:q.transportPlan?.shipments.map((s:any)=>({weight:s.productWeightGrams,gross:s.grossWeightGrams,driverId:s.driverId,items:s.items}))});
@@ -25,7 +25,7 @@ const items=[{productId:'sim-comida-20kg',quantity:3}];const q=await quote(items
 const payload={confirmationToken:q.confirmationToken,items:items.map(i=>({...i,price:10000})),deliveryMode:'TURBO_DIVIDIDO',deliveryAddress:destination,customer:{name:'SIMULACIÓN HTTP',phone:'0000000000',email:'fixture@example.invalid',isGuest:true},paymentMethod:'CASH_ON_DELIVERY',tip:0};
 const headers={'Idempotency-Key':`simulation-group-once-${runId}`};
 const created=await request('/api/v1/orders',payload,headers);assert.equal(created.status,201,JSON.stringify(created.data));
-const order=created.data;assert.equal(order.childShipments.length,2);assert.equal(order.totals.serviceFee,1500);assert.equal(order.totals.shipping,4900);assert.equal(order.totals.total,36400);assert.equal(order.childShipments.reduce((a:number,c:any)=>a+c.cashToCollect,0),36400);assert.equal(new Set(order.childShipments.map((c:any)=>c.driver.id)).size,2);
+const order=created.data;assert.equal(order.childShipments.length,2);assert.equal(order.totals.serviceFee,0);assert.equal(order.totals.shipping,10000);assert.equal(order.totals.total,40000);assert.equal(order.childShipments.reduce((a:number,c:any)=>a+c.cashToCollect,0),40000);assert.equal(new Set(order.childShipments.map((c:any)=>c.driver.id)).size,2);
 const repeat=await request('/api/v1/orders',payload,headers);assert.equal(repeat.status,200);assert.equal(repeat.data.id,order.id);assert.deepEqual(repeat.data.childShipments,order.childShipments);
 const stale=await request('/api/v1/orders',payload,{'Idempotency-Key':`simulation-stale-other-${runId}`});assert.notEqual(stale.status,201);assert.equal((await request('/api/v1/orders')).data.length,initial.data.length+1,'Stale capacity cannot double book');
 let current=(await request('/api/v1/catalog?q=sim-comida-20kg')).data.find((p:any)=>p.id==='sim-comida-20kg');assert.equal(current.reservedStockByStore.HUB_KENNEDY,startingReserved+3);

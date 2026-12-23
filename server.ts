@@ -1,20 +1,23 @@
+import { allocateCashCOP } from './src/lib/orderAmounts';
 import { customerOrderDetail, customerOrderHistory, staffOrderDetail, staffShipment, staffHistory, staffTelemetry } from './src/lib/orderViews';
 import { OrderUpdates } from './src/lib/orderUpdates';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { authorizeGuestOrder, guestSessionId, checkoutVerifier, checkoutProofRequired, mountCheckoutAttempt, sameCheckoutAttempt } from './src/lib/checkoutAttempt';
-import {DELIVERY_DATA_UNAVAILABLE} from './src/lib/checkoutReadiness';
+import { DELIVERY_DATA_UNAVAILABLE, hasKennedyFreeShipping, KENNEDY_TRIAL_PRICE_COP } from './src/lib/checkoutReadiness';
 import {pendingDeliveryOrder} from './src/lib/pendingDeliveryOrder';
 import { acceptsDemoOrigin } from './src/lib/demoOrigin';
 import { pilotScope } from './src/lib/pilotScope';
+import { ShopifyCommercial } from './src/lib/shopifyCommercial';
+import { ShopifyPilot } from './src/lib/shopifyPilot';
 import { configureRappiCargo } from './src/lib/rappiCargoConfig';
-import { hasKennedyCheckout, kennedyCabanosProduct, kennedyCabanosSku, kennedyCheckoutConfig, kennedyStoreId, mountKennedyCheckout } from './src/lib/kennedyCheckout';
+import { allowsKennedyBooking, checkKennedyTurbo, clearKennedyCheckout, hasKennedyCheckout, kennedyCabanosProduct, kennedyCabanosSku, kennedyCheckoutConfig, kennedyStoreId, mountKennedyCheckout, shippingTrialCatalog } from './src/lib/kennedyCheckout';
 import { mountRappiCargoWebhook } from './src/lib/rappiCargoWebhook';
 import { deliveryPushConfig, DeliveryWebPush, mountDeliveryWebPush, sendDeliveryPush } from './src/lib/deliveryWebPush';
 import { providerShipment } from './src/lib/dispatchProviders';
 import { adminEntry, adminEntryPath } from './deployment/admin-entry.mjs';
 import { mountCustomerAccounts } from './src/customer/routes';
 import {searchDeliveryAddress} from './src/lib/forwardGeocoding';
-import {findBogotaCadastreAddress} from './src/lib/bogotaCadastre';
+import {findBogotaCadastreAddress, reverseBogotaCadastreAddress} from './src/lib/bogotaCadastre';
 import {consultGeocoding, type GeocodingOutcome} from './src/lib/geocodingProvider';
 import {mountEntrancePhotos} from './src/lib/entrancePhotoRoutes';
 import {mountProductPhotoSearch} from './src/lib/productPhotoSearchRoutes';
@@ -41,7 +44,7 @@ import { acquireCatalogWriterLock } from './src/lib/catalogWriterLock';
 import { describeWarehouse } from './src/lib/warehouseAssignment';
 import { enrichDestination } from './src/lib/serverGeography';
 import { parseAddressComponents } from './src/lib/addressGeography';
-import { buildCustomerTracking, CUSTOMER_TRACKING_TRAIL_POINTS } from './src/lib/customerTracking';
+import { buildCustomerTracking, cargoDeliveryStatus, CUSTOMER_TRACKING_TRAIL_POINTS } from './src/lib/customerTracking';
 // Set DISABLE_HMR per AI Studio environment constraints
 if (process.env.DISABLE_HMR === undefined) {
   process.env.DISABLE_HMR = 'true';
@@ -161,19 +164,41 @@ function currentSalesProducts(): Product[] {
 }
 const transportRepository = new TransportRepository();
 const simulationProvider=isDispatchSimulation?new LocalSimulationProvider(()=>transportRepository.read().config.vehicles[0]):undefined;
-const kennedyCheckout = pilot?.storeIds.includes(kennedyStoreId) && !isDispatchSimulation ? kennedyCheckoutConfig(process.env) : undefined;
+const catalogFile = process.env.BOLT_SHOPIFY_CATALOG_FILE;
+if (catalogFile !== undefined && (!path.isAbsolute(catalogFile) || !cargoOnly || isDispatchSimulation ||
+    process.env.BOLT_KENNEDY_CHECKOUT || process.env.BOLT_DEMO_EDIT_CATALOG === '1')) {
+  throw Error('Usa un catálogo privado absoluto con Cargo en Operación, sin invitaciones ni simulación.');
+}
+// A release must never restore prototype prices or assume a transfer from a pilot.
+if (process.env.BOLT_RELEASE_MODE === 'commercial' && (process.env.BOLT_ENGATIVA_TRIAL || process.env.BOLT_KENNEDY_CHECKOUT))
+  throw Error('Desactiva las invitaciones de prueba antes de iniciar la versión comercial.');
+const trialStoreId = process.env.BOLT_ENGATIVA_TRIAL ? 'HUB_ALAMOS' : kennedyStoreId;
+const kennedyCheckout = pilot?.storeIds.includes(trialStoreId) && !isDispatchSimulation ? kennedyCheckoutConfig(process.env) : undefined;
+if (process.env.BOLT_ENGATIVA_TRIAL && (!kennedyCheckout || !cargoOnly || !catalogFile))
+  throw Error('El piloto de Engativá requiere Álamos, Cargo y el catálogo de BOLT Admin.');
+const catalogTrial = kennedyCheckout?.ownerTrial || kennedyCheckout?.shippingOnlyTrial;
+const publicWithTrial = catalogTrial && process.env.BOLT_PILOT_CHECKOUT_ENABLED === '1';
 const rappiCargo = pilot && !ownFleetOnly && !isDispatchSimulation
-  ? kennedyCheckout
+  ? kennedyCheckout && !publicWithTrial && !process.env.BOLT_ENGATIVA_TRIAL
     ? configureRappiCargo({ ...process.env, BOLT_PILOT_CARGO_ONLY: '1', BOLT_RAPPI_CARGO_SETTINGS: JSON.stringify(kennedyCheckout.cargoSettings) }, [kennedyStoreId])
     : configureRappiCargo(process.env, pilot.storeIds)
   : undefined;
-const cabanosDraft = rappiCargo && kennedyCabanosProduct(kennedyCheckout);
+if (publicWithTrial && trialStoreId === kennedyStoreId && (!rappiCargo || !rappiCargo.vehicles.some(v => v.storeIds.includes(kennedyStoreId)) ||
+    rappiCargo.provider.vehicleFor(kennedyStoreId, 'TURBO', 1) === undefined ||
+    JSON.parse(process.env.BOLT_RAPPI_CARGO_SETTINGS || '{}').sites?.[kennedyStoreId]?.pickingPointId !== 16959)) {
+  throw Error('La prueba requiere el punto de Cargo de Kennedy verificado.');
+}
+const cabanosDraft = rappiCargo && !catalogTrial ? kennedyCabanosProduct(kennedyCheckout) : undefined;
 if (cabanosDraft && !catalogRepository.getProductById(kennedyCabanosSku)) {
   const result = catalogRepository.createProduct(cabanosDraft, { email: '', name: 'Prueba interna Kennedy' });
   if (!result.success) throw Error('No se pudo registrar la referencia interna de Kennedy.');
 }
 const kennedyCabanos = cabanosDraft && catalogRepository.getProductById(kennedyCabanosSku);
 const webPushConfig = rappiCargo && deliveryPushConfig(process.env);
+const shopifyPilot = pilot && cargoOnly && !isDispatchSimulation ? process.env.BOLT_SHOPIFY_PILOT : undefined;
+// Only reuse the reviewed package policy, never the pilot's prices, stock or test payment.
+const commercial = catalogFile ? new ShopifyCommercial(fs.readFileSync(catalogFile, 'utf8'), initialProducts, activeStores(),
+  shopifyPilot ? new ShopifyPilot(shopifyPilot, initialProducts, activeStores()) : undefined) : undefined;
 const pilotCheckoutHeld = !!pilot && (process.env.BOLT_PILOT_CHECKOUT_ENABLED !== '1' || (!ownFleetOnly && !rappiCargo));
 const dispatchService = new DispatchService({
   repo: ordersRepository,
@@ -185,8 +210,14 @@ const dispatchService = new DispatchService({
   externalBudgetCOP: rappiCargo?.externalBudgetCOP,
   ownFleetOnly,
   cargoOnly,
+  ...(commercial && { allowLiveProviderBooking: (order: Order) =>
+    !order.kennedyCheckoutInvite && !order.kennedyShippingTrial && !order.kennedyAutoCargo && !order.cargoTrialState &&
+    order.payment.method === 'CASH_ON_DELIVERY' }),
   ...(kennedyCheckout && { allowLiveProviderBooking: (order: Order) =>
-    order.storeId === kennedyStoreId && order.kennedyCheckoutInvite === kennedyCheckout.inviteHash }),
+    order.kennedyCheckoutInvite
+      ? allowsKennedyBooking(kennedyCheckout, order)
+      : (!!commercial || !!publicWithTrial) && !order.cargoTrialState && !order.kennedyAutoCargo &&
+        (!commercial || (!order.kennedyShippingTrial && order.payment.method === 'CASH_ON_DELIVERY')) }),
   cargoPushTracking: !!webPushConfig,
   holdDispatch: order => (isDispatchSimulation && isCashReviewOrder(order)) || (isBoltAdminDemoOrder(order) && !customerDemoDispatch?.isStarting(order.id)),
   simulationVehicle: order => isDemoCashCheckoutOrder(order) ? cashDemoVehicle : boltCustomerDemoVehicle(order),
@@ -207,11 +238,23 @@ function transportContext(internalCheckout = false) {
 }
 function kennedyBasket(items: unknown, catalog: Product[]) {
   if (!kennedyCheckout || !Array.isArray(items) || items.length !== 1 || items[0]?.quantity !== 1) return false;
-  return catalog.some(product => product.id === items[0].productId && product.sku === kennedyCheckout.sku);
+  const p = catalog.find(product => product.id === items[0]?.productId);
+  if (!catalogTrial) return p?.sku === kennedyCheckout.sku;
+  return !!p && (!p.status || p.status === 'ACTIVE') && p.price > 0 && !!p.transport &&
+    !p.requiresPrescription && !p.temperatureColdChain;
 }
 
 function kennedyCatalog(catalog: Product[]) {
-  if (!kennedyCheckout) return catalog;
+  if (kennedyCheckout?.variantId) {
+    const id = kennedyCheckout.variantId;
+    // Retain the original position of each size so cart IDs stay stable.
+    catalog = catalog.filter(p => p.variantId ? p.variantId === id :
+      p.presentaciones?.some(v => v.varianteId === id && v.commercialListing && v.transport && (v.price ?? 0) > 0))
+      .map(p => p.variantId ? p : {...p, presentaciones:p.presentaciones?.map(v => v.varianteId === id ? v :
+        {...v, commercialListing:undefined, price:0, stockByStore:{}, reservedStockByStore:{}})});
+  }
+  if (kennedyCheckout?.shippingOnlyTrial) return shippingTrialCatalog(catalog);
+  if (!kennedyCheckout || kennedyCheckout.ownerTrial) return catalog;
   return catalog.map(product => product.sku === kennedyCheckout.sku ? {
     ...product, transport: kennedyCheckout.parcel,
     ...(cabanosDraft && product.id === kennedyCabanos?.id && {
@@ -240,13 +283,51 @@ function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderLis
   const scopedContext=cashBasket === 'review' ? cashReviewContext(activeStores(), context) :
     isDispatchSimulation ? boltAdminDemoReviewContext(reviewingOrder,context) : context;
   const quote=evaluateDeliveryQuote(request,deliveryStores(),catalog,capacityOrders,scopedContext);
+  const ownerTrial = internalCheckout && kennedyCheckout?.ownerTrial;
+  if (ownerTrial) quote.cargoOwnerTest = true;
+  const shippingTrial = internalCheckout && kennedyCheckout?.shippingOnlyTrial;
+  if (shippingTrial) {
+    quote.shippingOnlyTrial = true;
+    if (kennedyCheckout?.assumedTransfer) quote.assumedTransfer = true;
+    const charges = quote.charges;
+    if (charges?.subtotal === KENNEDY_TRIAL_PRICE_COP && charges.mode === 'TURBO' && quote.assignedStoreId === trialStoreId &&
+        quote.recommendedMode === 'TURBO' && quote.basketValidated && quote.transportPlan?.shipments.length === 1 &&
+        kennedyBasket(request.items, catalog)) {
+      // Only waive the customer tariff. The actual Cargo quote and budget check still apply.
+      quote.charges = { ...charges, discount: 0, freeShippingFrom: 0, ownShipping: 0, externalShipping: 0,
+        shipping: 0, serviceFee: 0, total: charges.subtotal };
+      const legs = quote.turboDividido?.shipments;
+      if (legs?.length === 1) legs[0].cashToCollect = quote.assumedTransfer ? 0 : quote.charges.total;
+    }
+  }
+  if (cargoOnly || internalCheckout) quote.requiresCargoContact = true;
+  const exclusivePackage = commercial && Array.isArray(request.items) &&
+    request.items.some((i:any)=>catalog.find(p=>p.id===i?.productId)?.transport?.spaceAllocation === 'EXCLUSIVE_COURIER_BAG');
   const checkoutHold = cashBasket === 'mixed'
     ? {code:'DEMO_BASKET_MIXED',error:'Prueba esta presentación en un carrito independiente.'}
     : internalCheckout
-      ? quote.assignedStoreId !== kennedyStoreId || (request.items?.length && !kennedyBasket(request.items, catalog))
+      ? catalogTrial && (quote.assignedStoreId !== trialStoreId ||
+          (trialStoreId === 'HUB_ALAMOS' && quote.territoryInfo?.locality !== 'Engativá') ||
+          (request.items?.length && (!kennedyBasket(request.items, catalog) || quote.recommendedMode !== 'TURBO' ||
+            (shippingTrial && !hasKennedyFreeShipping(quote.charges)) ||
+            quote.transportPlan?.shipments.length !== 1 ||
+            (!quote.assumedTransfer && (quote.charges?.total ?? Infinity) > (rappiCargo?.maxCashCOP ?? 0)))))
+        ? { code: 'CARGO_TRIAL_SCOPE', error: quote.assumedTransfer
+          ? trialStoreId === 'HUB_ALAMOS' ? 'Elige una unidad del piloto y una dirección de Engativá con entrega Turbo desde Álamos.'
+            : 'Elige una unidad disponible sin receta ni refrigeración y con entrega Turbo desde Kennedy.'
+          : 'Elige una unidad disponible sin receta ni refrigeración, dentro del límite de efectivo y con entrega Turbo desde Kennedy.' }
+        : quote.assignedStoreId !== trialStoreId || (request.items?.length && !kennedyBasket(request.items, catalog))
         ? { code: 'KENNEDY_PILOT_SCOPE', error: 'La prueba admite una unidad de la referencia acordada y una dirección atendida por Kennedy.' }
         : undefined
-      : pilotCheckoutHeld ? pilotCheckoutHold : undefined;
+      : pilotCheckoutHeld ? pilotCheckoutHold
+      : commercial && Array.isArray(request.items) && request.items.some((i:any)=>!catalog.some(p=>p.id===i?.productId))
+        ? {code:'COMMERCIAL_ITEM_PENDING',error:'La sede debe revisar el precio, el peso o las medidas de esta presentación antes de confirmar la entrega.'}
+      : commercial && quote.turboDividido?.shipments.some(leg => leg.cashToCollect > (rappiCargo?.maxCashCOP ?? 0))
+        ? {code:'CARGO_CASH_LIMIT',error:'El pedido supera el límite de recaudo en efectivo.'}
+      : !commercial && shopifyPilot && request.items?.length && (request.items.length !== 1 || request.items[0]?.quantity !== 1 ||
+          (quote.charges && quote.charges.total > (rappiCargo?.maxCashCOP ?? 0)))
+        ? {code:'CARGO_PILOT_SCOPE',error:'En este piloto puedes pedir una sola unidad por compra, dentro del límite de recaudo en efectivo.'}
+        : undefined;
   if (checkoutHold && quote.territoryInfo?.isCovered &&
       quote.eligibilityStatus !== 'OUT_OF_COVERAGE' && quote.eligibilityStatus !== 'ADDRESS_NEEDS_CONFIRMATION') {
     return {
@@ -266,13 +347,23 @@ function quoteForPurchase(request: any, catalog=currentSalesProducts(), orderLis
       reviewRequestToken: undefined,
     };
   }
+  if (commercial && !exclusivePackage && quote.recommendedMode === 'TURBO' &&
+      quote.transportPlan?.shipments.length === 1 && quote.basketValidated) quote.cargoDuringPreparation = true;
+  if (internalCheckout && kennedyCheckout?.autoRequestTurbo && quote.recommendedMode === 'TURBO' &&
+      quote.transportPlan?.shipments.length === 1 && quote.basketValidated && kennedyBasket(request.items, catalog)) {
+    quote.cargoDuringPreparation = true;
+  }
   if(quote.recommendedMode && quote.transportPlan?.feasible && quote.basketValidated) quote.confirmationToken=crypto.createHash('sha256').update(JSON.stringify({
     destination:{address:request.destination.address,coordinates:request.destination.coordinates,locality:request.destination.locality,municipality:request.destination.municipality},mode:quote.recommendedMode,slot:request.scheduledWindow ? {date:request.scheduledWindow.date,slotId:request.scheduledWindow.slotId}:null,
+    cargoDuringPreparation: quote.cargoDuringPreparation,
+    assumedTransfer: quote.assumedTransfer,
+    ...(ownerTrial && { cargoOwnerTest: true, invitation: kennedyCheckout!.inviteHash }),
+    ...(shippingTrial && { shippingOnlyTrial: true, invitation: kennedyCheckout!.inviteHash }),
     charges:quote.charges,shipments:quote.transportPlan.shipments,items:(request.items||[]).map((i:any)=>[i.productId,i.quantity,catalog.find(p=>p.id===i.productId)?.price]).sort(),
   })).digest('hex');
   if (quote.reasonCode === 'TRANSPORT_DATA_PENDING') {
     quote.message = DELIVERY_DATA_UNAVAILABLE;
-    if (allowLegacyDeliveryReview && quote.inventoryValidated && quote.assignedStoreId && quote.territoryInfo?.isCovered) {
+    if (!shippingTrial && allowLegacyDeliveryReview && quote.inventoryValidated && quote.assignedStoreId && quote.territoryInfo?.isCovered) {
       quote.reviewRequestToken = crypto.createHash('sha256').update(JSON.stringify({kind:'PENDING_REVIEW_ONLY',destination:{address:request.destination.address,coordinates:request.destination.coordinates,locality:request.destination.locality,municipality:request.destination.municipality},storeId:quote.assignedStoreId,mode:request.requestedMode,items:(request.items||[]).map((i:any)=>[i.productId,i.quantity,catalog.find(p=>p.id===i.productId)?.price]).sort()})).digest('hex');
     }
   }
@@ -303,7 +394,11 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   const adminAuthService = new AdminAuthService(reviewStaffFile, isDispatchSimulation
     ? { mode: 'isolated', demoEmail } : { mode: 'managed', env: process.env });
   if(isDispatchSimulation && adminAuthService.isSetupRequired()) {const fixture=JSON.parse(fs.readFileSync(path.join(process.cwd(),'.bolt-private','dispatch-simulation.json'),'utf8'));adminAuthService.setupMasterAdmin({...fixture.admin,name:'Administración simulada'});}
-  catalogOperations.initializeOrderTracking();
+  if (catalogTrial && kennedyCheckout?.sku === 'SHOPIFY-PILOT' && !shopifyPilot)
+    throw Error('Se requiere el catálogo verificado para habilitar esta prueba.');
+  catalogOperations.initializeOrderTracking(commercial ? undefined : shopifyPilot, commercial);
+  const pilotVariants = !commercial && shopifyPilot && catalogOperations.shopifyPilotCount();
+  if (!commercial && shopifyPilot && !pilotVariants) throw Error('No se encontraron presentaciones verificadas para el piloto.');
   // Register newly introduced demo variants on startup, before any read-only quote can reach them.
   if (isDispatchSimulation) catalogOperations.getProducts();
   const app = express();
@@ -327,9 +422,16 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   const PORT = parseInt(process.env.PORT || '3000', 10);
   app.use('/api', monitoring.middleware);
   mountProductionHttp(app, process.env, isDispatchSimulation);
-  if (kennedyCheckout && rappiCargo) mountKennedyCheckout(app, kennedyCheckout);
+  app.post('/prueba-kennedy/salir', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    clearKennedyCheckout(res);
+    res.redirect(303, '/');
+  });
+  const trialConsumed = () => !!catalogTrial && !!kennedyCheckout &&
+    ordersRepository.getAllOrders().some(order => order.kennedyCheckoutInvite === kennedyCheckout.inviteHash);
+  if (kennedyCheckout && rappiCargo) mountKennedyCheckout(app, kennedyCheckout, trialConsumed);
   app.get('/api/v1/kennedy-checkout', (req, res) => res.json({
-    available: !!kennedyCheckout && !!rappiCargo && req.secure && Date.now() < kennedyCheckout.expiresAt,
+    available: !!kennedyCheckout && !kennedyCheckout.shippingOnlyTrial && !!rappiCargo && req.secure && Date.now() < kennedyCheckout.expiresAt && !trialConsumed(),
   }));
 
   if(isDispatchSimulation)app.use((req,res,next)=>{if(!acceptsDemoOrigin({host:req.get('Host'),origin:req.get('Origin'),path:req.path,method:req.method,remoteAddress:req.socket.remoteAddress},PORT))return res.status(403).json({error:'Simulación disponible únicamente en su origen autorizado'});next()});
@@ -357,9 +459,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     ...(dispatchService.guestAccess.enabled && {
       completeGuestLink:(req:Request,id:string,owner:string)=>dispatchService.guestAccess.link(id,owner,guestSessionId(req,dispatchService.guestAccess)),
     }),
-    present:order=>customerOrderHistory(order,stores.find(store=>store.id===order.storeId)),
+    present: presentHistory,
   },customerOverride, () => monitoring.workerFailure('customer_mail'));
-  mountProductPhotoSearch(app, {catalog:()=>withoutRedundantCatalogCards(catalogOperations.getProducts().filter(p=>
+  mountProductPhotoSearch(app, {catalog:()=>withoutRedundantCatalogCards(catalogOperations.getPublicProducts().filter(p=>
     p.sku !== kennedyCabanosSku && (!p.status || p.status === 'ACTIVE'))), recognizer:photoRecognizer});
   const cargoWebhookSecret = process.env.BOLT_RAPPI_CARGO_WEBHOOK_SECRET;
   if (rappiCargo && cargoWebhookSecret) mountRappiCargoWebhook(app, dispatchService, cargoWebhookSecret);
@@ -491,7 +593,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     (run, order) => dispatchService.cargoLocationForRun(run, order), sendDeliveryPush(webPushConfig));
   if (deliveryPush && webPushConfig) mountDeliveryWebPush(app, deliveryPush, webPushConfig);
   mountEntrancePhotos(app,ordersRepository,dispatchService,path.join(process.env.BOLT_DATA_DIR || path.join(process.cwd(),'src/data'),'private-entrance-photos'));
-  // The worker searches only after preparation and reconciles existing reservations by their durable reference.
+  // A private Turbo can request Cargo during preparation. The worker reconciles by durable reference.
   let dispatchTickRunning=false;
   const dispatchTimer = setInterval(async () => {
     if (dispatchTickRunning || !Object.keys(ordersRepository.dispatchState.runs).length) return;
@@ -520,8 +622,18 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       service: 'Bolt Pets Authoritative Backend',
       version: '1.0.0',
       revision: /^[a-f0-9]{40}$/.test(releaseSha || '') ? releaseSha : null,
-      ...(pilot && { pilot: { storeIds: pilot.storeIds, checkoutHold: pilotCheckoutHeld ? pilotCheckoutHold.code : undefined } }),
-      catalogSource: 'LOCAL_CATALOG',
+      ...(pilot && { pilot: {
+        storeIds: pilot.storeIds, ...((commercial || shopifyPilot) && { verifiedVariants:commercial ? currentSalesProducts().length : pilotVariants }),
+        checkoutHold: pilotCheckoutHeld ? pilotCheckoutHold.code : undefined,
+        // Locally enabled features only. This does not certify receipt of a provider webhook.
+        tracking: {
+          cargoPolling: !!rappiCargo, webhookReceiver: !!rappiCargo && !!cargoWebhookSecret,
+          cargoMap: !!rappiCargo && process.env.BOLT_CARGO_TRACKING_MAP_ENABLED === '1',
+          deliveryPush: !!deliveryPush,
+        },
+      } }),
+      catalogSource: commercial ? 'BOLT_ADMIN' : 'LOCAL_CATALOG',
+      ...(commercial && { referenceSource:'SHOPIFY', referencesImportedAt: new Date(commercial.checkedAt).toISOString() }),
       timezone: 'America/Bogota',
       locale: 'es-CO',
       storesCount: activeStores().length,
@@ -530,6 +642,15 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       productosActivos: catalogRepository.getAllProducts(false).length,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Maps JS runs on the customer device. Only return the domain-restricted browser key.
+  app.get('/api/v1/maps/config', (_req, res) => {
+    const apiKey = process.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
+    res.set('Cache-Control', privateResponse);
+    if (!apiKey || apiKey === process.env.GOOGLE_MAPS_SERVER_API_KEY?.trim()) return res.json({});
+    return res.json({googleMaps: {apiKey, addressMapId: process.env.VITE_GOOGLE_MAPS_ADDRESS_MAP_ID?.trim(),
+      trackingMapId: process.env.VITE_GOOGLE_MAPS_TRACKING_MAP_ID?.trim()}});
   });
 
   // Resumen del catálogo local estructurado
@@ -567,8 +688,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       publicListings.clear();
       listedProducts = source;
     }
-    const invited = !!kennedyCabanos && hasKennedyCheckout(kennedyCheckout, req);
-    if (kennedyCabanos) res.vary('Cookie');
+    const privateCatalog = !!kennedyCabanos || !!kennedyCheckout?.shippingOnlyTrial;
+    const invited = privateCatalog && hasKennedyCheckout(kennedyCheckout, req) && !trialConsumed();
+    if (privateCatalog) res.vary('Cookie');
     const cacheKey = !invited && !category && !species && !q && (!storeId || activeStores().some(store => store.id === storeId))
       ? String(storeId || 'all') : undefined;
     const saved = cacheKey && publicListings.get(cacheKey);
@@ -617,6 +739,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         p.name.toLowerCase().includes(queryStr) ||
         p.brand.toLowerCase().includes(queryStr) ||
         p.sku.toLowerCase().includes(queryStr) ||
+        (p.commercialCatalog && p.presentaciones?.some(v=>v.commercialListing && v.sku?.toLowerCase().includes(queryStr))) ||
         (p.activeIngredient && p.activeIngredient.toLowerCase().includes(queryStr)) ||
         (p.tags && p.tags.some(t => t.toLowerCase().includes(queryStr)))
       );
@@ -637,8 +760,18 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   const hasDemoTrackingApproval = (order: Order) =>
     isApprovedDemoTracking(order, isDispatchSimulation, process.env.BOLT_DEMO_TRACKING_APPROVAL_ORDER_ID) &&
     dispatchService.customerDispatches(order.id).length === 0;
+  function cargoSummary(order: Order) {
+    const runs = ordersRepository.dispatchState.runs;
+    const run = order.assignmentId && Object.hasOwn(runs, order.assignmentId) ? runs[order.assignmentId] : undefined;
+    const cargoStatus = cargoDeliveryStatus(order, undefined, run);
+    return cargoStatus ? { cargoStatus } : {};
+  }
+  function presentHistory(order: Order) {
+    return { ...customerOrderHistory(order, stores.find(store => store.id === order.storeId)), ...cargoSummary(order) };
+  }
   function dispatchSummary(order: Order) {
     return {
+      ...cargoSummary(order),
       ...(hasDemoTrackingApproval(order) && { demoTrackingPreview: true as const }),
       ...(isDispatchSimulation && (isBoltCustomerDemoOrder(order) || isCashReviewOrder(order)) && { demoCustomerCheckout: true as const }),
       dispatchStatusMessage: dispatchService.customerMessage(order.id),
@@ -646,7 +779,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     };
   }
   function presentOrder(order: Order) {
-    return { ...customerOrderDetail(order, stores.find(s => s.id === order.storeId)), ...dispatchSummary(order) };
+    const cargoTrialNumber = order.cargoTrialState && dispatchService.trialCargoNumber(order);
+    return { ...customerOrderDetail(order, stores.find(s => s.id === order.storeId)), ...dispatchSummary(order),
+      ...(cargoTrialNumber && { cargoTrialNumber }) };
   }
   function presentStaffOrder(order: Order) {
     return { ...staffOrderDetail(order, stores.find(s => s.id === order.storeId)), ...dispatchSummary(order) };
@@ -703,12 +838,16 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   // Authoritative Delivery Quote Endpoint
   app.post('/api/v1/delivery/quote', (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store');
-    const quote=quoteForPurchase(req.body, undefined, undefined, undefined, !!rappiCargo && hasKennedyCheckout(kennedyCheckout, req));
+    const invited = !!rappiCargo && hasKennedyCheckout(kennedyCheckout, req) &&
+      (!kennedyCheckout?.shippingOnlyTrial || !trialConsumed());
+    const quote=quoteForPurchase(req.body, undefined, undefined, undefined, invited);
     return res.json({...quote,warehouse:describeWarehouse(stores.find(store=>store.id===quote.assignedStoreId))});
   });
 
   const limitGeocode = providerRouteLimit('GEOCODE');
-  // Reverse Geocoding Proxy (Google Maps Platform Geocoding API)
+  // In the Bogotá pilot, use the city's public plate service when Google is not configured.
+  // Neither the address complement nor any customer contact data goes to Catastro.
+  const useCadastre = !!pilot && !isDispatchSimulation && !process.env.GOOGLE_MAPS_SERVER_API_KEY?.trim();
   app.get('/api/v1/geocode/reverse', async (req: Request, res: Response) => {
     const { lat, lng } = req.query;
     if (typeof lat !== 'string' || typeof lng !== 'string' || !lat.trim() || !lng.trim() || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng)) || Math.abs(Number(lat)) > 90 || Math.abs(Number(lng)) > 180) {
@@ -721,6 +860,14 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       monitoring.recordGeocoding('reverse', outcome);
       return res.status(503).json({error:'La búsqueda de dirección está temporalmente fuera de servicio.'});
     };
+    if (useCadastre) {
+      return limitGeocode(req, res, async () => {
+        const result = await reverseBogotaCadastreAddress({ lat: Number(lat), lng: Number(lng) });
+        monitoring.recordGeocoding('reverse', result ? 'OK' : 'NO_RESULTS');
+        if (result) return res.json(result);
+        return res.status(404).json({status:'ZERO_RESULTS', error:'No pudimos identificar la placa. Confirma la dirección del pin.'});
+      });
+    }
     if (!apiKey) return unavailable('NOT_CONFIGURED');
     return limitGeocode(req, res, async () => {
       try {
@@ -760,7 +907,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     });
   });
 
-  // Forward Geocoding Proxy (Google Maps Platform Geocoding API)
+  // A typed address always requires explicit selection of the matching point.
   app.get('/api/v1/geocode/forward', async (req: Request, res: Response) => {
     const { address } = req.query;
     if (!address) {
@@ -770,6 +917,16 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     const apiKey = process.env.GOOGLE_MAPS_SERVER_API_KEY?.trim() || '';
     const municipality=typeof req.query.municipality==='string' ? req.query.municipality : '';
     const query = String(address).slice(0, 500), city = municipality.slice(0, 100);
+    if (useCadastre && city.trim() && query.trim()) {
+      return limitGeocode(req, res, async () => {
+        const result = await findBogotaCadastreAddress(query, city);
+        monitoring.recordGeocoding('forward', result ? 'OK' : 'NO_RESULTS');
+        return res.set('Cache-Control', 'no-store').json(result ?? {
+          status:'NO_RESULTS', candidates:[],
+          message:'No pudimos ubicar la dirección exacta. Revisa el número o marca el destino en el mapa.',
+        });
+      });
+    }
     const lookup = async () => {
       const result = await searchDeliveryAddress(query, city, apiKey, fetch, outcome => monitoring.recordGeocoding('forward', outcome));
       if (isDispatchSimulation && process.env.BOLT_DEMO_BOGOTA_CADASTRE === '1' && result.status === 'NO_RESULTS') {
@@ -789,7 +946,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       ? res.json({ready:true}) : checkoutProofRequired(res));
     app.get('/api/v1/guest/orders', (req,res) => {
       const orders = guestAccess.list(guestSessionId(req, guestAccess, true));
-      res.json(orders.map(order => customerOrderHistory(order, stores.find(store => store.id === order.storeId))));
+      res.json(orders.map(presentHistory));
     });
     app.post('/api/v1/guest/orders/:id/exchange', (req,res,next) => {
       try { res.json(guestAccess.exchange(req.params.id, req.get('X-Order-Token'), guestSessionId(req, guestAccess, true))); }
@@ -807,7 +964,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     const reviewingOrder=review?.order;
     const internalCheckout = !review && !!rappiCargo && hasKennedyCheckout(kennedyCheckout, req);
     const catalog = review?.catalog ?? currentSalesProducts();
-    const purchaseCatalog = internalCheckout ? kennedyCatalog(catalog) : catalog;
+    let purchaseCatalog = internalCheckout ? kennedyCatalog(catalog) : catalog;
     try {
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         return res.status(400).json({ code: 'INVALID_ORDER', error: 'Envía los datos del pedido.' });
@@ -834,6 +991,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
           if (!owns || previous.creationRequestFingerprint !== creationRequestFingerprint) {
             return res.status(409).json({ code:'CHECKOUT_REVIEW_REQUIRED', error: 'No se pudo recuperar esta confirmación. Consulta tu historial o recupera el seguimiento privado.' });
           }
+          if (internalCheckout && previous.kennedyShippingTrial && previous.kennedyCheckoutInvite === kennedyCheckout!.inviteHash)
+            clearKennedyCheckout(res);
           return res.status(200).json(checkoutReceipt(previous));
         }
       }
@@ -848,7 +1007,17 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         scheduledWindow,
       } = req.body;
 
-      if (submittedPaymentMethod !== 'CASH_ON_DELIVERY' && submittedPaymentMethod !== 'EFECTIVO') {
+      // The invitation sets the payment mode. The client can only confirm that exact mode.
+      // Bancolombia integration point (Wompi): validate a provider-confirmed payment
+      // server-side against this checkout's idempotency key, COP currency and the
+      // recomputed order total before reserving or dispatching. Never trust a
+      // browser status or apply the pilot transfer shortcut to a public checkout.
+      const transferTrial = internalCheckout && kennedyCheckout?.assumedTransfer === true;
+      if (!transferTrial && submittedPaymentMethod === 'KENNEDY_TRIAL_TRANSFER')
+        return res.status(403).json({code:'CARGO_TRIAL_ACCESS', error:'La transferencia de prueba requiere una invitación vigente.'});
+      if (transferTrial && submittedPaymentMethod !== 'KENNEDY_TRIAL_TRANSFER')
+        return res.status(409).json({code:'CARGO_TRIAL_CONFIRMATION', error:'Actualiza el pedido y revisa la transferencia de prueba.'});
+      if (!transferTrial && submittedPaymentMethod !== 'CASH_ON_DELIVERY' && submittedPaymentMethod !== 'EFECTIVO') {
         const isOnlineMethod = ['WOMPI_CARD', 'WOMPI_PSE', 'WOMPI_BANCOLOMBIA'].includes(submittedPaymentMethod);
         return res.status(400).json(isOnlineMethod
           ? { code: 'PAYMENT_UNAVAILABLE', error: 'El pago en línea aún no está disponible. Selecciona efectivo contra entrega.' }
@@ -856,6 +1025,20 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       }
 
       // Honor the configured pilot mode before reserving inventory or creating a purchase.
+      const ownerTrial = internalCheckout && kennedyCheckout?.ownerTrial;
+      const shippingTrial = internalCheckout && kennedyCheckout?.shippingOnlyTrial;
+      // Require explicit, matching intent. A stale page must never turn a test into a sale.
+      if ((req.body.cargoOwnerTest === true && !ownerTrial) || (req.body.shippingOnlyTrial === true && !shippingTrial))
+        return res.status(403).json({code:'CARGO_TRIAL_ACCESS', error:'La prueba no está activa en este dispositivo. No se envió el pedido.'});
+      if (shippingTrial && (req.body.shippingOnlyTrial !== true || req.body.requestDeliveryReview === true))
+        return res.status(409).json({code:'CARGO_TRIAL_CONFIRMATION', error:'Revisa la cotización con envío gratis antes de confirmar.'});
+      if (ownerTrial && req.body.cargoOwnerTest !== true)
+        return res.status(409).json({code:'CARGO_TRIAL_CONFIRMATION', error:'Vuelve al checkout y confirma la prueba de cancelación.'});
+      if ((ownerTrial || shippingTrial) && (requestedDeliveryMode !== 'TURBO' || tip !== 0 || scheduledWindow != null))
+        return res.status(409).json({code:'CARGO_TRIAL_MODE', error:'La prueba requiere entrega Turbo sin propina ni franja.'});
+      if ((ownerTrial || shippingTrial) && trialConsumed())
+        return res.status(409).json({code:'KENNEDY_PILOT_USED', error:'La prueba ya tiene un pedido. Consúltalo en Pedidos.'});
+      if ((internalCheckout || cargoOnly) && tip !== 0) return res.status(400).json({code:'CARGO_TIP_UNAVAILABLE',error:'Esta entrega no admite propinas.'});
       if (pilotCheckoutHeld && !internalCheckout) return res.status(503).json(pilotCheckoutHold);
       if (internalCheckout && !kennedyBasket(submittedItems, purchaseCatalog)) {
         return res.status(400).json({ code: 'KENNEDY_PILOT_SCOPE', error: 'La prueba admite una unidad de la referencia acordada.' });
@@ -970,8 +1153,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       }
 
       if(!evaluatedQuote?.transportPlan?.feasible || !evaluatedQuote.basketValidated) return res.status(400).json({code:evaluatedQuote?.reasonCode || 'CAPACITY_PENDING',error:evaluatedQuote?.message || 'Capacidad pendiente de verificar.'});
-      if (internalCheckout && (assignedStoreId !== kennedyStoreId || evaluatedQuote.transportPlan.shipments.length !== 1)) {
-        return res.status(409).json({ code: 'KENNEDY_PILOT_SCOPE', error: 'La dirección y la carga deben corresponder a una sola entrega de Kennedy.' });
+      if (internalCheckout && (assignedStoreId !== trialStoreId || evaluatedQuote.transportPlan.shipments.length !== 1)) {
+        return res.status(409).json({ code: 'KENNEDY_PILOT_SCOPE', error: 'La dirección y la carga deben corresponder a una sola entrega de la sede invitada.' });
       }
       if(!req.body.confirmationToken || req.body.confirmationToken!==evaluatedQuote.confirmationToken) return res.status(409).json({code:'QUOTE_CHANGED',error:'La distribución, disponibilidad o el costo cambió. Actualiza la cotización y confirma nuevamente.'});
       if(!Number.isSafeInteger(tip) || tip<0) return res.status(400).json({error:'Propina inválida.'});
@@ -1011,13 +1194,25 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       const subtotal = items.reduce((acc: number, curr: any) => acc + (curr.price * curr.quantity), 0);
       const totalWeightKg = evaluatedQuote.totalWeightKg;
       const {shipping,serviceFee}=evaluatedQuote.charges;
-      const total = subtotal + shipping + serviceFee + tip;
+      const discount = shippingTrial ? evaluatedQuote.charges.discount : 0;
+      const total = subtotal - discount + shipping + serviceFee + tip;
+      const commercialItem = shippingTrial ? catalog.find(p => p.id === items[0].productId) : undefined;
+      if (shippingTrial && (!commercialItem || !evaluatedQuote.shippingOnlyTrial || !hasKennedyFreeShipping(evaluatedQuote.charges) ||
+          (transferTrial && (!evaluatedQuote.assumedTransfer || !evaluatedQuote.cargoDuringPreparation)) ||
+          subtotal !== KENNEDY_TRIAL_PRICE_COP || total !== evaluatedQuote.charges.total)) {
+        return res.status(409).json({code:'QUOTE_CHANGED',error:'Actualiza la cotización y revisa el total con envío gratis antes de confirmar.'});
+      }
       const isAdminDemoOrder = isDispatchSimulation && isBoltAdminDemoOrder(reviewingOrder);
       if (!Number.isSafeInteger(total) || total <= 0) return res.status(400).json({error:'El total del pedido no es válido.'});
-      const cashToCollect = isAdminDemoOrder || cashBasket === 'review' ? 0 : total;
-      const random4DigitCode = crypto.randomInt(1000,10000).toString();
-      const usedDeliveryCodes=new Set([random4DigitCode]);
-      const nextDeliveryCode=()=>{let code:string;do{code=crypto.randomInt(1000,10000).toString();}while(usedDeliveryCodes.has(code));usedDeliveryCodes.add(code);return code;};
+      const cashToCollect = transferTrial || isAdminDemoOrder || cashBasket === 'review' ? 0 : total;
+      const usedDeliveryCodes = new Set<string>();
+      const nextDeliveryCode = () => {
+        if (cargoOnly || internalCheckout) return '';
+        let code: string;
+        do { code = crypto.randomInt(1000, 10000).toString(); } while (usedDeliveryCodes.has(code));
+        usedDeliveryCodes.add(code);
+        return code;
+      };
       const newOrderNum = `#BP-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
       const effectiveDeliveryMode = requestedDeliveryMode==='PROGRAMADO' ? 'PROGRAMADO' : evaluatedQuote.recommendedMode;
       const isSplitOrder = evaluatedQuote.transportPlan.shipments.length>1;
@@ -1033,21 +1228,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       // Generar envíos hijos si es Turbo Dividido
       let childShipments: any[] | undefined = undefined;
       if (isSplitOrder && evaluatedQuote?.turboDividido?.shipments) {
-        let accumulatedCash = 0;
+        const amounts = allocateCashCOP(cashToCollect, evaluatedQuote.turboDividido.shipments.map((s:{subtotal:number})=>s.subtotal));
         childShipments = evaluatedQuote.turboDividido.shipments.map((plan: any, idx: number) => {
-          const isLast = idx === evaluatedQuote.turboDividido.shipments.length - 1;
-          
-          // Asignación proporcional de efectivo contra entrega
-          let shipmentCash = 0;
-          if (cashToCollect > 0) {
-            if (isLast) {
-              shipmentCash = Math.max(0, cashToCollect - accumulatedCash);
-            } else {
-              const proportion = subtotal > 0 ? plan.subtotal / subtotal : 1 / evaluatedQuote.turboDividido.shipments.length;
-              shipmentCash = Math.round(cashToCollect * proportion);
-              accumulatedCash += shipmentCash;
-            }
-          }
+          const shipmentCash = amounts[idx];
 
           // Convertir ítems del plan a OrderItem completo
           const shipmentItems = plan.items.map((pi: any) => {
@@ -1097,7 +1280,20 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         ...(verifier && {checkoutAttemptVerifier:verifier}),
         ...(accountId && {customerAccountId:accountId}),
         creationRequestId, creationRequestFingerprint,
-        ...(internalCheckout && { kennedyCheckoutInvite: kennedyCheckout!.inviteHash, kennedyCheckoutParcel: kennedyCheckout!.parcel }),
+        ...(internalCheckout && { kennedyCheckoutInvite: kennedyCheckout!.inviteHash,
+          kennedyCheckoutParcel: purchaseCatalog.find(p => p.id === items[0].productId)!.transport }),
+        ...((transferTrial || (commercial ? items.some(i => purchaseCatalog.find(p=>p.id === i.productId)?.transport?.spaceAllocation === 'EXCLUSIVE_COURIER_BAG')
+          : shopifyPilot && (!internalCheckout || shippingTrial))) && { cargoPackageCheck: true as const }),
+        ...(commercial && !internalCheckout && evaluatedQuote.cargoDuringPreparation && effectiveDeliveryMode === 'TURBO' &&
+          !isSplitOrder && !hasPrescriptionItem && { commercialAutoCargo: true as const }),
+        ...(commercialItem && { kennedyShippingTrial: {
+          productId: commercialItem.id, unitPriceCOP: commercialItem.price,
+          ...(transferTrial && { assumedTransfer: true as const, ...(trialStoreId === 'HUB_ALAMOS' && {engativa:true as const}) }),
+          ...(evaluatedQuote.cargoDuringPreparation && { fastPreparation: true as const }),
+        } }),
+        ...(ownerTrial && { cargoTrialState: 'PENDING' as const }),
+        ...(internalCheckout && evaluatedQuote.cargoDuringPreparation && effectiveDeliveryMode === 'TURBO' &&
+          !isSplitOrder && !hasPrescriptionItem && { kennedyAutoCargo: true as const }),
         transportConfirmation: evaluatedQuote.confirmationToken,
         transportLoad: !isSplitOrder ? evaluatedQuote.transportPlan.shipments[0] : undefined,
         id: newOrderId,
@@ -1120,7 +1316,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         items,
         totals: {
           subtotal,
-          discount: 0,
+          discount,
           shipping,
           serviceFee,
           tip,
@@ -1128,7 +1324,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
           totalWeightKg,
         },
         payment: {
-          method: 'CASH_ON_DELIVERY',
+          method: transferTrial ? 'KENNEDY_TRIAL_TRANSFER' : 'CASH_ON_DELIVERY',
           status: 'PENDIENTE',
           cashToCollect,
           cashSettled: false,
@@ -1139,7 +1335,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
             : { status: 'PENDIENTE_REVISION' }
           : { status: 'NO_REQUIERE' },
         fulfillmentStatus: 'CONFIRMADO',
-        secretDeliveryCode: random4DigitCode,
+        secretDeliveryCode: nextDeliveryCode(),
         estimatedDeliveryMinutes: estimatedMinutes,
         originalPromiseWindow: {
           start: new Date().toISOString(),
@@ -1166,22 +1362,69 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         },
       };
 
+      if (transferTrial && !allowsKennedyBooking(kennedyCheckout!, newOrder))
+        return res.status(409).json({code:'CARGO_TRIAL_SCOPE', error:'La transferencia de prueba no corresponde a esta entrega.'});
       if(reviewingOrder && newOrder.storeId!==reviewingOrder.storeId)return res.status(409).json({error:'La revisión debe conservar la sede asignada.'});
       if (cargoOnly || internalCheckout) {
         const deliveries = newOrder.childShipments?.map(shipment => ({ shipment, cashCOP: shipment.cashToCollect })) ??
           [{ shipment: newOrder, cashCOP: cashToCollect }];
-        if (deliveries.some(({ shipment, cashCOP }) => !rappiCargo?.provider.acceptsShipment({
-          storeId: newOrder.storeId,
-          mode: newOrder.deliveryMode ?? '',
-          cashCOP,
-          shipment: providerShipment(newOrder, shipment),
-        }))) {
-          return res.status(409).json({
-            code: 'CARGO_SHIPMENT_UNAVAILABLE',
-            error: 'Rappi Cargo no admite esta entrega. Revisa el nombre y apellido, el celular, el correo y los límites de recaudo y productos.',
+        if (!rappiCargo) return res.status(503).json({
+          code: 'CARGO_SHIPMENT_UNAVAILABLE', error: 'El servicio de entrega está temporalmente inactivo. Intenta de nuevo más tarde.',
+        });
+        for (const {shipment, cashCOP} of deliveries) {
+          const issue = rappiCargo.provider.shipmentIssue({
+            storeId: newOrder.storeId,
+            mode: newOrder.deliveryMode ?? '',
+            cashCOP,
+            shipment: providerShipment(newOrder, shipment),
           });
+          if (issue) return res.status(409).json({code: 'CARGO_SHIPMENT_UNAVAILABLE', ...issue});
         }
       }
+      if (ownerTrial && (!newOrder.kennedyAutoCargo || !evaluatedQuote.cargoOwnerTest))
+        return res.status(409).json({ code: 'CARGO_TRIAL_SCOPE', error: 'Esta entrega no permite la prueba de cancelación.' });
+      if ((commercial || internalCheckout || newOrder.cargoPackageCheck) &&
+          (effectiveDeliveryMode === 'TURBO' || effectiveDeliveryMode === 'TURBO_DIVIDIDO')) {
+        const session = accountId ?? guestSession ?? reviewingOrder?.id ?? checkoutVerifier(req, res, 'cargo-preflight', guestAccess);
+        const legs = newOrder.childShipments?.map(child=>({shipment:child, cash:child.cashToCollect})) ??
+          [{shipment:newOrder, cash:cashToCollect}];
+        // DispatchService enforces this operating budget for the whole purchase.
+        // Reject an unaffordable plan before reserving any units or sending a courier.
+        let remainingBudget = rappiCargo!.externalBudgetCOP;
+        let earliestExpiry = Infinity;
+        // One quota bucket per stable leg position, shared across all retries and
+        // carts of this buyer. Provider-wide concurrency and daily limits still apply.
+        for (const [index,{shipment,cash}] of legs.entries()) {
+          const rejection = await checkKennedyTurbo(rappiCargo!.provider, providerShipment(newOrder, shipment),
+            cash, remainingBudget, newOrder.storeId, index === 0 ? session : JSON.stringify([session,index]),
+            (cost, expiry)=>{remainingBudget-=cost; earliestExpiry=Math.min(earliestExpiry,expiry);});
+          if (rejection) return res.status(409).json(rejection);
+        }
+        if (earliestExpiry <= Date.now()) return res.status(409).json({code:'QUOTE_CHANGED',error:'La cotización venció. Actualiza tu pedido.'});
+        if (internalCheckout && !hasKennedyCheckout(kennedyCheckout, req)) {
+          return res.status(403).json({ code: 'KENNEDY_PILOT_EXPIRED', error: 'La invitación venció durante la cotización.' });
+        }
+        // Concurrent checkouts may have consumed the last unit while Cargo was quoting.
+        // Bypass the request cache and feed a fresh reservation view to the synchronous transaction.
+        if (!reviewingOrder) {
+          const latest = catalogOperations.getSalesProducts();
+          const fresh = internalCheckout ? kennedyCatalog(latest) : latest;
+          for (const item of items) {
+            const before = purchaseCatalog.find(product => product.id === item.productId);
+            const now = fresh.find(product => product.id === item.productId);
+            if (!before || !now || (now.status && now.status !== 'ACTIVE') || now.price !== item.price ||
+                (commercialItem && latest.find(p => p.id === item.productId)?.price !== commercialItem.price) ||
+                now.requiresPrescription !== before.requiresPrescription ||
+                now.temperatureColdChain !== before.temperatureColdChain ||
+                JSON.stringify(now.transport) !== JSON.stringify(before.transport))
+              return res.status(409).json({code:'QUOTE_CHANGED', error:'La presentación cambió. Vuelve a revisar el carrito.'});
+          }
+          purchaseCatalog = fresh;
+          const snapshot = catalogRequest.getStore();
+          if (snapshot) snapshot.products = latest;
+        }
+      }
+      // Recheck after the network call, immediately before the synchronous reservation.
       if (internalCheckout && ordersRepository.getAllOrders().some(order => order.kennedyCheckoutInvite === kennedyCheckout!.inviteHash)) {
         return res.status(409).json({ code: 'KENNEDY_PILOT_USED', error: 'La invitación ya registró un pedido. Puedes seguirlo desde Pedidos.' });
       }
@@ -1189,16 +1432,30 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         ? dispatchService.confirmPendingOrder(review.order.id,newOrder,review.actor.id,req.body.customerAgreementReference,review.actor)
         : dispatchService.createOrder(newOrder, purchaseCatalog, assignedStore, guestSession);
       if (!createResult.success) {
+        if ('code' in createResult && createResult.code === 'INSUFFICIENT_STOCK')
+          return res.status(409).json({code:'INSUFFICIENT_STOCK', error:'Se agotó esta presentación en la sede. Revisa tu carrito.'});
         return res.status(400).json({ error: createResult.error });
       }
       const order=createResult.order!;
+      if (ownerTrial || shippingTrial) clearKennedyCheckout(res);
       return res.status(201).json(review ? (review.mapOrder ? review.mapOrder(order) : presentStaffOrder(order)) : checkoutReceipt(order));
     } catch (e: any) {
       if (e instanceof DispatchError) return res.status(e.status).json({code:e.code,error:e.message});
       return res.status(500).json({ code: 'ORDER_OPERATION_FAILED', error: 'No se pudo completar el pedido.', requestId: res.locals.requestId });
     }
   };
-  app.post('/api/v1/orders', customerAccounts.attachOrderOwner, (req,res)=>createPurchase(req,res));
+  // Serialize duplicate submits during asynchronous Cargo validation. The second
+  // request still goes through ownership, fingerprint and persisted replay checks.
+  const submitting = new Map<string, Promise<void>>();
+  app.post('/api/v1/orders', customerAccounts.attachOrderOwner, async (req,res)=>{
+    const key=req.get('Idempotency-Key');
+    if (!key || key.length>150) return createPurchase(req,res);
+    while (submitting.has(key)) await submitting.get(key);
+    let release!:()=>void;
+    submitting.set(key,new Promise<void>(resolve=>{release=resolve;}));
+    try { return await createPurchase(req,res); }
+    finally { submitting.delete(key); release(); }
+  });
   function reviewCatalog(order: Order) {
     // The authorized pending request already reserved these lines at their original prices.
     const reservedItems = new Map<string, { quantity: number; price: number }>();
@@ -1253,7 +1510,10 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
   });
   const updatePreparation = (res: Response, order: Order, actor: ReviewActor,
     target: 'EN_ALISTAMIENTO' | 'LISTO_PARA_DESPACHO', current: 'CONFIRMADO' | 'EN_ALISTAMIENTO', reason: string,
-    shipmentId: unknown, present: (order: Order) => unknown) => {
+    shipmentId: unknown, present: (order: Order) => unknown, packageConfirmed = false) => {
+    if (target === 'LISTO_PARA_DESPACHO' && order.cargoPackageCheck && !packageConfirmed)
+      return res.status(409).json({code:'CARGO_PACKAGE_CHECK',error:'Confirma inventario, peso máximo de 1 kg y tamaño del paquete antes de marcarlo como preparado.'});
+    if (order.cargoTrialState) return res.status(409).json({error:'Prueba de Cargo. No alistar ni entregar al repartidor.'});
     const child = order.isSplitOrder && typeof shipmentId === 'string'
       ? order.childShipments?.find(item => item.shipmentId === shipmentId) : undefined;
     if (shipmentId !== undefined && !child) return res.status(404).json({error:'Entrega no encontrada en este pedido.'});
@@ -1270,8 +1530,16 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         ? 'Solo se puede iniciar el alistamiento de un pedido confirmado.'
         : 'Inicia el alistamiento antes de marcar el pedido listo para despacho.'});
     }
-    const result = ordersRepository.transaction(() => ordersRepository.transitionStatus(order.id, target, actor, {reason, shipmentId: child?.shipmentId}));
+    const result = ordersRepository.transaction(() => {
+      const change = ordersRepository.transitionStatus(order.id, target, actor, {reason, shipmentId: child?.shipmentId});
+      if (change.success && target === 'LISTO_PARA_DESPACHO' && packageConfirmed && !child &&
+          order.kennedyShippingTrial?.fastPreparation) order.kennedyShippingTrial.packageConfirmed = true;
+      return change;
+    });
     if (!result.success || !result.order) return res.status(result.code || 409).json({error:result.error || 'No se pudo actualizar el alistamiento.'});
+    // Only after committing the physical confirmation. The worker also checks late bookings and restarts.
+    if (order.kennedyShippingTrial?.packageConfirmed && order.assignmentId)
+      void dispatchService.notifyCargoReady(order.assignmentId).catch(() => monitoring.workerFailure('dispatch'));
     return res.json(present(result.order));
   };
   mountBoltAdmin(app,{
@@ -1286,7 +1554,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
         catch (error) { console.error('[Catalog] unused image cleanup failed'); }
       }};
     },
-    getProducts:currentSalesProducts,
+    getProducts:commercial ? () => catalogOperations.commercialAdminProducts(ordersRepository.inventoryCacheRevision) : currentSalesProducts,
     getStores:activeStores,
     getOrders:()=>ordersRepository.getAllOrders(),
     getDispatchRuns:()=>Object.values(ordersRepository.dispatchState.runs),
@@ -1301,7 +1569,7 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     }, 'EN_ALISTAMIENTO', 'CONFIRMADO', 'Alistamiento iniciado desde BOLT Admin', req.body?.shipmentId, present),
     readyForDispatch:(req,res,order,actor,present)=>updatePreparation(res, order, {
       id:actor.id,name:actor.name,role:actor.role==='SEDE'?'BODEGA':'ADMINISTRADOR',
-    }, 'LISTO_PARA_DESPACHO', 'EN_ALISTAMIENTO', 'Pedido preparado desde BOLT Admin', req.body?.shipmentId, present),
+    }, 'LISTO_PARA_DESPACHO', 'EN_ALISTAMIENTO', 'Pedido preparado desde BOLT Admin', req.body?.shipmentId, present, req.body?.packageConfirmed === true),
     demo:isDispatchSimulation ? {
       productId:BOLT_ADMIN_DEMO_PRODUCT_ID,
       navigation: process.env.BOLT_DEMO_REVIEW_NAVIGATION ? {
@@ -1354,6 +1622,9 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     return ordersRepository.transaction(() => {
       const order = ordersRepository.getOrderById(orderId);
       if (!order) return { success: false, code: 404, error: 'Pedido no encontrado.' } as const;
+      if (order.cargoTrialState && order.cargoTrialState !== 'CANCELLED') {
+        return { success: false, code: 409, error: 'BOLT gestiona la cancelación de esta prueba. Consulta su estado en Pedidos.' } as const;
+      }
       const runs = Object.values(ordersRepository.dispatchState.runs).filter(run =>
         run.orderId === order.id && (shipmentId === undefined || run.shipmentId === shipmentId));
       if (runs.some(dispatchBlocksCancellation)) {
@@ -1442,6 +1713,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     const telemetryHistory = (order.isSplitOrder || order.childShipments?.length) && !child ? [] :
       ordersRepository.getTelemetryHistory(order.id, child?.shipmentId, CUSTOMER_TRACKING_TRAIL_POINTS);
     const tracking = buildCustomerTracking({
+      authorizedBuyer: !!rappiCargo && (req as any).authorizedOrderId === order.id && !(req as any).adminSession,
+      cargoMapEnabled: process.env.BOLT_CARGO_TRACKING_MAP_ENABLED === '1',
       order,
       child,
       store: stores.find(store => store.id === order.storeId),
@@ -1457,8 +1730,16 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if (typeof simulationStart === 'string' && /^\d{13}$/.test(simulationStart) && !child && hasDemoTrackingApproval(order)) {
       return res.json(projectApprovedDemoTracking(tracking, Number(simulationStart), Date.parse(tracking.timing.serverTime)));
     }
+    // The invitation cookie is gone after checkout. Select the view by the
+    // saved purchase and the authenticated reader, never by address or phone.
+    const showPrivateJourney = !!rappiCargo && !isDispatchSimulation && !child && !order.isSplitOrder &&
+      (req as any).authorizedOrderId === order.id && !(req as any).adminSession &&
+      kennedyCheckout?.shippingOnlyTrial && kennedyCheckout.autoRequestTurbo &&
+      order.kennedyAutoCargo && !!order.kennedyShippingTrial && order.storeId === trialStoreId &&
+      order.kennedyCheckoutInvite === kennedyCheckout.inviteHash;
     res.json({
       ...tracking,
+      ...(showPrivateJourney && { adaptiveJourney: true }),
       secretDeliveryCode: (req as any).adminSession ? undefined : tracking.secretDeliveryCode,
       dispatches: dispatchService.customerDispatches(order.id),
       dispatchStatusMessage: dispatchService.customerMessage(order.id),
@@ -1501,6 +1782,10 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     if(['REPARTIDOR_ASIGNADO','EN_CAMINO','ENTREGADO'].includes(status))return res.status(409).json({error:'Usa el flujo autenticado del despacho para asignar, recoger o entregar.'});
     if (shipmentId !== undefined && (typeof shipmentId !== 'string' || !shipmentId.trim())) return res.status(400).json({ error: 'Despacho inválido.' });
     const actor = extractActor(req, 'BODEGA');
+    if (status === 'LISTO_PARA_DESPACHO' && ordersRepository.getOrderById(req.params.orderId)?.cargoPackageCheck)
+      return res.status(409).json({code:'CARGO_PACKAGE_CHECK',error:'Confirma el paquete desde BOLT Admin.'});
+    if (ordersRepository.getOrderById(req.params.orderId)?.cargoTrialState)
+      return res.status(409).json({error:'Prueba de Cargo. No alistar ni entregar al repartidor.'});
     const result = status === 'CANCELADO'
       ? cancelOrderOrShipment(req.params.orderId, actor, shipmentId, reason)
       : ordersRepository.transitionStatus(req.params.orderId, status, actor, {
@@ -1736,8 +2021,26 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
     try {res.json(transportRepository.update(req.body.config,req.body.revision,(req as any).adminSession,ordersRepository.getAllDrivers(),stores));}
     catch(error:any) {res.status(409).json({error:error.message});}
   });
-  app.put('/api/v1/admin/catalog/transport', requireAdminAuth, (req,res)=>{
+  app.get('/api/v1/admin/packaging', requireAdminAuth, (_req,res)=>res.json(catalogOperations.packagingReview()));
+  app.post('/api/v1/admin/packaging', requireAdminAuth, recentStaffFactor('edit_catalog_product'), (req,res)=>{
+    try {res.json(catalogOperations.savePackagingProfile(req.body.profile,req.body.confirmed,(req as any).adminSession));}
+    catch(e:any){res.status(409).json({error:e.message});}
+  });
+  app.post('/api/v1/admin/packaging/apply', requireAdminAuth, recentStaffFactor('edit_catalog_product'), (req,res)=>{
+    try {res.json(catalogOperations.applyPackagingProfile(req.body,(req as any).adminSession));}
+    catch(e:any){res.status(409).json({error:e.message});}
+  });
+  app.put('/api/v1/admin/catalog/transport', requireAdminAuth, recentStaffFactor('edit_catalog_product'), (req,res)=>{
     const {productId,variantId,transport,previous}=req.body;
+    if (commercial) {
+      if (req.body.measured !== true) return res.status(400).json({error:'Confirma la medición física de esta presentación.'});
+      try {
+        const product=catalogOperations.recordMeasurement(productId,variantId,transport,previous,(req as any).adminSession);
+        return res.json({product, reviewRequired:transport.weightGrams + transport.packagingGrams > 50_000});
+      } catch (error) {
+        return res.status(409).json({error:error instanceof Error ? error.message : 'Revisa los datos físicos.'});
+      }
+    }
     if(!validateTransportAttributes(transport)) return res.status(400).json({error:'Completa peso en gramos, embalaje y dimensiones positivas; confirma los indicadores de transporte.'});
     const p=catalogRepository.getAllProducts(true).find(p=>p.id===productId);
     if(!p) return res.status(404).json({error:'Producto no encontrado.'});
@@ -1771,7 +2074,8 @@ export async function startServer(customerOverride?: Parameters<typeof mountCust
       all = all.filter(p =>
         p.name.toLowerCase().includes(query) ||
         p.brand.toLowerCase().includes(query) ||
-        p.sku.toLowerCase().includes(query)
+        p.sku.toLowerCase().includes(query) ||
+        p.presentaciones?.some(v=>v.sku?.toLowerCase().includes(query) || v.varianteId.split('/').pop()===query)
       );
     }
 

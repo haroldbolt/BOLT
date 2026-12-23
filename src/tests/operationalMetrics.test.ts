@@ -64,6 +64,19 @@ test('cero verificado, cobros sin prueba y cotizaciones pendientes tienen semán
   assert.equal(m.cash.pendingShipments,1);
 });
 
+test('la transferencia de Kennedy conserva el despacho de prueba sin contabilizar pagos ni ventas', () => {
+  const trial = order('kennedy-trial', 'ENTREGADO', {
+    storeId: 'HUB_KENNEDY',
+    totals: { ...INITIAL_ORDERS[0].totals, total: 1_000 },
+    payment: { method: 'KENNEDY_TRIAL_TRANSFER', status: 'PENDIENTE', cashToCollect: 0, cashSettled: false },
+  });
+  const delivery = run(trial.assignmentId!, trial.id, { cashDue: 0, cashCollected: 0 });
+  const empty = operationalMetrics({ orders: [], runs: [], now, demo: false });
+  assert.deepEqual(operationalMetrics({ orders: [trial], runs: [delivery], now, demo: false }), {
+    ...empty, tests: { orders: 1, deliveredOrders: 1, dispatches: 1 },
+  });
+});
+
 test('simulación y productos semilla no se contabilizan como ventas ni pagos reales; incidencias y reembolsos conservan su estado', () => {
   const ordinary = order('live','CON_INCIDENCIA',{payment:{method:'WOMPI_CARD',status:'REEMBOLSADO'}});
   const synthetic = order('fixture','ENTREGADO',{creationRequestFingerprint:'SIMULATION'});

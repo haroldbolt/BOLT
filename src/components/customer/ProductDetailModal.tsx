@@ -2,7 +2,7 @@ import {ProductImage} from '../common/ProductImage';
 import {PresentationSelector} from './PresentationSelector';
 import {presentationChip, productDescription} from '../../lib/presentationDisplay';
 import {usePresentation} from './PresentationContext';
-import {hasSalePrice} from '../../lib/presentationSelection';
+import {singleUnitOnly, hasSalePrice, pendingCommercialTransport} from '../../lib/presentationSelection';
 import {validOffer} from '../../lib/catalogPurchase';
 import {catalogPhotoGallery, MAX_PRODUCT_GALLERY_PHOTOS} from '../../lib/productImages';
 import React, {useState} from 'react';
@@ -95,7 +95,8 @@ const ProductDetailContent: React.FC<ProductDetailModalProps & {product:Product}
     ? [selectedChip.label, selectedChip.detail].filter(Boolean).join(' · ')
     : 'Selecciona una presentación';
   const displaySku = selectedProduct?.sku || 'No disponible';
-  const blocked = !catalogReady || presentation.busy || (!!selectedProduct && !hasSalePrice(selectedProduct));
+  const blocked = !catalogReady || presentation.busy ||
+    (!!selectedProduct && (!hasSalePrice(selectedProduct) || pendingCommercialTransport(selectedProduct)));
   const offer = validOffer(selectedProduct);
   const changeQuantity = (next: number) => {
     if (selectedProduct) setDraft({productId: selectedProduct.id, quantity: next});
@@ -279,7 +280,7 @@ const ProductDetailContent: React.FC<ProductDetailModalProps & {product:Product}
                 <Minus className="size-4" />
               </button>
               <span className="text-sm font-black tabular-nums">{quantity}</span>
-              <button type="button" disabled={presentation.busy || quantity >= Number.MAX_SAFE_INTEGER} aria-label="Agregar una unidad" onClick={() => changeQuantity(quantity + 1)}
+              <button type="button" disabled={presentation.busy || singleUnitOnly(selectedProduct) || quantity >= Number.MAX_SAFE_INTEGER} aria-label="Agregar una unidad" onClick={() => changeQuantity(quantity + 1)}
                 className="flex size-11 items-center justify-center rounded-xl text-red-700 hover:bg-red-50 disabled:opacity-40">
                 <Plus className="size-4" />
               </button>

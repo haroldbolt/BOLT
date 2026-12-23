@@ -5,6 +5,9 @@ import { bookedDeliveryWindow, TURBO_PICKUP_MINUTES } from './customerTrackingTi
 import { orderWarehouse, visibleWindow } from './orderViews';
 import { customerMayCancelDelivery, dispatchBlocksCancellation } from './orderCancellation';
 import { cargoNotificationTimes } from './deliveryPushMilestones';
+import { cargoTrackingLink } from './cargoTrackingLink';
+import { allowsCargoPrepaidDelivery, cargoHandshakeCode, usesCargoDelivery } from './cargoPayment';
+import { cargoCourierVehicleType, visibleDispatchStatus } from './dispatchProviders';
 
 export const CUSTOMER_TRACKING_TRAIL_POINTS = 24;
 const TRAIL_MAX_AGE_MS = 5 * 60_000;
@@ -19,6 +22,9 @@ interface TrackingEvidence {
   getCargoLocation?: (orderId: string, shipmentId?: string) => CustomerTracking['cargoLocation'];
   maxAgeSeconds: number;
   simulation: boolean;
+  /** Set only by the per-order access middleware for a guest or account owner. */
+  authorizedBuyer?: boolean;
+  cargoMapEnabled?: boolean;
   now?: number;
 }
 
@@ -45,6 +51,8 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
   const matchingRun = selected && run?.id === tracked.assignmentId && run?.orderId === order.id && run.shipmentId === child?.shipmentId ? run : undefined;
   // Historical reconciliations can store verified pickup evidence on the run alone.
   const runPickup = matchingRun?.pickedUpAt;
+  const cargoDelivery = cargoDeliveryStatus(order, child, matchingRun) === 'ENTREGADO'
+    ? matchingRun?.external?.cargoDeliveredAt : undefined;
   const stages: CustomerTrackingTiming['stages'] = {
     confirmedAt: isoDate(tracked.timestamps?.confirmedAt ?? order.timestamps?.confirmedAt, now),
     prepStartedAt: isoDate(tracked.timestamps?.prepStartedAt, now),
@@ -52,9 +60,25 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
     assignedAt: isoDate(tracked.timestamps?.assignedAt, now),
     pickedUpAt: isoDate(tracked.timestamps?.pickedUpAt, now) ??
       (typeof runPickup === 'number' && Number.isSafeInteger(runPickup) && runPickup > 0 && runPickup <= now ? new Date(runPickup).toISOString() : null),
-    deliveredAt: isoDate(tracked.timestamps?.deliveredAt, now),
+    deliveredAt: isoDate(tracked.timestamps?.deliveredAt, now) ??
+      (typeof cargoDelivery === 'number' && Number.isSafeInteger(cargoDelivery) && cargoDelivery > 0 &&
+        cargoDelivery <= now ? new Date(cargoDelivery).toISOString() : null),
     cancelledAt: isoDate(tracked.timestamps?.cancelledAt, now),
   };
+  // The order history retains its first assignment. The active timeline
+  // follows the current courier, including a later acceptance during prep.
+  const booking = matchingRun?.external;
+  if (matchingRun && booking?.providerId === 'rappi-cargo' && booking.simulation === false &&
+      !matchingRun.driverId && booking.key === matchingRun.id && booking.reference === matchingRun.id && booking.cargoOrderId) {
+    const assigned = booking.courierTimes?.assignedAt;
+    if (visibleDispatchStatus(matchingRun, now) === 'SEARCHING' || booking.cargoCourierConflict) {
+      stages.assignedAt = null;
+    } else if (booking.status === 'ASSIGNED' && booking.driver && assigned !== undefined &&
+        Number.isSafeInteger(assigned) && assigned >= booking.startedAt && assigned <= now &&
+        assigned > (booking.previousCourierLastAt ?? 0) && assigned <= (runPickup ?? now)) {
+      stages.assignedAt = new Date(assigned).toISOString();
+    } else if (booking.previousCourierLastAt) stages.assignedAt = null;
+  }
   const timing: CustomerTrackingTiming = {
     serverTime: new Date(now).toISOString(), startedAt: null, dueAt: null, source: null, stages,
   };
@@ -88,12 +112,13 @@ export function buildTrackingTiming(order: Order, child: ChildShipment | undefin
 export function cargoDeliveryStatus(order: Order, child?: ChildShipment, run?: DispatchRun): CargoDeliveryStatus | undefined {
   const shipment = child ?? order;
   const booking = run?.external;
-  if (!run || !booking || booking.providerId !== 'rappi-cargo' || booking.simulation ||
+  if (!run || !booking || booking.providerId !== 'rappi-cargo' || !usesCargoDelivery(run) ||
     run.orderId !== order.id || run.id !== shipment.assignmentId || run.shipmentId !== child?.shipmentId ||
     (child ? child.parentOrderId !== order.id : order.isSplitOrder || order.childShipments?.length) ||
     order.deliveryReview?.status === 'PENDING' || ['ENTREGADO', 'CANCELADO'].includes(shipment.fulfillmentStatus)) return;
   switch (booking.providerStage) {
     case 'PICKED_UP': return shipment.fulfillmentStatus === 'CON_INCIDENCIA' ? undefined : 'EN_CAMINO';
+    case 'PENDING_REVIEW': return 'PENDIENTE_REVISION';
     case 'DELIVERED': return 'ENTREGADO';
     case 'FAILED':
     case 'RETURNED': return 'CON_INCIDENCIA';
@@ -101,8 +126,41 @@ export function cargoDeliveryStatus(order: Order, child?: ChildShipment, run?: D
   }
 }
 
+function activeCargoCourier(run: DispatchRun, tracked: Order | ChildShipment, now: number) {
+  const booking = run.external;
+  const assigned = run.assignedAt;
+  if (run.id !== tracked.assignmentId || run.shipmentId !== tracked.shipmentId ||
+    run.orderId !== ('id' in tracked ? tracked.id : tracked.parentOrderId) ||
+    run.providerId !== 'rappi-cargo' || run.driverId || run.transfer || run.releaseRequested ||
+    !booking || booking.providerId !== run.providerId || booking.simulation !== false ||
+    booking.status !== 'ASSIGNED' || booking.cancellationPending || booking.cargoCourierConflict ||
+    booking.cargoCourierReleasedAt || !booking.cargoOrderId ||
+    booking.key !== run.id || booking.reference !== booking.key || !booking.driver?.id ||
+    !Number.isSafeInteger(booking.startedAt) || booking.startedAt <= 0 || !assigned ||
+    !Number.isSafeInteger(assigned) || assigned < booking.startedAt || assigned > now) return;
+
+  const beforePickup = run.status === 'ASSIGNED' && !run.pickedUpAt && !booking.providerStage &&
+    ['EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO'].includes(tracked.fulfillmentStatus);
+  const inTransit = run.status === 'PICKED_UP' && booking.providerStage === 'PICKED_UP' &&
+    tracked.fulfillmentStatus === 'EN_CAMINO' && run.pickedUpAt !== undefined &&
+    Number.isSafeInteger(run.pickedUpAt) && run.pickedUpAt >= booking.startedAt && run.pickedUpAt <= now;
+  if (beforePickup || inTransit) return booking.driver;
+}
+
+// Never derive a public name from driver.name. It can be a surname, a private
+// fallback label or an opaque identifier when Cargo omits first_name.
+function publicFirstName(value: unknown) {
+  if (typeof value !== 'string' || value.length > 80) return;
+  const normalized = value.normalize('NFC').trim();
+  if (/^\p{L}{2,32}(?: +\p{L}{1,32}){0,3}$/u.test(normalized)) return normalized.split(' ')[0];
+}
+
+export function cargoCourierFirstName(run: DispatchRun, tracked: Order | ChildShipment, now: number = Date.now()) {
+  return publicFirstName(activeCargoCourier(run, tracked, now)?.firstName);
+}
+
 export function buildCustomerTracking({
-  order, child, store, run, telemetry, telemetryHistory = [], getCargoLocation, maxAgeSeconds, simulation, now = Date.now(),
+  order, child, store, run, telemetry, telemetryHistory = [], getCargoLocation, maxAgeSeconds, simulation, authorizedBuyer, cargoMapEnabled = true, now = Date.now(),
 }: TrackingEvidence): CustomerTracking {
   const isSplitOrder = !!order.isSplitOrder || !!order.childShipments?.length || order.deliveryMode === 'TURBO_DIVIDIDO';
   const tracked = child || order;
@@ -123,10 +181,46 @@ export function buildCustomerTracking({
   const isTurbo = order.deliveryMode === 'TURBO' || order.deliveryMode === 'TURBO_DIVIDIDO';
   const isCargoDelivery = isTurbo || (!isSplitOrder && order.deliveryMode === 'PROGRAMADO' && timing.source === 'BOOKED_WINDOW');
   const shipmentId = child?.shipmentId;
-  const isInTransit = isSelectedShipment && !pending && tracked.fulfillmentStatus === 'EN_CAMINO';
+  const isInTransit = isSelectedShipment && !pending && tracked.fulfillmentStatus === 'EN_CAMINO' &&
+    (!cargoStatus || cargoStatus === 'EN_CAMINO');
   const isMatchingAssignment = !!run && isSelectedShipment && run.id === tracked.assignmentId &&
     run.orderId === order.id && run.shipmentId === shipmentId;
+  const booking = run?.external;
+  const activeBuyerBooking = authorizedBuyer && isCargoDelivery && !simulation && !pending && !order.cargoTrialState && !order.demoTrackingPreview &&
+    !order.demoCustomerCheckout && isMatchingAssignment && (!child || child.parentOrderId === order.id) &&
+    !['ENTREGADO', 'CANCELADO'].includes(order.fulfillmentStatus) &&
+    ['EN_ALISTAMIENTO', 'LISTO_PARA_DESPACHO', 'REPARTIDOR_ASIGNADO', 'EN_CAMINO'].includes(tracked.fulfillmentStatus) &&
+    !run.driverId && !run.transfer && !run.releaseRequested && (!run.providerId || run.providerId === 'rappi-cargo') &&
+    ['SEARCHING', 'ASSIGNED', 'PICKED_UP'].includes(run.status) &&
+    booking?.providerId === 'rappi-cargo' && booking.simulation === false && !booking.cancellationPending &&
+    booking.key === run.id && booking.reference === run.id && !!booking.cargoOrderId &&
+    (booking.status === 'ACCEPTED' || booking.status === 'ASSIGNED') &&
+    (!booking.providerStage || booking.providerStage === 'PICKED_UP');
+  const link = cargoMapEnabled && activeBuyerBooking ? cargoTrackingLink(booking.cargoTrackingUrl) : undefined;
+  const realCargo = usesCargoDelivery(run);
+  const cargoCode = activeBuyerBooking && allowsCargoPrepaidDelivery(order) && run.cashDue === 0 &&
+    run.status === 'PICKED_UP' && !!run.pickedUpAt && booking.providerStage === 'PICKED_UP' && booking.status === 'ASSIGNED'
+    ? cargoHandshakeCode(booking.cargoHandshakeCode) : undefined;
   const isMatchingRun = isMatchingAssignment && !!run.driverId && run.driverId === tracked.driver?.id;
+  const courier = !simulation && !pending && isCargoDelivery && isMatchingAssignment &&
+    (!child || child.parentOrderId === order.id) &&
+    !['PENDIENTE_CONFIRMACION', 'CON_INCIDENCIA', 'CANCELADO', 'ENTREGADO'].includes(order.fulfillmentStatus)
+    ? activeCargoCourier(run, tracked, now) : undefined;
+  const courierName = publicFirstName(courier?.firstName);
+  const vehicleType = activeBuyerBooking ? cargoCourierVehicleType(courier?.vehicleType) : undefined;
+  let cargoPhase: CustomerTracking['cargoPhase'];
+  if (activeBuyerBooking && order.fulfillmentStatus !== 'CON_INCIDENCIA' && !booking.cargoCourierConflict) {
+    if (courier && (run.status === 'ASSIGNED' || run.status === 'PICKED_UP')) cargoPhase = run.status;
+    const initialSearch = run.status === 'SEARCHING' && booking.status === 'ACCEPTED' && !run.assignedAt &&
+      (tracked.fulfillmentStatus === 'EN_ALISTAMIENTO' || tracked.fulfillmentStatus === 'LISTO_PARA_DESPACHO');
+    const newSearch = run.status === 'ASSIGNED' && visibleDispatchStatus(run, now) === 'SEARCHING' &&
+      tracked.fulfillmentStatus !== 'EN_CAMINO';
+    if ((initialSearch || newSearch) && !booking.driver && !booking.providerStage && !run.pickedUpAt &&
+        !booking.pickupEvidence && !tracked.timestamps?.pickedUpAt) cargoPhase = 'SEARCHING';
+  }
+  const status = cargoPhase === 'SEARCHING' && tracked.fulfillmentStatus === 'REPARTIDOR_ASIGNADO'
+    ? (timing.stages.prepCompletedAt ? 'LISTO_PARA_DESPACHO' : 'EN_ALISTAMIENTO')
+    : tracked.fulfillmentStatus;
   const custodyStartedAt = Math.max(run?.pickedUpAt ?? 0, run?.transfer?.acceptedAt ?? 0);
   const custodyReleased = !!run?.transfer?.releasedAt && !run.transfer.acceptedAt;
   const currentCustody = isInTransit && isMatchingRun && run?.status === 'PICKED_UP' && !custodyReleased && custodyStartedAt > 0;
@@ -159,8 +253,12 @@ export function buildCustomerTracking({
     } : null;
 
   return {
-    orderId: order.id, orderNumber: order.orderNumber, shipmentId, status: tracked.fulfillmentStatus,
+    orderId: order.id, orderNumber: order.orderNumber, shipmentId, status,
     cargoStatus, cargoMilestones: cargoStatus ? cargoNotificationTimes(run) : undefined,
+    ...(link && { cargoTrackingUrl: link }),
+    ...(courierName && { cargoCourierFirstName: courierName }),
+    ...(vehicleType && { cargoCourierVehicleType: vehicleType }),
+    ...(cargoPhase && { cargoPhase }),
     canCancel: isSelectedShipment && customerMayCancelDelivery(tracked) &&
       (!run || (isMatchingAssignment && !dispatchBlocksCancellation(run))),
     deliveryMode: order.deliveryMode, scheduledWindow: timing.source === 'BOOKED_WINDOW' ? visibleWindow(order.scheduledWindow) : undefined,
@@ -186,7 +284,8 @@ export function buildCustomerTracking({
       name: tracked.driver.name, phone: tracked.driver.phone, vehiclePlate: tracked.driver.vehiclePlate,
       vehicleType: tracked.driver.vehicleType, photo: tracked.driver.photo, rating: tracked.driver.rating,
     } : null,
-    secretDeliveryCode: isInTransit ? tracked.secretDeliveryCode : undefined,
+    // A fleet PIN must never be substituted for a missing Cargo handshake.
+    secretDeliveryCode: isInTransit ? (realCargo ? cargoCode : tracked.secretDeliveryCode || undefined) : undefined,
     isSplitOrder, shipmentCount: order.childShipments?.length || order.shipmentCount || 1,
     childShipments: order.childShipments?.map(({ shipmentId, shipmentIndex, fulfillmentStatus }) =>
       ({ shipmentId, shipmentIndex, fulfillmentStatus })),

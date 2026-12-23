@@ -8,7 +8,6 @@ import type {Store} from '../../types';
 
 const overview = {lat: 4.711, lng: -74.0721};
 const streetZoom = 17;
-const mapId = import.meta.env?.VITE_GOOGLE_MAPS_ADDRESS_MAP_ID?.trim() || undefined;
 
 function FollowDestination({point}: {point: LatLng | null}) {
   const map = useMap();
@@ -25,13 +24,14 @@ function FollowDestination({point}: {point: LatLng | null}) {
 }
 
 type Props = {
+  mapId?: string;
   point: LatLng | null;
   stores: Store[];
   label: string;
   onSelect: (point: LatLng) => void;
 };
 
-function StreetMapSession({point, stores, label, onSelect, onPaint}: Props & {onPaint: () => void}) {
+function StreetMapSession({point, stores, label, onSelect, onPaint, mapId}: Props & {onPaint: () => void}) {
   const [status, setStatus] = useState<'loading' | 'slow' | 'ready'>('loading');
   const [attempt, setAttempt] = useState(0);
   const readyMap = useRef<google.maps.Map | null>(null);
