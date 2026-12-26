@@ -38,6 +38,8 @@ jobs:
           docker cp "$container:/usr/local/bin/node" "$RUNNER_TEMP/bolt-node/node"
           echo "$RUNNER_TEMP/bolt-node" >> "$GITHUB_PATH"
           npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/bolt-browser" playwright-core@1.65.1
+      - name: Validar modelo de expansión Turbo sin modificar operación
+        run: node --import tsx --test src/tests/expansionPlanner.test.ts
       - name: Confirmación HTTP, reservas, reinicio y respaldo de Cargo en instalación aislada
         run: |
           npm run test:r1

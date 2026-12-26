@@ -5,7 +5,7 @@ import { firstPartySessions } from '../../lib/browserSessionPolicy';
 import { useStaffActivity } from '../../hooks/useStaffActivity';
 import { isBoltSplitDeployment } from '../../lib/backendRequest';
 import { adminRecoveryMessage, adminRotationMessage, adminSignInFailure, adminStatusFailure, type AdminSetupState } from '../../lib/adminAccessStatus';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Box, Building2, CalendarDays, ChartNoAxesCombined, CheckCircle2, ChevronLeft,
   ChevronRight, CircleAlert, ClipboardList, Clock3, FlaskConical, ImagePlus, LayoutDashboard, LoaderCircle,
@@ -29,6 +29,7 @@ import { ServiceStatus } from './ServiceStatus';
 import { LiveAdminTools, liveOperationTools, type LiveOperationTool } from './LiveAdminTools';
 import './boltAdmin.css';
 import './adminMfa.css';
+const ExpansionPlanner = lazy(() => import('./ExpansionPlanner').then(module => ({ default: module.ExpansionPlanner })));
 
 const tabs = [
   { id: 'home', title: 'Inicio', icon: LayoutDashboard },
@@ -37,6 +38,7 @@ const tabs = [
   { id: 'dispatch', title: 'Despachos', icon: Truck },
   { id: 'inventory', title: 'Inventario', icon: Box },
   { id: 'sales', title: 'Ventas', icon: ChartNoAxesCombined },
+  { id: 'expansion', title: 'Expansión Turbo', icon: Building2 },
   { id: 'tools', title: 'Herramientas', icon: Wrench },
   { id: 'permissions', title: 'Permisos', icon: ShieldCheck },
 ] as const;
@@ -240,7 +242,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
   signOut: () => void; busy: boolean; sessionError: string;
 }) {
   const isDemo = session.mode === 'demo';
-  const [tab, setTab] = useState<Tab>(landing.tab === 'tools' && isDemo ? 'home' : landing.tab);
+  const [tab, setTab] = useState<Tab>((landing.tab === 'tools' && isDemo) || (landing.tab === 'expansion' && actor.role !== 'COORDINACION') ? 'home' : landing.tab);
   const [dispatchOrderRef, setDispatchOrderRef] = useState(landing.tab === 'dispatch' ? landing.orderRef : undefined);
   const [liveTool, setLiveTool] = useState<LiveOperationTool>(landing.tool ?? 'PEDIDOS');
   const [storeChoice, setStoreChoice] = useState(landing.storeId ?? '');
@@ -494,7 +496,7 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
     <aside className="ba-sidebar">
       <Brand />
       <nav aria-label="BOLT Admin">
-        {tabs.filter(item => item.id !== 'tools' || !isDemo).map(({ id, title, icon: Icon }) => {
+        {tabs.filter(item => (item.id !== 'tools' || !isDemo) && (item.id !== 'expansion' || actor.role === 'COORDINACION')).map(({ id, title, icon: Icon }) => {
           const count = id === 'turbo' || id === 'scheduled' ? pending.filter(order => orderTab(order) === id).length : 0;
           return <button type="button" key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => navigate(id)}>
             <Icon size={18} strokeWidth={1.8} aria-hidden="true" /><span>{title}</span>
@@ -714,6 +716,8 @@ function AdminWorkspace({ session, actor, token, landing, switchProfile, signOut
           </label>
           <LiveAdminTools token={token} view="tools" storeId={storeId} tool={liveTool} key={storeId ?? 'tools'} openDispatches={openLiveDispatches} />
         </>}
+
+        {tab === 'expansion' && actor.role === 'COORDINACION' && <Suspense fallback={<Loading text="Cargando planificación territorial…" />}><ExpansionPlanner /></Suspense>}
 
         {tab === 'sales' && <SalesDashboard token={token} storeId={storeId} stores={session.stores} fetchReport={boltAdmin.sales} />}
 
