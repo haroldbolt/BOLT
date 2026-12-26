@@ -4,6 +4,8 @@ Plataforma full-stack de comercio electrónico y operaciones logísticas para en
 
 **Revisión técnica:** comenzar por [la guía para el ingeniero](docs/REVISION-INGENIERIA.md), que explica la rama de trabajo, las pruebas y cómo reproducir una simulación aislada.
 
+Las [skills de desarrollo de BOLT](.agents/README.md) se pueden usar desde Codex al abrir este repositorio.
+
 ## Arquitectura y Componentes
 - **Frontend**: React 19 SPA con Vite y Tailwind CSS v4.
 - **Backend**: Servidor Express modular (`server.ts`) con middlewares de Vite en desarrollo y API REST `/api/v1/*`.
